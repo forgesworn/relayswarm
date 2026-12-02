@@ -83,7 +83,7 @@
     "hyperdht": "6.33.2",
     "nostr-tools": "2.24.1",
     "werift": "^0.24.3",
-    "ws": "8.21.3"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "playwright-core": "1.63.0"
