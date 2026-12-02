@@ -9,10 +9,10 @@ devices, supporting Nostr sign-in and host website accounts. The
 passes both methods, real peer uploads, renewal, linking, restart persistence
 and fresh consent. It uses disposable signatures and an owned website session
 on loopback; physical devices and actual owner authentication remain separate
-acceptance gates under P06/P12. The
-[current pilot](STATUS.md#current-delivery-checkpoint) offers Nostr sign-in and
-preserves the private durable ledger. Integrating websites supply their own
-authenticated account resolver; none is configured on this pilot.
+acceptance gates under P06/P12. At its
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) the pilot offered
+Nostr sign-in and preserved the private durable ledger. Integrating websites
+supply their own authenticated account resolver; none was configured on that pilot.
 
 The account service records cumulative media payload reservations. Every
 participating device uses the same service and durable ledger. The browser's

@@ -35,7 +35,7 @@ limits. Simulator return was still playing, so it did not reproduce the
 physical stopped-video fault. Natural expiry, browser/network breadth, full
 shared-media budgets, sustained operation and matched wire/cost benefit remain
 open. No new manual phone check is required for the accepted Simulator scope.
-See [current status](STATUS.md#current-delivery-checkpoint), the
+See [21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021), the
 [checkpoint](../spikes/results/44b21d6-current-delivery-checkpoint-20261016.json)
 and [P01–P12 checklist](PRODUCTION-READINESS.md#delivery-checklist).
 
@@ -344,7 +344,7 @@ waves. `soak_duration` selects a 180 s or 7,200 s measurement window; the longer
 choice includes repeated departures/rejoins and sampled resource bounds. Both
 are loopback fixtures. The 13 October two-hour result and its instrumentation
 limits are recorded below; they do not establish deployed or physical acceptance.
-The v0.1.0 [completed soak](STATUS.md#release-verification) recorded zero
+The v0.1.0 [completed soak](STATUS-HISTORY.md#release-verification) recorded zero
 stalls/fatal errors and 68.7% peer-first fragment loads, with uneven per-viewer
 benefits. Its recorded receipt does not establish separate-network performance.
 The live peer-first fixture caps forward buffering at 4 s (maximum 6 s), keeps
@@ -431,7 +431,7 @@ Later exact-07 CI passed separately above; the full P01–P12/release gates rema
 
 The deployed source is `8f482b4528a671acfe9f1afc336cce5743aaaefd`; all nine required
 CI jobs, fresh local consumer/ESM checks and guarded deployment pass. See
-[status](STATUS.md#historical-deployed-checkpoint-8f-on-14-october-2026) and the
+[status](STATUS-HISTORY.md#historical-deployed-checkpoint-8f-on-14-october-2026) and the
 [8f summary](../spikes/results/8f482b4-current-checkpoint-20261014.json).
 
 Ordinary cross-Mac playback passed over 60.119 s, but contribution and both-quality
@@ -453,7 +453,7 @@ and complete field acceptance remain open. Physical/Safari, same-topology 300 s,
 The deployed source is `df51cbed1ebb3bd09ef1b521c451d6b47989a664`, with all nine
 required CI jobs and guarded pilot deployment passing. Both shared account
 methods are implemented; the pilot offers Nostr, while a website supplies its
-own authenticated resolver. See [status](STATUS.md#previous-deployed-checkpoint-df51-on-14-october-2026)
+own authenticated resolver. See [status](STATUS-HISTORY.md#previous-deployed-checkpoint-df51-on-14-october-2026)
 and the [df51 evidence summary](../spikes/results/df51cbe-current-checkpoint-20261014.json).
 
 The ordinary 60.110 s four-role check passed playback but opened no peer channel
