@@ -1,5 +1,12 @@
 # RelaySwarm goals and agent handover
 
+> **Historical handover.** This is the 19 October 2026 snapshot written to
+> continue the 0.2.0 production work. Releases up to v0.4.4 have shipped since,
+> and its branch, PR, deployment and version details are out of date. Read the
+> [current position](STATUS.md#current-position) first; the P01–P12 goals and
+> acceptance requirements here and in the
+> [delivery checklist](PRODUCTION-READINESS.md#delivery-checklist) still stand.
+
 Snapshot: 19 October 2026. Repository: this checkout.
 
 ## Assignment
@@ -872,7 +879,7 @@ Findings for the next agent:
   also passed. Annotated tag `v0.2.0` points to `bf43940`. Assets (tarball,
   standalone bundle, `SHA256SUMS`) were built from a clean archive with the
   recipe that rebuilds v0.1.0's bundle byte for byte, then downloaded from the
-  public URLs and verified; see [Status](STATUS.md#release-verification).
+  public URLs and verified; see [Status](STATUS-HISTORY.md#release-verification).
   Field gates stay open: the qualifier is RED and the pilot still runs
   `5f2ece0` without the release's clock-skew diagnostics. No npm publish.
 - **R60 is RED on the same single gate (19 October, 15:34 to 15:40 UTC).**
@@ -1008,7 +1015,7 @@ deployment and its review, P05, P07 and the short qualifier R66 (GREEN, 16 of
 and open, as v0.2.0 shipped with its qualifier RED. Those items stay RED and
 open. On the deployed `1d54538` the short qualifier R68 is RED, 15 of 16 gates,
 so the sustained run has no matching qualifier. Release and deployment evidence is in
-[Status](STATUS.md#release-verification).
+[Status](STATUS-HISTORY.md#release-verification).
 
 1. **PR 9 is merged and released as v0.2.1.** The next finite source or
    deployment chains on the `1d54538` deployment's independent cleanup review.

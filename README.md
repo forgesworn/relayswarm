@@ -19,7 +19,7 @@ real-time transport remains experimental. MIT licensed, Node 22.13+; CI uses
 Node 24. The npm registry is unpublished.
 
 Production acceptance remains incomplete. The dated
-[pilot evidence](docs/STATUS.md#current-delivery-checkpoint) records earlier
+[pilot evidence](docs/STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) records earlier
 controlled trials and their open sustained-operation, physical-device,
 difficult-network and measured-benefit gates. This release does not deploy or
 qualify that pilot. See the [delivery requirements](docs/PRODUCTION-READINESS.md)
@@ -221,9 +221,10 @@ explicit Nostr sign-in or a host website account to coordinate media reservation
 across devices. Its private service can associate those devices; linking both
 identities also reveals their association to that service. Stable account
 identities and grants stay out of swarm traffic and receipts. Sign-in never
-enables uploading or reporting. The
-[current pilot](docs/STATUS.md#current-delivery-checkpoint) offers Nostr sign-in;
-integrating websites supply their own authenticated account resolver.
+enables uploading or reporting. At its
+[21 October checkpoint](docs/STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) the pilot
+offered Nostr sign-in; integrating websites supply their own authenticated
+account resolver.
 
 The browser defaults to Google's public STUN server unless the host supplies
 `iceServers`; the native path uses HyperDHT bootstrap/routing nodes instead.

@@ -21,7 +21,7 @@ forwarding remain off.
 Several items are RED. v0.2.1's own short qualifier R68 is RED, 15 of 16 gates:
 receivers switching to high quality received no high-quality peer segment, a
 product mechanism on a one-segment margin (see
-[current status](STATUS.md#current-delivery-checkpoint)). The sustained 7,200 s
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021)). The sustained 7,200 s
 run (Item 5) has not completed and is stopped by decision: R37 and R38 failed
 on harness faults with no product evidence either way, and on `1d54538` it
 cannot start without a matching qualifier. The P06 3 MB both-quality shared-cap lifecycle failed
@@ -33,7 +33,7 @@ as documented. Desktop Firefox 152.0.6 and Safari 26.6.2 passed their journeys
 (macOS arm64 desktop scope only); Safari 17.6 is RED with the cause not
 determined. Physical devices, hard NAT, a separate network and marginal cost on
 the hosts' plans remain open. See
-[current status](STATUS.md#current-delivery-checkpoint), the
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021), the
 [checkpoint record](../spikes/results/140c256-current-delivery-checkpoint-20261021.json)
 and the [delivery checklist](#delivery-checklist).
 
@@ -64,7 +64,7 @@ The matching fourteen-viewer qualifier remains unproved, so the two-hour run
 is still ineligible. Both-quality shared-budget lifecycle, device/network
 coverage, matched benefit and final release remain open. Other work must
 keep running and the original resource limits remain unchanged. See
-[current status](STATUS.md#current-delivery-checkpoint), the
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021), the
 [checkpoint record](../spikes/results/3f706a9-current-delivery-checkpoint-20261019.json)
 and the [delivery checklist](#delivery-checklist).
 
@@ -92,7 +92,7 @@ The source revision correction passes focused operator and bundled-client
 regressions; its CI, deployment and acceptance rerun remain pending.
 
 P01–P12 source surfaces are implemented; production acceptance and release
-remain incomplete. See [current status](STATUS.md#current-delivery-checkpoint),
+remain incomplete. See [21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021),
 the [checkpoint record](../spikes/results/a02d5ec-current-delivery-checkpoint-20261018.json)
 and the [delivery checklist](#delivery-checklist).
 
@@ -119,7 +119,7 @@ and crash-recovery acceptance, browser/device/network breadth, matched
 wire/cost benefit and final release/download checks remain open. Long
 eligibility requires a matching successful short qualifier. Other work must
 keep running; the original resource limits remain unchanged. See
-[current status](STATUS.md#current-delivery-checkpoint) and the
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) and the
 [checkpoint record](../spikes/results/3515d5b-current-delivery-checkpoint-20261018.json).
 
 ## Historical c0f337d checkpoint
@@ -152,7 +152,7 @@ durable-report/crash-recovery acceptance, browser/device/network breadth,
 matched wire/cost benefit and final release/download acceptance remain open.
 The long run is ineligible until a matching short qualifier passes. Other
 work on the Macs must keep running; resource limits remain unchanged. See
-[current status](STATUS.md#current-delivery-checkpoint) and the
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) and the
 [checkpoint record](../spikes/results/c0f337d-current-delivery-checkpoint-20261018.json).
 
 ## Historical 44b21d6 checkpoint
@@ -177,7 +177,7 @@ The defined P01–P12 source feature surfaces are implemented. Matching capacity
 matched wire/cost benefit and final release/download acceptance remain open.
 The long run requires a matching successful short qualifier first. v0.1.0
 remains published and 0.2.0 the source candidate. See
-[current status](STATUS.md#current-delivery-checkpoint) and the
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) and the
 [checkpoint record](../spikes/results/44b21d6-current-delivery-checkpoint-20261016.json).
 
 ## Historical afbf052 checkpoint
@@ -199,7 +199,7 @@ The defined P01–P12 source feature surfaces are implemented. Matching capacity
 7,200 s/22-churn, natural expiry, physical/browser breadth, difficult networks,
 matched wire/cost benefit and final release/download acceptance remain open.
 v0.1.0 remains published and 0.2.0 the source candidate. See
-[current status](STATUS.md#current-delivery-checkpoint) and the
+[21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) and the
 [checkpoint record](../spikes/results/afbf052-current-delivery-checkpoint-20261016.json).
 
 ## Historical a416f7e checkpoint
@@ -229,7 +229,7 @@ the remembered-admission source correction passed 12 focused regressions and
 137 swarm tests after the original-source regression RED. New CI/deployment and
 field repair remain unproved.
 No matching 300 s/7,200 s/22-churn, natural expiry, physical or matched-cost acceptance
-exists. See [current status](STATUS.md#current-delivery-checkpoint) and the
+exists. See [21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) and the
 [checkpoint record](../spikes/results/a416f7e-current-delivery-checkpoint-20261015.json).
 The full P01–P12/37-review scope and final release remain open.
 
@@ -252,7 +252,7 @@ acceptance exists. The cross-Mac account test identified a valid challenge
 rejected over a 16 ms clock difference; issuer-lifetime and explicit playback
 recovery corrections are in the unreleased source, pending field acceptance.
 See the [checkpoint record](../spikes/results/5334091-public-and-account-checkpoint-20261015.json)
-and [current status](STATUS.md#current-delivery-checkpoint). The full P01–P12
+and [21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021). The full P01–P12
 scope remains open; v0.1.0 is the published prerelease.
 
 ## Historical 3e52294 checkpoint
@@ -282,7 +282,7 @@ either quality. Seven requests reached matching metadata and partial payload
 without EOF before closure. Four-player media errors/stalls were zero and all
 owned cleanup passed. The [result summary](../spikes/results/3e52294-ordinary-public-20261015.json)
 retains the unchanged gates, resource limits and unresolved delivery cause.
-See [current status](STATUS.md#current-delivery-checkpoint) for exact image,
+See [21 October checkpoint](STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021) for exact image,
 client and retained deployment/Internet/cleanup provenance.
 
 The complete P01–P12 and 37-review-item scope remains open: ordinary public
@@ -371,7 +371,7 @@ Earlier source `a2c99a9` passed eight of nine required CI jobs; its loopback
 broadcast test recovered playback after producer restart but failed the
 unchanged new-discontinuity peer-fragment gate. The
 [retained failure](../spikes/results/a2c99a9-ci-restart-failure-20261014.json)
-and [current observations](STATUS.md#earlier-source-checks-restart-sharing-failures)
+and [earlier observations](STATUS-HISTORY.md#earlier-source-checks-restart-sharing-failures)
 are separate from the deployed checkpoint below. No playback-latency or
 deadline change has been made to increase sharing.
 The instrumented `d283071` run also failed the unchanged sharing gate. Native
@@ -458,7 +458,7 @@ PCs in total, and had no active PC in the final seven samples. Video/time
 continued; this is not continuous TLS, both-quality, physical, hard-NAT, server
 quota or matched-cost acceptance. Client cleanup and separate issued-credential
 removal passed; the shared service and network rules were unchanged. See
-[status](STATUS.md#earlier-source-checkpoint-426-on-14-october-2026) and the
+[status](STATUS-HISTORY.md#earlier-source-checkpoint-426-on-14-october-2026) and the
 [scope summary](../spikes/results/42608f7-source-and-tls-checkpoint-20261014.json).
 Static ICE configuration has no supported credential renewal: the observed
 3,600 s issuer TTL does not prove fresh allocations/reconnections throughout the
@@ -477,7 +477,7 @@ required jobs passed on attempt 1 of
 the optional soak was skipped. Fresh production-only package/standalone proofs
 and guarded deployment passed, preserving private state and the independent
 EE HTTP/1.1 proxy. The pilot offers Nostr; a host supplies its website resolver.
-Exact assets and receipts are in [status](STATUS.md#historical-deployed-checkpoint-8f-on-14-october-2026)
+Exact assets and receipts are in [status](STATUS-HISTORY.md#historical-deployed-checkpoint-8f-on-14-october-2026)
 and the [8f summary](../spikes/results/8f482b4-current-checkpoint-20261014.json).
 
 The ordinary 60.119 s cross-Mac check passed playback but failed contribution
@@ -507,7 +507,7 @@ the optional soak was skipped. Fresh production-only package/standalone checks
 and guarded pilot deployment passed. Both shared account methods are implemented;
 the pilot offers Nostr sign-in, while integrating websites supply their own
 authenticated account resolver. Private state and the independent EE H1 proxy
-were preserved. Exact assets and evidence are in [status](STATUS.md#previous-deployed-checkpoint-df51-on-14-october-2026)
+were preserved. Exact assets and evidence are in [status](STATUS-HISTORY.md#previous-deployed-checkpoint-df51-on-14-october-2026)
 and the [df51 summary](../spikes/results/df51cbe-current-checkpoint-20261014.json).
 
 The ordinary 60.110 s check passed playback but failed contribution and

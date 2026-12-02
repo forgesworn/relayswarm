@@ -484,7 +484,7 @@ was published by owner decision with those open. See
   and Firefox 152.0.6 and Safari 26.6.2 desktop journeys passed. The sustained
   7,200 s run and the 3 MB both-quality shared-cap lifecycle are RED and open,
   and Safari 17.6 desktop is RED. Physical devices, hard NAT and a separate
-  network are not tested. See [Status](docs/STATUS.md#current-delivery-checkpoint).
+  network are not tested. See [Status](docs/STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021).
 
 ## v0.2.0 (21 October 2026)
 

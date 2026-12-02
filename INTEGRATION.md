@@ -201,7 +201,7 @@ active incoming duplicates do not allocate or restart a timer. Incoming distinct
 requests still supersede pending incoming connections. Wire version, public
 options and existing limits stay unchanged. The correction has passed 121 unit
 tests; native rollback/SCTP and Internet renewal remain unproved. See the
-[current checkpoint](docs/STATUS.md#current-delivery-checkpoint).
+[21 October checkpoint](docs/STATUS-HISTORY.md#delivery-checkpoint-21-october-2026-v021).
 
 ## Cost, and what to tell viewers
 

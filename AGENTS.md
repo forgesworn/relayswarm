@@ -20,10 +20,11 @@ Report anything intentionally left running and why.
 Nostr-rendezvoused, hash-verified peer transfer for HLS video: browsers use
 WebRTC signalled over Nostr relays instead of a dedicated tracker, and a
 separate native path uses HyperDHT and Noise for installed Node applications.
-This is a proof of concept, not a production engine; several features
-described in the README (advanced multi-peer/ABR scheduling and a NIP draft)
-remain out of scope. The browser loader supports shadow measurement and a
-bounded peer-first mode using author-signed segment commitments.
+This is a proof of concept, not a production engine; the README's "Privacy
+and limits" section lists what remains outstanding, including an accepted NIP
+(`docs/NIP-DRAFT.md` is a local draft only). The browser loader supports
+shadow measurement and a bounded peer-first mode using author-signed segment
+commitments.
 
 ## Build & Test
 
@@ -90,8 +91,8 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
 
 - British English in prose and comments.
 - Plain, factual claims only: state what is measured or proved, not what is
-  planned; the README's "Deliberately out of scope" section lists what the
-  PoC does not do.
+  planned; the README's "Privacy and limits" section and the threat model's
+  "Out of scope, stated plainly" list what is not done or not proved.
 - The original WebRTC PoC signs but does not encrypt SDP. The separate browser
   loader uses pairwise NIP-44 signalling, and the native path uses NIP-44 dial
   authorisation. Preserve this distinction in claims about encryption.
@@ -118,7 +119,7 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
 
 - `npm test` hits live public relays; a red run can mean relay weather, not
   a code fault. Re-run before concluding anything.
-- v0.4.4 is the prepared experimental GitHub prerelease (v0.4.3 before it).
+- v0.4.4 is the latest published experimental GitHub prerelease (v0.4.3 before it).
   Confirm a release exists before referring to its assets.
   The npm registry is unpublished; use the exact asset or pinned commit from
   `docs/GETTING-STARTED.md`. Do not move any release tag or replace its artifacts
