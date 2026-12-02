@@ -11250,7 +11250,23 @@ async function realCoreWarmContrast(t, { ownedWarm = false, worker = false, logi
               await wait(() => bridge.workers[0].startReplies?.length > 0);
               bridge.workers[0].holdStart = false; bridge.workers[0].releaseStart();
             }
-            await wait(() => f.swarm.trace().rows.some(row => row.k === 'xferFinish' && row.load === load));
+            await wait(() => f.swarm.trace().rows.some(row => row.k === 'xferFinish' && row.load === load)).catch(error => {
+              // Failure-only evidence: a declined warm load whose transfer never
+              // recorded xferFinish (macOS worker, 2 December). Record; do not infer.
+              const late = f.swarm.trace(), current = f.swarm.metrics();
+              const lateRows = late.rows.filter(row => row.load === load && ['load', 'mixedScope', 'xfer', 'xferFinish', 'originStart', 'origin'].includes(row.k));
+              const pendingRpc = bridge?.workers.flatMap(value => [...(value.rpcSent?.values() ?? [])]) ?? [];
+              assert.fail(JSON.stringify({ fixture: 'owned-warm-real-admission-decline-without-xfer-finish', worker, load,
+                cause: error?.message ?? String(error), traceDropped: late.dropped, rows: lateRows.slice(-64),
+                rowsOmitted: Math.max(0, lateRows.length - 64), rpc: rpc.slice(-32), rpcOmitted: Math.max(0, rpcObserved - rpc.length),
+                pendingRpc: pendingRpc.slice(-32), pendingRpcOmitted: Math.max(0, pendingRpc.length - 32),
+                targetHttp: received.slice(beforeReceived).filter(row => row.path === '/media/seg.ts').slice(-8)
+                  .map(({ range, status, bytes, complete, aborted, invokedAtMs, sdkEnteredAtMs }) => ({ range, status, bytes, complete, aborted, invokedAtMs, sdkEnteredAtMs })),
+                states: { core: current.core.state, worker: current.core.transferWorker.state },
+                deltas: { transfers: current.core.multiHolder.transfers - before.core.multiHolder.transfers,
+                  originRanges: current.core.multiHolder.originRanges - before.core.multiHolder.originRanges,
+                  warmStarted: current.warmAhead.started - before.warmAhead.started } }));
+            });
             if (holdNewAllocation) {
               const held = bridge.workers[0].newRequests;
               assert(heldAllocationObserved && held?.length === 1, 'the actual NEW reply remains held across original timer/source recovery');
