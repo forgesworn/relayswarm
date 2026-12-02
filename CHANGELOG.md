@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Pin `ws` to 8.23.1, the latest release, for the high-severity
+  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+  memory exhaustion through unbounded automatic pong responses, which affects
+  8.21.3. `ws` serves the Node native client, native journey and demo relay;
+  the browser loader does not use it.
+
 - Reconsider a skipped warm future once on an exact HAVE, within its original
   deadline and existing admission limits. Keep at most two metadata-only
   descriptors. If mixed admission declines while the retry is still purely
