@@ -13,10 +13,26 @@ every failure recorded then, is in [earlier evidence](STATUS-HISTORY.md).
 | Area | Position on 2 December 2026 |
 |---|---|
 | Latest release | [v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4), an experimental GitHub prerelease of 24 October 2026. The [changelog](../CHANGELOG.md#v044-24-october-2026) records its source changes and the [installation guide](GETTING-STARTED.md) its JavaScript/WASM and native assets and checksums. The npm registry is unpublished. |
-| Unreleased on main | Changes merged after the v0.4.4 tag are listed under [Unreleased](../CHANGELOG.md#unreleased); v0.4.4 assets do not contain them. The last loader behaviour change merged on 1 November 2026. Since then main has taken documentation and, on 2 December, the `ws` 8.23.1 pin for a high-severity advisory affecting the Node native client and demo relay. |
+| Unreleased on main | Changes merged after the v0.4.4 tag are listed under [Unreleased](../CHANGELOG.md#unreleased); v0.4.4 assets do not contain them. The last loader behaviour change merged on 1 November 2026. Since then main has taken documentation, failure-only test diagnostics, the non-gating [real-clock CI partition](#optional-real-clock-admission-ci-partition-2-december-2026) and, on 2 December, the `ws` 8.23.1 pin for a high-severity advisory affecting the Node native client and demo relay. |
 | Latest field results | Two private two-viewer M4 runs on 30 October 2026, both on source first merged in PR 57: a [4K startup failure](#current-private-4k-startup-failure-30-october-2026), RED, and a [LAN result](#private-lan-two-viewer-field-result-for-the-size-aware-build-30-october-2026) in which both viewers played 340 s with no stalls or dropped frames but the leader accepted 1.91% of its media from peers, RED against the unchanged 5% per-viewer criterion. Neither is public, NAT, TLS relay route or physical-device evidence. A later run the same day of an unmerged frontier-aware election candidate also played cleanly but lowered accepted peer bytes (2.87% and 3.87%); it is recorded only on the parked [draft PR 59](https://github.com/forgesworn/relayswarm/pull/59), which notes that the two viewers started level rather than leader-ahead and that the driver cannot yet choose that regime. |
 | Merged after the last field run | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) and the opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63). Both are unit-tested; neither has a field measurement. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
+
+## Optional real-clock admission CI partition (2 December 2026)
+
+The two `owned steady warm real-clock admission` tests (main thread and Worker)
+no longer gate CI. Between 1 November and 2 December they failed three times
+on hosted runners, twice on Windows and once on macOS, and each time passed on
+rerun with no change. Required steps set `RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK=1`.
+A separate non-gating job runs both tests in JavaScript and committed-Core mode
+on Ubuntu, macOS and Windows, and reports a failure as a warning with the
+test's failure-only record. Local `npm run test:swarm` still runs them, and
+their assertions are unchanged. Logical-controller tests in the required jobs
+cover the strict-206 outcome for the main thread and the Worker, and the Worker
+setup decline. The main-thread setup decline has no logical counterpart, so the
+required jobs no longer prove that path. Other CI failures seen in the same
+period remain gating; [PR 68](https://github.com/forgesworn/relayswarm/pull/68)
+records them.
 
 ## Unreleased steady peer window (31 October 2026)
 
