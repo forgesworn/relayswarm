@@ -10721,9 +10721,14 @@ function warmFunctionalClock(t, awaitingSetup, observeTimers = false) {
   };
   const advanceUntil = async (predicate, limitMs = 10000) => {
     const begin = at, wall = nativeNow();
+    let steps = 0;
     while (!predicate()) {
-      assert(at - begin <= limitMs && nativeNow() - wall < 15000, 'functional warm phase did not settle');
-      await step();
+      // Failure-only context: logical and native elapsed time and the hold
+      // state, so a logical limit spent on untracked native work is visible.
+      if (!(at - begin <= limitMs && nativeNow() - wall < 15000)) assert.fail('functional warm phase did not settle ' +
+        JSON.stringify({ logicalMs: at - begin, limitMs, wallMs: Math.round(nativeNow() - wall), steps,
+          nativeBusy: nativeBusy(), pendingDigests, awaitingSetup: Boolean(awaitingSetup()) }));
+      await step(); steps++;
     }
   };
   const settle = async promise => {
@@ -11293,7 +11298,28 @@ async function realCoreWarmContrast(t, { ownedWarm = false, worker = false, logi
         }
         await wait(() => f.swarm.metrics().warmAhead.verified > before.warmAhead.verified);
         if (declined) assert.equal(f.swarm.metrics().warmAhead.verifiedPeerBytes, before.warmAhead.verifiedPeerBytes);
-        else assert(f.swarm.metrics().warmAhead.verifiedPeerBytes > before.warmAhead.verifiedPeerBytes);
+        else if (!(f.swarm.metrics().warmAhead.verifiedPeerBytes > before.warmAhead.verifiedPeerBytes)) {
+          // Failure-only evidence: the warm work started with origin206 but
+          // verified no peer bytes. Record it; do not infer why.
+          const trace = f.swarm.trace(), metrics = f.swarm.metrics();
+          const load = trace.rows.findLast(row => row.k === 'load' && row.sn === 1 && row.budgetGeometry?.source === 'warm-ahead')?.load ?? null;
+          const rows = trace.rows.filter(row => row.load === load &&
+            ['load', 'mixedScope', 'eligibility', 'xfer', 'xferFinish', 'originStart', 'origin'].includes(row.k));
+          const targetHttp = received.slice(beforeReceived).filter(row => row.path === '/media/seg.ts');
+          assert.fail(JSON.stringify({ fixture: 'owned-warm-real-admission-no-verified-peer-bytes', worker,
+            load, traceDropped: trace.dropped, rows: rows.slice(-64), rowsOmitted: Math.max(0, rows.length - 64),
+            targetHttp: targetHttp.slice(-16).map(({ range, status, bytes, complete, aborted, warm, invokedAtMs, sdkEnteredAtMs, completedAtMs }) =>
+              ({ range, status, bytes, complete, aborted, warm, invokedAtMs, sdkEnteredAtMs, completedAtMs })),
+            targetHttpOmitted: Math.max(0, targetHttp.length - 16),
+            peerRequests: f.channels.reduce((sum, channel) => sum + channel.wants.length, 0) - beforePeerRequests,
+            states: { core: metrics.core.state, worker: metrics.core.transferWorker.state },
+            deltas: { transfers: metrics.core.multiHolder.transfers - before.core.multiHolder.transfers,
+              originRanges: metrics.core.multiHolder.originRanges - before.core.multiHolder.originRanges,
+              verified: metrics.warmAhead.verified - before.warmAhead.verified,
+              verifiedBytes: metrics.warmAhead.verifiedBytes - before.warmAhead.verifiedBytes,
+              verifiedPeerBytes: metrics.warmAhead.verifiedPeerBytes - before.warmAhead.verifiedPeerBytes,
+              peerAccepted: metrics.bytes.peerFirst - before.bytes.peerFirst } }));
+        }
         assert.equal(f.swarm.metrics().bytes.peerFirst, before.bytes.peerFirst, 'verified warm assembly defers accepted credit before genuine consumption');
         if (declineObservation) {
           if (holdNewUntilBody) {
@@ -12633,10 +12659,15 @@ async function cooperativeHaveReconsideration(t, paused = false, withdrawAtConst
     }
     // One short observation of an event-driven opportunity. This is not a
     // larger setup/peer/row deadline; no genuine request is made to wake it.
+    const observationWaits = clock.nativeWaits();
     await clock.advance(100);
+    // Held steps keep one real timer wait each and move no logical time.
+    const observationHeldSteps = clock.nativeWaits().timer - observationWaits.timer;
     if (!paused && !withdrawAtConstructor) await wait(() => actors[1].swarm.metrics().warmAhead.verified === 1);
     const receiver = actors[1].swarm.metrics(), targetStarts = source.filter(row => row.actor === 1 && row.sn === 1);
     const diagnostic = { fixture: 'exact-have-idle-warm-reconsideration', controllerClock: 'logical-functional', paused, withdrawAtConstructor, supplyWithdrawn,
+      observationHeldSteps, keyWorkPending: keyWork.pending, nativeBusyAfterObservation: clock.nativeBusy(),
+      pendingDigestsAfterObservation: clock.pendingDigests(),
       simulatedSourceAndRtc: true, actualSignedCommitmentAndCore: true, targetBytes: size,
       exactHaveDelivered, ownerWholeComplete: source.some(row => row.actor === 0 && row.sn === 1 && row.complete),
       observationAfterHaveMs: performance.now() - atHave,
