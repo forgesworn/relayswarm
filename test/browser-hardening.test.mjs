@@ -4338,7 +4338,7 @@ test("an abandoned request charges the holder that held the key", async t => {
     await f.deliver(via);
     // Then it goes silent: abandoned at its silence floor, well before the deadline.
     f.holderChannel.delayMs = null;
-    await f.fail(via);
+    await f.failUntil(via, 1);
     assert.equal(f.swarm.metrics().segments.peerAbandoned, 1);
     assert.equal(f.discovery().heldMiss, 1);
     assert.deepEqual(f.rows().filter(row => row.heldMissHolders?.length).map(row => row.heldMissHolders), [[label]]);
