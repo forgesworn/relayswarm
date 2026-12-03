@@ -2,7 +2,7 @@
 
 RelaySwarm is an experimental peer-assisted HLS library and transfer proof of
 concept. The latest release is the experimental
-[v0.4.4 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4);
+[v0.4.5 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), the v0.4.4 source with a `ws` security pin;
 broadcaster and production features are in v0.2.0 and later, not in v0.1.0.
 The repository and GitHub release are the public distribution surfaces; the
 npm registry is unpublished. The operated

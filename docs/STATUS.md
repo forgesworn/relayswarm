@@ -3,20 +3,58 @@
 [Documentation](README.md) · [Field-test guide](FIELD-TEST.md) ·
 [Changelog](../CHANGELOG.md) · [Earlier evidence](STATUS-HISTORY.md)
 
-Checkpoint: 2 December 2026. The summary below states the position on that
+Checkpoint: 3 December 2026. The summary below states the position on that
 date; the dated sections after it are newest first and keep their own dates
 and sources. Evidence up to the v0.2.1 prerelease of 21 October 2026, including
 every failure recorded then, is in [earlier evidence](STATUS-HISTORY.md).
 
 ## Current position
 
-| Area | Position on 2 December 2026 |
+| Area | Position on 3 December 2026 |
 |---|---|
-| Latest release | [v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4), an experimental GitHub prerelease of 24 October 2026. The [changelog](../CHANGELOG.md#v044-24-october-2026) records its source changes and the [installation guide](GETTING-STARTED.md) its JavaScript/WASM and native assets and checksums. The npm registry is unpublished. |
-| Unreleased on main | Changes merged after the v0.4.4 tag are listed under [Unreleased](../CHANGELOG.md#unreleased); v0.4.4 assets do not contain them. The last loader behaviour change merged on 1 November 2026. Since then main has taken documentation, failure-only test diagnostics, the non-gating [real-clock CI partition](#optional-real-clock-admission-ci-partition-2-december-2026) and, on 2 December, the `ws` 8.23.1 pin for a high-severity advisory affecting the Node native client and demo relay. |
+| Latest release | [v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), an experimental GitHub prerelease of 3 December 2026: the [v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) source of 24 October 2026 with only the `ws` 8.23.1 security pin, cut from the v0.4.4 tag and not from main ([release evidence](#v045-security-maintenance-prerelease-3-december-2026)). The [changelog](../CHANGELOG.md#v045-3-december-2026) records the pin and the [v0.4.4 source changes](../CHANGELOG.md#v044-24-october-2026); the [installation guide](GETTING-STARTED.md) lists its JavaScript/WASM and native assets and checksums. The npm registry is unpublished. |
+| Unreleased on main | Changes merged after the v0.4.4 tag are listed under [Unreleased](../CHANGELOG.md#unreleased); neither v0.4.4 nor v0.4.5 assets contain them. v0.4.5 adds only the `ws` pin, which main also has. The last loader behaviour change merged on 1 November 2026. Since then main has taken documentation, failure-only test diagnostics, the non-gating [real-clock CI partition](#optional-real-clock-admission-ci-partition-2-december-2026) and, on 2 December, the `ws` 8.23.1 pin for a high-severity advisory affecting the Node native client and demo relay. |
 | Latest field results | Private two-viewer M4 LAN runs of the deployed public page on 31 October and 1 November 2026: with `steadyPeerWindow` off on loader source `9a7437d` (PR 60), then with it on on `6e05101` (PR 63), which is still the loader source on main. Their results are kept in a private packet and are not published here. The latest published field results are private two-viewer M4 runs on 30 October 2026. Two were on source first merged in PR 57: a [4K startup failure](#current-private-4k-startup-failure-30-october-2026), RED, and a [LAN result](#private-lan-two-viewer-field-result-for-the-size-aware-build-30-october-2026) in which both viewers played 340 s with no stalls or dropped frames but the leader accepted 1.91% of its media from peers, RED against the unchanged 5% per-viewer criterion. A later run the same day of an unmerged frontier-aware election candidate also played cleanly but lowered accepted peer bytes (2.87% and 3.87%); it is recorded only on the parked [draft PR 59](https://github.com/forgesworn/relayswarm/pull/59), which notes that the two viewers started level rather than leader-ahead and that the driver cannot yet choose that regime. Later that day a run on PR 60's merge with a synthetic slow first read [started and played cleanly](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026), and its two viewers accepted 1.44% and 5.64% of their media from peers. None of the runs in this row is public-network, NAT, TLS relay route or physical-device evidence. |
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
+
+## v0.4.5 security maintenance prerelease (3 December 2026)
+
+[v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5) is an experimental GitHub prerelease cut
+from the v0.4.4 tag, not from `main`. Its source commit
+[`5ad0877`](https://github.com/forgesworn/relayswarm/commit/5ad087755d20c4418971e547b40a709359bc3a8e) is the
+v0.4.4 source (`fdebc64`) plus one commit that pins `ws` to 8.23.1 for
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) and
+names v0.4.5 in the release-time documentation. v0.4.4 pinned `ws` 8.21.3,
+which the advisory covers, and its shipped Node native client and native
+journey import it. With the pin, `npm audit --audit-level=high` reports no
+vulnerabilities in the release tree.
+
+- Before tagging, three dispatches on `release/v0.4.5` at that commit passed:
+  [e2e](https://github.com/forgesworn/relayswarm/actions/runs/47064294625) (12 jobs),
+  [Realtime transport](https://github.com/forgesworn/relayswarm/actions/runs/47064304335) and the
+  [native packaging dry run](https://github.com/forgesworn/relayswarm/actions/runs/47064299311), which built and
+  verified the Apple and Android artefacts.
+- The JavaScript/WASM assets were built on an M4 with `npm run release:build`.
+  The browser bundle (sha256 `43736e69…`) and Core WASM (`cb67128f…`) are
+  byte-identical to v0.4.4's; only the tarball and build metadata differ. A
+  fresh install of the tarball resolved `ws` 8.23.1 and imported the main and
+  `native-client` exports.
+- The [tag workflow](https://github.com/forgesworn/relayswarm/actions/runs/47066726466) built, verified and
+  attached the Apple and Android assets. All 13 assets were downloaded without
+  credentials and passed `SHA256SUMS`, `SHA256SUMS-apple`, `SHA256SUMS-android`
+  and the SwiftPM checksum. Every build metadata file names `5ad0877`, and the
+  asset names match v0.4.4's.
+- Tag workflow attempt 1 failed only the Chrome playback job, with a
+  `TimeoutError` before any checkpoint; the same job had passed in the
+  rehearsal on the same commit. Its single rerun passed, and
+  [attempt 2](https://github.com/forgesworn/relayswarm/actions/runs/47066726466/attempts/2) is green with 16
+  successful jobs and the optional soak skipped. The tag and assets were not
+  changed.
+
+No loader, Core, wire, commitment, metrics, field or physical-device evidence
+changes: v0.4.4's open gates apply to v0.4.5 unchanged. `main` keeps package
+version 0.4.4 and does not contain the tag commit.
 
 ## Optional real-clock admission CI partition (2 December 2026)
 

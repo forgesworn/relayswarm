@@ -119,7 +119,9 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
 
 - `npm test` hits live public relays; a red run can mean relay weather, not
   a code fault. Re-run before concluding anything.
-- v0.4.4 is the latest published experimental GitHub prerelease (v0.4.3 before it).
+- v0.4.5 is the latest published experimental GitHub prerelease (v0.4.4 before it). It was cut
+  from the v0.4.4 tag with only the `ws` 8.23.1 pin, is not an ancestor of `main` and carries none
+  of main's unreleased changes.
   Confirm a release exists before referring to its assets.
   The npm registry is unpublished; use the exact asset or pinned commit from
   `docs/GETTING-STARTED.md`. Do not move any release tag or replace its artifacts
@@ -141,7 +143,7 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   It must match the JavaScript verifier on every vector; change the JavaScript,
   regenerate the vectors, then make Rust agree. Its toolchain is pinned in
   `core/rust-toolchain.toml`; reuse `core/target/`.
-- Package version 0.4.4, session wire version 3, commitment schemas 1/2/3 (3 experimental) and metrics
+- Package version 0.4.4 on `main` (release v0.4.5 is 0.4.5), session wire version 3, commitment schemas 1/2/3 (3 experimental) and metrics
   version 2 are distinct. Published RelaySwarmKit v0.6.0 pins the v0.3.0 core
   and supports wire version 3 and signed media; current SDK/browser interoperability is measured on macOS
   arm64 loopback. Physical Apple devices and public-NAT interop remain unproved.

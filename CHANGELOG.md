@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-- Pin `ws` to 8.23.1, the latest release, for the high-severity
-  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
-  memory exhaustion through unbounded automatic pong responses, which affects
-  8.21.3. `ws` serves the Node native client, native journey and demo relay;
-  the browser loader does not use it.
-
 - Reconsider a skipped warm future once on an exact HAVE, within its original
   deadline and existing admission limits. Keep at most two metadata-only
   descriptors. If mixed admission declines while the retry is still purely
@@ -159,6 +153,20 @@
   - Serve the demo page assets compressed with ETag revalidation; other
     routes keep `no-store`. Serialise demo relay fan-out frames once.
   - Add `npm run bench:hot-paths` for local before/after comparisons.
+
+## v0.4.5 (3 December 2026)
+
+Security maintenance prerelease cut from the
+[v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) tag, not from `main`. It is
+the v0.4.4 source with only the pin below; every change listed under
+[Unreleased](#unreleased) is absent from it. `main` carries the same pin.
+
+- Pin `ws` to 8.23.1 for the high-severity
+  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+  memory exhaustion through unbounded automatic pong responses, which affects
+  8.21.3, the version v0.4.4 pinned. `ws` serves the Node native client, native
+  journey and demo relay; the browser loader does not use it. The v0.4.5
+  browser bundle and Core WASM are byte-identical to v0.4.4's.
 
 ## v0.4.4 (24 October 2026)
 
