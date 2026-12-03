@@ -121,7 +121,9 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   a code fault. Re-run before concluding anything.
 - v0.4.5 is the latest published experimental GitHub prerelease (v0.4.4 before it). It was cut
   from the v0.4.4 tag with only the `ws` 8.23.1 pin, is not an ancestor of `main` and carries none
-  of main's unreleased changes.
+  of main's unreleased changes. The next release cut from `main` is v0.5.0 (owner decision,
+  3 December 2026: main's unreleased changes include the Android package's move from UniFFI to a
+  C ABI). Bump `package.json` to 0.5.0 in that release's PR, not before.
   Confirm a release exists before referring to its assets.
   The npm registry is unpublished; use the exact asset or pinned commit from
   `docs/GETTING-STARTED.md`. Do not move any release tag or replace its artifacts
