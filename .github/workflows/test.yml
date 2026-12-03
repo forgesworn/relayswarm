@@ -463,6 +463,16 @@ jobs:
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install --locked cargo-ndk --version 4.1.2
+      # Gradle's dependency store for the throwaway consumer app, keyed on the
+      # script that writes its build files (Android Gradle plugin version
+      # included). Cold runs fetch everything from Maven Central, which refused
+      # two of them with HTTP 429 on 3 December 2026.
+      - name: Restore Gradle dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-android-smoke-${{ runner.os }}-${{ hashFiles('scripts/ffi-android.mjs') }}
+          restore-keys: gradle-android-smoke-${{ runner.os }}-
       # The image ships the SDK, NDKs, kotlinc and Gradle. Builds the AAR and
       # an app against it; the emulator run stays local.
       - name: Package and build an app against it
