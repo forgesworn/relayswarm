@@ -4114,12 +4114,10 @@ test("a stale holder that keeps advertising the demanded key neither keeps disco
   const f = await staleHolderFixture(t, { serve: { bytes: bytes32, delayMs: null } });
   try {
     const via = f.candidate(), label = f.label(f.holderKey);
-    for (let i = 0; i < 3; i++) await f.fail(via, { keepHave: true });
-    assert.equal(f.discovery().heldMiss, 3);
+    await f.failUntil(via, 3, { keepHave: true });
     // Not yet stale: the HAVE still keeps the context met.
     assert.equal(f.discovery().checks, 0);
-    await f.fail(via, { keepHave: true });
-    assert.equal(f.discovery().heldMiss, 4);
+    await f.failUntil(via, 4, { keepHave: true });
     assert.equal(f.discovery().checks, 0, "four held misses in under ten seconds keep discovery off"); assert.equal(via.offers.length, 0);
     f.shift.ms += 10_001; f.touch();
     const segment = f.next(); via.announce(segment.key); await sleep(30);
