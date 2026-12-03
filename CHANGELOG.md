@@ -1,5 +1,18 @@
 # RelaySwarm changelog
 
+## v0.4.5 (3 December 2026)
+
+Security maintenance prerelease of the
+[v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) source. It is not built from
+`main` and contains none of the changes merged there after v0.4.4.
+
+- Pin `ws` to 8.23.1 for the high-severity
+  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+  memory exhaustion through unbounded automatic pong responses, which affects
+  8.21.3, the version v0.4.4 pinned. `ws` serves the Node native client, native
+  journey and demo relay; the browser loader does not use it. Loader, Core,
+  WASM, wire, commitment and metrics versions are unchanged.
+
 ## v0.4.4 (24 October 2026)
 
 Prepared experimental library prerelease following

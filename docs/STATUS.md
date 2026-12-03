@@ -4,8 +4,10 @@
 [Changelog](../CHANGELOG.md)
 
 Checkpoint: 24 October 2026. The prepared experimental shared-core prerelease is
-[v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4).
-The [changelog](../CHANGELOG.md#v044-24-october-2026) records its source changes;
+[v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), the v0.4.4 source with only
+the `ws` 8.23.1 security pin of 3 December 2026.
+The [changelog](../CHANGELOG.md#v045-3-december-2026) records that pin and the
+[v0.4.4 source changes](../CHANGELOG.md#v044-24-october-2026);
 the [installation guide](GETTING-STARTED.md) describes JavaScript/WASM and
 native downloads and checksum verification. The npm registry is unpublished.
 Earlier release and pilot evidence below retains its date and source.

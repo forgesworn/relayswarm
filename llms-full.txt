@@ -1,6 +1,6 @@
 # RelaySwarm full documentation context
 
-> Generated from maintained Markdown. Source package 0.4.4; release and deployment evidence is recorded in docs/STATUS.md.
+> Generated from maintained Markdown. Source package 0.4.5; release and deployment evidence is recorded in docs/STATUS.md.
 
 Canonical repository: https://github.com/forgesworn/relayswarm. Main-branch documentation can correct released documentation. Historical spike evidence is indexed separately in llms.txt.
 
@@ -16,7 +16,7 @@ Experimental peer-assisted HLS video delivery using WebRTC data channels and
 Nostr relays for peer discovery and signalling. A separate native proof of
 concept uses HyperDHT and Noise for installed Node applications.
 
-**Status:** [v0.4.4 is the prepared experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4).
+**Status:** [v0.4.5 is the prepared experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5).
 Cached schema-3 media can combine a bounded peer fraction with origin pieces
 even when a whole-object peer estimate is late. Waiting for unavailable
 known-VOD main media requires a live same-key fetch lease from a contributor;
@@ -47,7 +47,7 @@ and [current source evidence](https://raw.githubusercontent.com/forgesworn/relay
 Install ffmpeg with libx264 for synthetic media, then:
 
 ```sh
-git clone --branch v0.4.4 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.4.5 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -1136,6 +1136,19 @@ Source: [CHANGELOG.md](https://raw.githubusercontent.com/forgesworn/relayswarm/m
 
 # RelaySwarm changelog
 
+## v0.4.5 (3 December 2026)
+
+Security maintenance prerelease of the
+[v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) source. It is not built from
+`main` and contains none of the changes merged there after v0.4.4.
+
+- Pin `ws` to 8.23.1 for the high-severity
+  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+  memory exhaustion through unbounded automatic pong responses, which affects
+  8.21.3, the version v0.4.4 pinned. `ws` serves the Node native client, native
+  journey and demo relay; the browser loader does not use it. Loader, Core,
+  WASM, wire, commitment and metrics versions are unchanged.
+
 ## v0.4.4 (24 October 2026)
 
 Prepared experimental library prerelease following
@@ -1683,7 +1696,7 @@ Source: [docs/GETTING-STARTED.md](https://raw.githubusercontent.com/forgesworn/r
 [Documentation](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/README.md) · [API](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/API.md) · [hls.js integration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md)
 
 These installation instructions target the prepared experimental
-[v0.4.4 GitHub prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4).
+[v0.4.5 GitHub prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5).
 Confirm that tag and its checksum-listed assets have been published before
 using these pinned commands; a prepared version is not a verified download.
 Node 22.13+ is required; CI runs Node 24. `npm install relayswarm` is not the
@@ -1692,7 +1705,7 @@ documented distribution path: the npm registry is unpublished.
 ## Install for a host application
 
 ```sh
-npm install https://github.com/forgesworn/relayswarm/releases/download/v0.4.4/relayswarm-0.4.4.tgz
+npm install https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-0.4.5.tgz
 npm install hls.js
 ```
 
@@ -1711,17 +1724,17 @@ this hls.js loader.
 A Git dependency can also be pinned to the versioned release tag:
 
 ```sh
-npm install 'git+https://github.com/forgesworn/relayswarm.git#v0.4.4'
+npm install 'git+https://github.com/forgesworn/relayswarm.git#v0.4.5'
 ```
 
 ## Use the standalone browser bundle
 
 Download
-[`relayswarm-hls-swarm-0.4.4.mjs`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.4/relayswarm-hls-swarm-0.4.4.mjs)
+[`relayswarm-hls-swarm-0.4.5.mjs`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-hls-swarm-0.4.5.mjs)
 and serve it from your own application:
 
 ```js
-import { createHlsSwarm } from './relayswarm-hls-swarm-0.4.4.mjs';
+import { createHlsSwarm } from './relayswarm-hls-swarm-0.4.5.mjs';
 ```
 
 The bundle contains the loader's runtime dependencies; hls.js remains the
@@ -1729,7 +1742,7 @@ host's dependency. Prefer vendoring the verified file to relying on GitHub
 release-download URLs as a JavaScript CDN. The separate publisher helper uses
 Node filesystem/crypto APIs and does not belong in a browser bundle.
 
-The release's [`SHA256SUMS`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.4/SHA256SUMS)
+The release's [`SHA256SUMS`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/SHA256SUMS)
 covers the tarball, browser bundle, WASM module and JavaScript build metadata.
 Download those four files and the manifest into one directory and verify:
 
@@ -1739,7 +1752,7 @@ shasum -a 256 -c SHA256SUMS
 
 ## Use the optional shared core
 
-Download [`relayswarm-core-0.4.4.wasm`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.4/relayswarm-core-0.4.4.wasm)
+Download [`relayswarm-core-0.4.5.wasm`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-core-0.4.5.wasm)
 and serve it beside the browser bundle with `Content-Type: application/wasm`.
 Pass its URL through `coreWasm`; enable experimental `multiHolder` and
 `peerSupplyHint` only when the host intends to use them. A Content Security
@@ -1750,7 +1763,7 @@ The tarball also contains the committed module under `src/browser/`.
 
 ## Use the native core assets
 
-The [v0.4.4 release](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4)
+The [v0.4.5 release](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5)
 includes `relayswarm-core.xcframework.zip`, its `.checksum`,
 `relayswarm-core-swift-bindings.zip` and `relayswarm-core.aar`. Download the
 platform's `SHA256SUMS-apple` or `SHA256SUMS-android` and every file listed in
@@ -1767,7 +1780,7 @@ WebRTC adapter or client application. RelaySwarmKit v0.6.0 separately consumes t
 ## Run the source demo
 
 ```sh
-git clone --branch v0.4.4 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.4.5 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -1818,7 +1831,7 @@ Current evidence and remaining device/network gates are in [STATUS.md](https://r
 
 ## Development source
 
-The published commands above install v0.4.4. Later development lands on
+The published commands above install v0.4.5. Later development lands on
 `main`, a mutable reference; its
 [production features](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-FEATURES.md) and
 [delivery requirements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md) have separate evidence.
@@ -1831,7 +1844,7 @@ npm ci
 npm run demo
 ```
 
-Both v0.4.4 and current development source include the installed native
+Both v0.4.5 and current development source include the installed native
 executable, verified HTTP fallback and wider-media tests:
 
 ```sh
@@ -2470,8 +2483,10 @@ Source: [docs/STATUS.md](https://raw.githubusercontent.com/forgesworn/relayswarm
 [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md)
 
 Checkpoint: 24 October 2026. The prepared experimental shared-core prerelease is
-[v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4).
-The [changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v044-24-october-2026) records its source changes;
+[v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), the v0.4.4 source with only
+the `ws` 8.23.1 security pin of 3 December 2026.
+The [changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v045-3-december-2026) records that pin and the
+[v0.4.4 source changes](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v044-24-october-2026);
 the [installation guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/GETTING-STARTED.md) describes JavaScript/WASM and
 native downloads and checksum verification. The npm registry is unpublished.
 Earlier release and pilot evidence below retains its date and source.

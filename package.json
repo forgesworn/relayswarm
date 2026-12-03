@@ -1,6 +1,6 @@
 {
   "name": "relayswarm",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Experimental peer-assisted HLS video over WebRTC and Nostr relays, with signed segment commitments and a native HyperDHT proof of concept",
   "scripts": {
     "poc": "node poc.mjs",
@@ -82,7 +82,7 @@
     "hyperdht": "6.33.2",
     "nostr-tools": "^2.24.1",
     "werift": "^0.24.3",
-    "ws": "8.21.3"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "playwright-core": "1.63.0"
