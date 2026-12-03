@@ -11408,7 +11408,21 @@ async function realCoreWarmContrast(t, { ownedWarm = false, worker = false, logi
       const client = received.slice(beforeReceived).filter(row => row.path === '/media/seg.ts');
       const server = requests.slice(beforeRequests).filter(row => row.path === '/media/seg.ts');
       const peer = after.bytes.peerFirst - before.bytes.peerFirst;
-      assert(client.every(row => row.complete && row.bytes === (row.range ? row.range[1] - row.range[0] : size)));
+      if (!client.every(row => row.complete && row.bytes === (row.range ? row.range[1] - row.range[0] : size))) {
+        // Failure-only evidence: a target HTTP row ended incomplete or short
+        // (seen once on hosted macOS, 2 December 2026). Record it; do not
+        // infer why.
+        const kinds = ['load', 'mixedScope', 'eligibility', 'xfer', 'xferFinish', 'originStart', 'origin', 'originCallback', 'originAbortRequest'];
+        const recent = rows.filter(row => kinds.includes(row.k));
+        assert.fail(JSON.stringify({ fixture: 'real-core-warm-contrast-incomplete-target-http',
+          ownedWarm, worker, logical, realAdmission, declined, size, peer, traceDropped: f.swarm.trace().dropped,
+          client: client.slice(-16).map(({ sn, range, status, bytes, complete, aborted, warm, invokedAtMs, sdkEnteredAtMs, firstResponseAtMs, completedAtMs }) =>
+            ({ sn, range, status, bytes, complete, aborted, warm, invokedAtMs, sdkEnteredAtMs, firstResponseAtMs, completedAtMs })),
+          clientOmitted: Math.max(0, client.length - 16),
+          server: server.slice(-16).map(({ range, status, sent, complete }) => ({ range, status, sent, complete })),
+          serverOmitted: Math.max(0, server.length - 16),
+          rows: recent.slice(-64), rowsOmitted: Math.max(0, recent.length - 64) }));
+      }
       assert.equal(client.reduce((sum, row) => sum + row.bytes, 0), server.reduce((sum, row) => sum + row.sent, 0));
       const starts = rows.filter(row => row.k === 'xfer' && row.op === 'start' && row.at >= (rows.filter(row => row.k === 'load' && row.sn === 0).at(-1)?.at ?? 0));
       if (declined) {
