@@ -91,6 +91,33 @@ the pending bounded check. Only an accepted decision permits media or an upload
 reservation. Rejection, timeout or shutdown prevents delivery. A successful
 decision is not cached as permission for later upload requests.
 
+## Field-measured configuration
+
+The options below are documented, and default to off, one at a time. The latest
+field runs measured a single combination instead: the deployed
+[forgesworn.dev](https://forgesworn.dev) page. Its options are in
+`site/media-public-swarm.mjs` in
+[forgesworn/forgesworn.dev](https://github.com/forgesworn/forgesworn.dev),
+unchanged since site commit `ea7f5fe`. It runs this repository's loader from
+commit `6e05101` in `peer-first` mode with `serve: true` and:
+
+- `coreWasm`, `multiHolder` and `transferWorkerUrl`;
+- `zeroBudgetPeerRace`, `lateHaveRace` and `sustainablePeerWait`;
+- `warmAhead` and `bufferedMixedRanges`;
+- `steadyPeerWindow`;
+- for its 4K stream, `uploadPacing` and `latePeerRace`;
+- `startupBufferTarget` and `startupBufferMaxBytes`, but only when the page's
+  own check finds that a startup buffer is needed.
+
+The page also sets its own limits and timings, such as `maxPeerWaitMs: 2500` and
+`originFallbackMs: 1200`. Those values are part of what was measured.
+
+Those runs were private two-viewer LAN runs on 31 October and 1 November 2026
+(see [status](docs/STATUS.md#current-position)), and their results are not
+published. They varied only `steadyPeerWindow`. They did not measure the
+defaults, with every experimental option off, or any option on its own. None of
+them is public-network, NAT, TLS relay route or physical-device evidence.
+
 ## Options
 
 | Option | Default | What it does |
