@@ -1,7 +1,7 @@
 # RelaySwarm goals and agent handover
 
 > **Historical handover.** This is the 19 October 2026 snapshot written to
-> continue the 0.2.0 production work. Releases up to v0.4.4 have shipped since,
+> continue the 0.2.0 production work. Releases up to v0.4.5 have shipped since,
 > and its branch, PR, deployment and version details are out of date. Read the
 > [current position](STATUS.md#current-position) first; the P01–P12 goals and
 > acceptance requirements here and in the
