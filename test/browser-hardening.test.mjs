@@ -10412,7 +10412,10 @@ test('buffered mixed timer observer preserves native receiver arguments handle a
 // cell. Required counterparts: the four logical six-MiB twins below and
 // 'buffered mixed ignores a late real worker allocation reply after the fixed
 // setup cutoff'. The real callback pause cell has no logical counterpart that
-// asserts its setup-scope proof on a live trace, so it still gates.
+// asserts its setup-scope proof on a live trace, so it still gates. Also from
+// 3 December: the real-clock 'real Core contrasts legacy warm whole source
+// with otherwise eligible genuine mixed ranges', whose required counterpart
+// is its logical-controller twin.
 const optionalRealClock = process.env.RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK === '1' ? 'runs in the optional real-clock CI jobs' : false;
 
 // The logical cells are functional-controller twins of the four real-clock
@@ -11180,12 +11183,21 @@ async function realCoreWarmContrast(t, { ownedWarm = false, worker = false, logi
   }
   for (const warming of ownedWarm ? [true] : [true, false]) {
     let f, received, declined = false, declineProof = null, declineObservation = null, heldAllocationObserved = false;
+    let genuineAfterLoad = null, genuineSettled = false;
     const timers = realAdmission && !logical ? realTimerInvocationContext() : null;
     if (timers) t.after(() => timers.restore());
     const keyWork = logical ? logicalSegmentKeyDigests(t, base.swarmId) : null;
     const clock = logical ? warmFunctionalClock(t, () => {
       if (keyWork.pending > 0) return true;
       const rows = f?.swarm.trace().rows ?? [];
+      // Genuine mixed demand (no warm-ahead owner): hold policy time from its
+      // load until its first origin invocation, ranged or whole, so actual
+      // native setup work never spends the original 25ms bound.
+      if (genuineAfterLoad !== null && !genuineSettled) {
+        const own = rows.filter(row => row.load > genuineAfterLoad);
+        return own.some(row => row.k === 'load') &&
+          !own.some(row => row.k === 'originStart' || row.k === 'mixedScope' && row.reason === 'origin-invoked');
+      }
       const warm = rows.findLast(row => row.k === 'load' && row.sn === 1 && row.budgetGeometry?.source === 'warm-ahead');
       // The forced-decline control fixes one explicit async setup phase:
       // let actual metadata/allocation reach its REAL posted START, then let
@@ -11432,7 +11444,9 @@ async function realCoreWarmContrast(t, { ownedWarm = false, worker = false, logi
           }
         }
       }
+      if (clock && !warming && !ownedWarm) genuineAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
       const demand = invoke(target); demand.response.catch(() => {});
+      if (genuineAfterLoad !== null) demand.response.finally(() => { genuineSettled = true; }).catch(() => {});
       if (warming && !ownedWarm) {
         assert.equal(f.swarm.metrics().warmAhead.coalesced, before.warmAhead.coalesced + 1);
         assert.equal(f.swarm.metrics().warmAhead.promotions, before.warmAhead.promotions + 1);
@@ -11549,7 +11563,10 @@ async function realCoreWarmContrast(t, { ownedWarm = false, worker = false, logi
   console.log(JSON.stringify({ fixture: 'real-core-warm-vs-genuine-mixed', policyContrastOnly: true, observations }));
 }
 
-test('real Core contrasts legacy warm whole source with otherwise eligible genuine mixed ranges', { timeout: 25000 }, t => realCoreWarmContrast(t));
+test('real Core contrasts legacy warm whole source with otherwise eligible genuine mixed ranges', { timeout: 25000, skip: optionalRealClock }, t => realCoreWarmContrast(t));
+// Functional-controller twin: the same contrast with policy time held through
+// each actual setup phase; no real-time setup claim.
+test('real Core contrasts legacy warm whole source with genuine mixed ranges under the logical controller', { timeout: 25000 }, t => realCoreWarmContrast(t, { logical: true }));
 
 for (const worker of [false, true]) test(`owned steady warm work assembles disjoint206 and defers peer credit until genuine consumption (${worker ? 'worker' : 'main'}, logical controller)`, { timeout: 20000 },
   t => realCoreWarmContrast(t, { ownedWarm: true, worker, logical: true }));

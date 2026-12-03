@@ -56,6 +56,23 @@ No loader, Core, wire, commitment, metrics, field or physical-device evidence
 changes: v0.4.4's open gates apply to v0.4.5 unchanged. `main` keeps package
 version 0.4.4 and does not contain the tag commit.
 
+## Real Core warm contrast joins the optional partition (3 December 2026)
+
+The real-clock `real Core contrasts legacy warm whole source with otherwise
+eligible genuine mixed ranges` test no longer gates CI. It failed on hosted
+macOS on 2 December (a target HTTP row ended incomplete) and on 3 December in
+the two macOS runs of PRs 77 and 78. In both 3 December runs, the genuine
+mixed demand reached the 25 ms setup check 27 ms after entry. That was after
+the Core transfer start but before the first origin range, so the demand fell
+back to the whole object. Each passed on rerun with no change. The
+`optional real-clock setup` job now runs it, non-gating. Its required
+counterpart is a logical-controller twin
+([PR 78](https://github.com/forgesworn/relayswarm/pull/78)). The twin runs the
+same contrast and holds policy time through the warm-ahead setup and from the
+genuine demand's load to its first origin invocation. It must pass the same
+strict-range assertions. Required jobs no longer prove that the genuine mixed
+setup in this contrast fits the 25 ms bound in real time.
+
 ## Six-MiB buffered mixed real-clock cells join the optional partition (3 December 2026)
 
 Five real-clock cells of the `buffered mixed six-MiB object retains exact206
