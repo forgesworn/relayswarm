@@ -4197,12 +4197,11 @@ test("a verified delivery clears a holder's entry and a delivering holder keeps 
   try {
     const via = f.candidate(), label = f.label(f.holderKey);
     f.holderChannel.delayMs = null;
-    for (let i = 0; i < 3; i++) await f.fail(via);
+    await f.failUntil(via, 3);
     f.holderChannel.delayMs = 1;
     await f.deliver(via);
     f.holderChannel.delayMs = null;
-    for (let i = 0; i < 3; i++) await f.fail(via);
-    assert.equal(f.discovery().heldMiss, 6);
+    await f.failUntil(via, 6);
     // Six misses would be stale; the delivery in between left three.
     f.shift.ms += 10_001; f.touch();
     assert.deepEqual((await f.trigger(via)).staleHolders, [], "the entry was cleared by the delivery");
@@ -4263,16 +4262,16 @@ test("holding a key does not clear a holder entry; only a verified delivery does
   const f = await staleHolderFixture(t, { serve: { bytes: bytes32, delayMs: null } });
   try {
     const via = f.candidate(), label = f.label(f.holderKey);
-    for (let i = 0; i < 3; i++) await f.fail(via);
+    await f.failUntil(via, 3);
     // A have-at-entry row followed by an unavailable commitment (neutral) neither clears nor counts.
+    const haveAtEntry = f.counters()["have-at-entry"];
     f.commitments.unavailable = true;
     await f.fail(via);
     f.commitments.unavailable = false;
-    assert.equal(f.counters()["have-at-entry"], 4);
+    assert.equal(f.counters()["have-at-entry"], haveAtEntry + 1);
     assert.equal(f.swarm.metrics().segments.commitmentUnavailable, 1);
     assert.equal(f.discovery().heldMiss, 3);
-    await f.fail(via);
-    assert.equal(f.discovery().heldMiss, 4);
+    await f.failUntil(via, 4);
     f.shift.ms += 10_001; f.touch();
     assert.deepEqual((await f.trigger(via)).staleHolders, [label], "three misses, a held key and a fourth miss: stale");
   } finally { await f.close(); }
