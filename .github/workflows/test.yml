@@ -62,7 +62,7 @@ jobs:
       - run: CHROME_PATH=/opt/google/chrome/chrome npm run test:ticket-renewal:browser -- --receipt playback-receipts/ticket-renewal-native.json
       - run: npm run test:broadcast
       - run: npm run test:broadcast:browser -- --chrome /opt/google/chrome/chrome --resultsDir playback-receipts
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: hls-playback-receipts
@@ -102,7 +102,7 @@ jobs:
       - run: npm run test:interop:kit -- --pieces --evidence artifacts/current-sdk-pieces-browser-ci.json
         env:
           RELAYSWARM_KIT_DIR: .interop-sdk
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: current-sdk-browser-interop
@@ -126,7 +126,7 @@ jobs:
       - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
       - run: npm run test:browser -- --chrome /opt/google/chrome/chrome --mode peer-first --viewers 12 --duration "${{ inputs.soak_duration }}" --churnEvery 600 --churnCount 2 --stagger 1000 --waves 3 --waveGap 30000 --maxPeers 4 --resultsDir soak-receipts
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: hls-soak-receipts
@@ -151,7 +151,7 @@ jobs:
       - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
       - run: npm run test:browser -- --chrome /opt/google/chrome/chrome --mode ${{ matrix.mode }} --viewers 6 --duration 30 --stagger 1000 --waves 2 --waveGap 15000 --maxPeers 4 --resultsDir browser-receipts
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: hls-${{ matrix.mode }}-receipt

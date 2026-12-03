@@ -42,7 +42,7 @@ jobs:
           E2E_NATIVE_BINDING="$PWD/target/realtime-native/native-addon.node" python3 -B test/native-turn-lifecycle.py > target/native-turn-lifecycle.json
       - name: Retain failed synthetic TURN lifecycle diagnostics
         if: ${{ failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: realtime-native-failure-diagnostics-${{ runner.os }}-${{ runner.arch }}
           path: target/native-turn-lifecycle.json
@@ -54,7 +54,7 @@ jobs:
         run: |
           E2E_NATIVE_ARTIFACT="$PWD/target/realtime-native" node test/native-realtime-browser.mjs > target/native-browser.json
       - name: Retain the exact qualified native artifact and receipts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: realtime-native-${{ runner.os }}-${{ runner.arch }}
           path: |
