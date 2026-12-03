@@ -16,6 +16,8 @@ Experimental peer-assisted HLS video delivery using WebRTC data channels and
 Nostr relays for peer discovery and signalling. A separate native proof of
 concept uses HyperDHT and Noise for installed Node applications.
 
+**Needs:** Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
+
 The [v0.4.4 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) is available from GitHub.
 Cached schema-3 media can combine a bounded peer fraction with origin pieces
 even when a whole-object peer estimate is late. Waiting for unavailable
