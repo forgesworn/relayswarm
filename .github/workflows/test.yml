@@ -172,7 +172,7 @@ jobs:
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
       - run: npm run test:native
-      - name: Loader suite without the optional real-clock admission cases
+      - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm
         env:
           RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
@@ -192,7 +192,7 @@ jobs:
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
       - run: npm run test:native
-      - name: Loader suite without the optional real-clock admission cases
+      - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm
         env:
           RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
@@ -311,15 +311,17 @@ jobs:
         env:
           RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
 
-  # Not gating. Owned warm real-clock admission depends on hosted-runner
-  # load against the 25 ms mixed setup bound. It failed, then passed on rerun
-  # with no change, on 1 November and twice on 2 December. Required jobs skip it through
-  # RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK; this job runs it in JavaScript and
+  # Not gating. Owned warm real-clock admission and five real-clock six-MiB
+  # buffered mixed cells depend on hosted-runner load against the 25 ms mixed
+  # setup bound. Each failed, then passed on rerun with no change: admission on
+  # 1 November and twice on 2 December, the six-MiB cells three times on
+  # 3 December. Required jobs skip them through
+  # RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK; this job runs them in JavaScript and
   # committed-Core mode on every platform and reports a failure as a warning,
   # with the test's failure-only record in the step log. Not in any aggregator.
   optional-real-clock:
     if: ${{ !inputs.core_packages }}
-    name: optional real-clock admission (${{ matrix.os }})
+    name: optional real-clock setup (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -333,17 +335,21 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Owned warm real-clock admission, JavaScript and committed Core
+      - name: Real-clock setup cases, JavaScript and committed Core
         id: realclock
         continue-on-error: true
         shell: bash
-        run: node --test --test-reporter=tap --test-name-pattern='^owned steady warm real-clock admission ' test/browser-hardening.test.mjs test/browser-hardening-core.mjs
+        run: >-
+          node --test --test-reporter=tap
+          --test-name-pattern='^owned steady warm real-clock admission '
+          --test-name-pattern='^buffered mixed (untrained )?six-MiB object retains exact206 assembly or proven bounded setup decline \((main-thread|committed-WASM worker)(, held allocation)?\)$'
+          test/browser-hardening.test.mjs test/browser-hardening-core.mjs
       - name: Report a non-gating failure
         if: steps.realclock.outcome == 'failure'
         shell: bash
         run: |
-          echo "::warning title=Optional real-clock admission failed (${{ matrix.os }})::Not gating. The step log holds the failure-only record."
-          echo "Optional real-clock admission failed on ${{ matrix.os }}. Not gating; the step log holds the failure-only record." >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning title=Optional real-clock setup failed (${{ matrix.os }})::Not gating. The step log holds the failure-only record."
+          echo "Optional real-clock setup failed on ${{ matrix.os }}. Not gating; the step log holds the failure-only record." >> "$GITHUB_STEP_SUMMARY"
 
   native-windows:
     if: ${{ !inputs.core_packages && always() }}

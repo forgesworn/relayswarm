@@ -10405,6 +10405,17 @@ test('buffered mixed timer observer preserves native receiver arguments handle a
   assert.equal(globalThis.setTimeout, native);
 });
 
+// Optional CI partition from 2 December 2026. Required CI steps set
+// RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK=1; the non-gating optional real-clock
+// jobs and local runs execute these tests unchanged: the two owned steady warm
+// real-clock admission tests (2 December) and, from 3 December, the four
+// real-clock six-MiB buffered mixed assembly cells and its held-allocation
+// cell. Required counterparts: the four logical six-MiB twins below and
+// 'buffered mixed ignores a late real worker allocation reply after the fixed
+// setup cutoff'. The real callback pause cell has no logical counterpart that
+// asserts its setup-scope proof on a live trace, so it still gates.
+const optionalRealClock = process.env.RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK === '1' ? 'runs in the optional real-clock CI jobs' : false;
+
 // The logical cells are functional-controller twins of the four real-clock
 // assembly cells: policy time is held from the demand load until its first
 // origin invocation, so actual native setup work never spends the original
@@ -10413,7 +10424,7 @@ test('buffered mixed timer observer preserves native receiver arguments handle a
 for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = false, logical = false] of [[true, false, false], [true, true, false], [false, false, false], [false, true, false], [false, true, true], [false, false, false, true],
   [true, false, false, false, true], [true, true, false, false, true], [false, false, false, false, true], [false, true, false, false, true]]) test(logical
   ? `buffered mixed ${knownFlow ? '' : 'untrained '}six-MiB object assembles exact206 under the logical controller (${worker ? 'committed-WASM worker' : 'main-thread'})`
-  : `buffered mixed ${knownFlow ? '' : 'untrained '}six-MiB object retains exact206 assembly or proven bounded setup decline (${worker ? 'committed-WASM worker' : 'main-thread'}${forceSetupExpiry ? ', held allocation' : ''}${forceScopeExpiry ? ', real callback pause' : ''})`, { timeout: 20000 }, async t => {
+  : `buffered mixed ${knownFlow ? '' : 'untrained '}six-MiB object retains exact206 assembly or proven bounded setup decline (${worker ? 'committed-WASM worker' : 'main-thread'}${forceSetupExpiry ? ', held allocation' : ''}${forceScopeExpiry ? ', real callback pause' : ''})`, { timeout: 20000, skip: logical || forceScopeExpiry ? false : optionalRealClock }, async t => {
   const timers = logical ? null : realTimerInvocationContext();
   if (timers) t.after(() => timers.restore());
   let f, demandAfterLoad = null, demandSettled = false;
@@ -11544,12 +11555,10 @@ test('real Core contrasts legacy warm whole source with otherwise eligible genui
 for (const worker of [false, true]) test(`owned steady warm work assembles disjoint206 and defers peer credit until genuine consumption (${worker ? 'worker' : 'main'}, logical controller)`, { timeout: 20000 },
   t => realCoreWarmContrast(t, { ownedWarm: true, worker, logical: true }));
 
-// Optional CI partition from 2 December 2026. Required CI steps set
-// RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK=1; the non-gating optional real-clock
-// jobs and local runs execute these unchanged. Logical-controller tests above
-// and below cover the strict206 outcome (main and Worker) and the Worker
-// setup decline; the main-thread decline has no logical counterpart.
-const optionalRealClock = process.env.RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK === '1' ? 'runs in the optional real-clock CI jobs' : false;
+// Optional CI partition (declared before the six-MiB buffered mixed matrix).
+// Logical-controller tests above and below cover the strict206 outcome (main
+// and Worker) and the Worker setup decline; the main-thread decline has no
+// logical counterpart.
 for (const worker of [false, true]) test(`owned steady warm real-clock admission retains strict206 or observed setup decline (${worker ? 'worker' : 'main'})`, { timeout: 20000, skip: optionalRealClock },
   t => realCoreWarmContrast(t, { ownedWarm: true, worker, realAdmission: true }));
 

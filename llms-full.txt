@@ -3470,6 +3470,28 @@ No loader, Core, wire, commitment, metrics, field or physical-device evidence
 changes: v0.4.4's open gates apply to v0.4.5 unchanged. `main` keeps package
 version 0.4.4 and does not contain the tag commit.
 
+## Six-MiB buffered mixed real-clock cells join the optional partition (3 December 2026)
+
+Five real-clock cells of the `buffered mixed six-MiB object retains exact206
+assembly or proven bounded setup decline` tests no longer gate CI: the four
+assembly cells (known and untrained flow, main thread and Worker) and the
+Worker held-allocation cell. On 3 December they failed three times on hosted
+macOS and each time passed on rerun with no change. Their failure-only records
+show the 25 ms setup timer firing 25 to 37 ms after entry, before any transfer
+start. The non-gating job, renamed `optional real-clock setup`, now runs them
+alongside the two admission tests, in JavaScript and committed-Core mode on
+Ubuntu, macOS and Windows. Local `npm run test:swarm` still runs every cell,
+and their assertions are unchanged.
+
+In the required jobs, four logical-controller twins
+([PR 74](https://github.com/forgesworn/relayswarm/pull/74)) hold policy time
+from the demand load to its first origin invocation and must assemble
+exact206. `buffered mixed ignores a late real worker allocation reply after the
+fixed setup cutoff` covers the held-allocation decline. The real callback pause
+cell still gates, because no logical test asserts its setup-scope proof on a
+live trace. Required jobs no longer prove that buffered mixed setup fits the
+25 ms bound in real time; only the optional job does.
+
 ## Optional real-clock admission CI partition (2 December 2026)
 
 The two `owned steady warm real-clock admission` tests (main thread and Worker)
