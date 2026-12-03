@@ -172,7 +172,10 @@ jobs:
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
       - run: npm run test:native
-      - run: npm run test:swarm
+      - name: Loader suite without the optional real-clock admission cases
+        run: npm run test:swarm
+        env:
+          RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
 
   native-macos-tests:
     if: ${{ !inputs.core_packages }}
@@ -189,7 +192,10 @@ jobs:
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
       - run: npm run test:native
-      - run: npm run test:swarm
+      - name: Loader suite without the optional real-clock admission cases
+        run: npm run test:swarm
+        env:
+          RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
 
   # The publisher includes a real 121-second idle-socket fixture. Retain it
   # separately on EACH original platform, without extending either job cap.
@@ -302,6 +308,42 @@ jobs:
       - run: npm ci
       - name: Required mixed-transfer partition with immediate failure details
         run: node scripts/windows-swarm-tests.mjs ${{ matrix.partition }}
+        env:
+          RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
+
+  # Not gating. Owned warm real-clock admission depends on hosted-runner
+  # load against the 25 ms mixed setup bound. It failed, then passed on rerun
+  # with no change, on 1 November and twice on 2 December. Required jobs skip it through
+  # RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK; this job runs it in JavaScript and
+  # committed-Core mode on every platform and reports a failure as a warning,
+  # with the test's failure-only record in the step log. Not in any aggregator.
+  optional-real-clock:
+    if: ${{ !inputs.core_packages }}
+    name: optional real-clock admission (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Owned warm real-clock admission, JavaScript and committed Core
+        id: realclock
+        continue-on-error: true
+        shell: bash
+        run: node --test --test-reporter=tap --test-name-pattern='^owned steady warm real-clock admission ' test/browser-hardening.test.mjs test/browser-hardening-core.mjs
+      - name: Report a non-gating failure
+        if: steps.realclock.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning title=Optional real-clock admission failed (${{ matrix.os }})::Not gating. The step log holds the failure-only record."
+          echo "Optional real-clock admission failed on ${{ matrix.os }}. Not gating; the step log holds the failure-only record." >> "$GITHUB_STEP_SUMMARY"
 
   native-windows:
     if: ${{ !inputs.core_packages && always() }}
@@ -354,6 +396,8 @@ jobs:
       # it twice per Windows job doubles their chance of a slow-runner miss.
       - name: Loader suite with links, selection and verification in the Rust core
         run: npm run test:swarm:core
+        env:
+          RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
       # The runner image ships Swift, so the C-import facade compiles and runs
       # against the shared vectors and link traces here, not only on a Mac.
       - name: Swift bindings through the C ABI

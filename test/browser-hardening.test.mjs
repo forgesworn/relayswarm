@@ -11504,12 +11504,19 @@ test('real Core contrasts legacy warm whole source with otherwise eligible genui
 for (const worker of [false, true]) test(`owned steady warm work assembles disjoint206 and defers peer credit until genuine consumption (${worker ? 'worker' : 'main'}, logical controller)`, { timeout: 20000 },
   t => realCoreWarmContrast(t, { ownedWarm: true, worker, logical: true }));
 
-for (const worker of [false, true]) test(`owned steady warm real-clock admission retains strict206 or observed setup decline (${worker ? 'worker' : 'main'})`, { timeout: 20000 },
+// Optional CI partition from 2 December 2026. Required CI steps set
+// RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK=1; the non-gating optional real-clock
+// jobs and local runs execute these unchanged. Logical-controller tests above
+// and below cover the strict206 outcome (main and Worker) and the Worker
+// setup decline; the main-thread decline has no logical counterpart.
+const optionalRealClock = process.env.RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK === '1' ? 'runs in the optional real-clock CI jobs' : false;
+for (const worker of [false, true]) test(`owned steady warm real-clock admission retains strict206 or observed setup decline (${worker ? 'worker' : 'main'})`, { timeout: 20000, skip: optionalRealClock },
   t => realCoreWarmContrast(t, { ownedWarm: true, worker, realAdmission: true }));
 
 // Mandatory functional timer/RPC control; no assumption that a native25ms
-// optional setup reaches START under arbitrary hosted load. Ordinary real-clock
-// cases above still require actual strict206 or a complete observed decline.
+// optional setup reaches START under arbitrary hosted load. The real-clock
+// cases above, wherever they run, still require actual strict206 or a
+// complete observed decline.
 test('owned steady warm held Worker reply proves setup-only whole fallback (logical controller)', { timeout: 20000 },
   t => realCoreWarmContrast(t, { ownedWarm: true, worker: true, logical: true, realAdmission: true, holdSetup: true }));
 
