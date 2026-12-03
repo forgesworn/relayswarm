@@ -10405,13 +10405,31 @@ test('buffered mixed timer observer preserves native receiver arguments handle a
   assert.equal(globalThis.setTimeout, native);
 });
 
-for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = false] of [[true, false, false], [true, true, false], [false, false, false], [false, true, false], [false, true, true], [false, false, false, true]]) test(`buffered mixed ${knownFlow ? '' : 'untrained '}six-MiB object retains exact206 assembly or proven bounded setup decline (${worker ? 'committed-WASM worker' : 'main-thread'}${forceSetupExpiry ? ', held allocation' : ''}${forceScopeExpiry ? ', real callback pause' : ''})`, { timeout: 20000 }, async t => {
-  const timers = realTimerInvocationContext();
-  t.after(() => timers.restore());
+// The logical cells are functional-controller twins of the four real-clock
+// assembly cells: policy time is held from the demand load until its first
+// origin invocation, so actual native setup work never spends the original
+// 25ms bound, and they must assemble exact206. They make no real-time setup
+// claim; the real-clock cells keep that evidence.
+for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = false, logical = false] of [[true, false, false], [true, true, false], [false, false, false], [false, true, false], [false, true, true], [false, false, false, true],
+  [true, false, false, false, true], [true, true, false, false, true], [false, false, false, false, true], [false, true, false, false, true]]) test(logical
+  ? `buffered mixed ${knownFlow ? '' : 'untrained '}six-MiB object assembles exact206 under the logical controller (${worker ? 'committed-WASM worker' : 'main-thread'})`
+  : `buffered mixed ${knownFlow ? '' : 'untrained '}six-MiB object retains exact206 assembly or proven bounded setup decline (${worker ? 'committed-WASM worker' : 'main-thread'}${forceSetupExpiry ? ', held allocation' : ''}${forceScopeExpiry ? ', real callback pause' : ''})`, { timeout: 20000 }, async t => {
+  const timers = logical ? null : realTimerInvocationContext();
+  if (timers) t.after(() => timers.restore());
+  let f, demandAfterLoad = null, demandSettled = false;
+  const clock = logical ? warmFunctionalClock(t, () => {
+    if (demandAfterLoad === null || demandSettled || !f) return false;
+    const rows = f.swarm.trace().rows.filter(row => row.load > demandAfterLoad);
+    return rows.some(row => row.k === 'load') &&
+      !rows.some(row => row.k === 'originStart' || row.k === 'mixedScope' && row.reason === 'origin-invoked');
+  }) : null;
+  const settle = promise => clock ? clock.settle(promise) : promise;
+  const wait = predicate => clock ? clock.advanceUntil(predicate) : until(predicate);
+  const pause = ms => clock ? clock.advance(ms) : sleep(ms);
   const rpc = [], bridge = worker ? transferWorkerFixture(t, { onRpc: row => rpc.push(row) }) : null;
   const workerOptions = bridge ? { transferWorkerUrl: 'https://worker.example/transfer.js', WorkerImpl: bridge.WorkerImpl } : {};
   const size = 6 * 1024 * 1024, bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
-  const { received, requests, url, HttpLoader } = await mixedHttpOrigin(t, bytes, Loader, timers.snapshot);
+  const { received, requests, url, HttpLoader } = await mixedHttpOrigin(t, bytes, Loader, timers?.snapshot ?? null);
   class PacedPeer extends PhasedFlowChannel {
     send(data) {
       const frame = typeof data === 'string' ? JSON.parse(data) : null;
@@ -10424,7 +10442,8 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     }
   }
   const callbackPause = { armed: false, calls: 0, startedAtMs: null, finishedAtMs: null };
-  const observed = [], f = await multiFixture(t, { size, OriginLoader: HttpLoader, holders: [{ Channel: PacedPeer }],
+  const observed = [];
+  f = await settle(multiFixture(t, { size, OriginLoader: HttpLoader, holders: [{ Channel: PacedPeer }],
     traceRequests: 4096, onPeerDelivery: row => observed.push(row),
     ...(forceScopeExpiry ? { beforeCommitment: () => {
       if (!callbackPause.armed) return;
@@ -10432,9 +10451,9 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       while (performance.now() - callbackPause.startedAtMs < 30) {} // Actual synchronous callback work; no clock/timer changes.
       callbackPause.finishedAtMs = performance.now();
     } } : {}),
-    swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, maxPeerWaitMs: 2500, ...workerOptions } });
+    swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, maxPeerWaitMs: 2500, ...workerOptions } }));
   try {
-    if (worker) await until(() => f.swarm.metrics().core.transferWorker.state === 'ready');
+    if (worker) await wait(() => f.swarm.metrics().core.transferWorker.state === 'ready');
     const ctx = { url, responseType: 'arraybuffer', frag: { ...multiContext.frag, url,
       baseurl: new URL('index.m3u8', url).href, start: 10, duration: 2 } };
     f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1,
@@ -10442,9 +10461,9 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     // Measure the actual source with no holder claim; the new demand must
     // calibrate this same admitted link without a seeded rate or prior probe.
     if (!knownFlow) f.channels[0].receive(JSON.stringify({ t: 'have', keys: [] }));
-    sameBytes(await f.load(ctx), bytes, 'actual whole-source control trains origin timing without fabricated samples');
+    sameBytes(await settle(f.load(ctx)), bytes, 'actual whole-source control trains origin timing without fabricated samples');
     assert.equal(requests.length, 1); assert.equal(requests[0].status, 200); assert.equal(requests[0].sent, size);
-    await sleep(2); // Let the old calibration request's real cancellation EOF retire.
+    await pause(2); // Let the old calibration request's real cancellation EOF retire.
     for (const pc of f.connections) pc.connectionState = 'connected';
     if (!knownFlow) f.channels[0].receive(JSON.stringify({ t: 'have', keys: [f.key] }));
     f.hls.media.buffered = { length: 1, start: () => 0, end: () => 20 };
@@ -10458,6 +10477,7 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     if (forceSetupExpiry) bridge.workers[0].holdNew = true;
     if (forceScopeExpiry) callbackPause.armed = true;
     const calls = { success: 0, error: 0, abort: 0, timeout: 0 };
+    if (logical) demandAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
     const response = new Promise((resolve, reject) => new f.hls.config.fLoader(f.hlsConfig).load(ctx, f.loaderConfig, {
       onSuccess: value => { calls.success++; resolve(new Uint8Array(value.data)); },
       onError: () => { calls.error++; reject(new Error('fixture source error')); },
@@ -10520,7 +10540,7 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       await sleep(30); // Actual reply unavailability exceeds the original25ms; no clock or deadline is changed.
       bridge.workers[0].releaseNew();
     }
-    sameBytes(await response, bytes, 'one complete correct object reaches the genuine demand');
+    sameBytes(await settle(response.finally(() => { demandSettled = true; })), bytes, 'one complete correct object reaches the genuine demand');
     assert.deepEqual(calls, { success: 1, error: 0, abort: 0, timeout: 0 });
     const trace = f.swarm.trace(), start = trace.rows.filter(row => row.k === 'xfer' && row.op === 'start').at(-1);
     const mixedLoad = trace.rows.filter(row => row.k === 'mixedScope' && row.reason === 'entry').at(-1)?.load;
@@ -10528,6 +10548,14 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       ['load', 'mixedScope', 'xfer', 'xferFinish', 'request', 'origin', 'originStart', 'originProgress', 'originTerminal'].includes(row.k));
     if (forceScopeExpiry) { assert.equal(callbackPause.calls, 1); assert(callbackPause.finishedAtMs - callbackPause.startedAtMs >= 30); }
     if (requests.filter(row => !row.range).length !== 1) {
+      // The logical twin holds setup until the first origin invocation, so a
+      // whole fallback there is a failure, not an accepted decline.
+      if (logical) assert.fail(JSON.stringify({ fixture: 'six-mib-logical-twin-whole-fallback', knownFlow, worker,
+        traceDropped: trace.dropped, demandAfterLoad,
+        requests: requests.map(({ range, status, sent, complete }) => ({ range, status, sent, complete })),
+        received: received.map(({ range, status, bytes, complete, aborted }) => ({ range, status, bytes, complete, aborted })),
+        diagnosticRows: diagnosticRows.length <= 64 ? diagnosticRows : [...diagnosticRows.slice(0, 32), ...diagnosticRows.slice(-32)],
+        diagnosticRowsOmitted: Math.max(0, diagnosticRows.length - 64) }));
       const fallback = received.at(-1), metrics = f.swarm.metrics(), enteredAt = fallback.sdkEnteredAtMs, cutoff = enteredAt + 25;
       const timer = fallback.invocationProbe;
       const boundedTimer = timer && Number.isFinite(timer.scheduledAtMs) && timer.scheduledAtMs >= enteredAt &&
@@ -10657,7 +10685,7 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       configuredPeerBytesPerSecond: .3 * 1024 * 1024, configuredOriginBytesPerSecond: 3 * 1024 * 1024 }));
     assert.equal(observed.reduce((sum, row) => sum + row.bytes, 0), peer);
     assert.equal(metrics.segments.zeroBudgetPeerRaceWins, 0, 'mixed delivery is not a peer-only whole-object race');
-  } finally { try { await f.close(); } finally { timers.restore(); } }
+  } finally { try { if (f) await settle(f.close()); } finally { timers?.restore(); clock?.restore(); } }
 });
 
 // Functional controller clock, not elapsed/throughput evidence. Ten-ms batches
