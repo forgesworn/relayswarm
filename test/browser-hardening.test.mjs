@@ -10412,7 +10412,10 @@ test('buffered mixed timer observer preserves native receiver arguments handle a
 // cell. Required counterparts: the four logical six-MiB twins below and
 // 'buffered mixed ignores a late real worker allocation reply after the fixed
 // setup cutoff'. The real callback pause cell has no logical counterpart that
-// asserts its setup-scope proof on a live trace, so it still gates.
+// asserts its setup-scope proof on a live trace, so it still gates. Also from
+// 3 December: the real-clock 'real Core contrasts legacy warm whole source
+// with otherwise eligible genuine mixed ranges', whose required counterpart
+// is its logical-controller twin.
 const optionalRealClock = process.env.RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK === '1' ? 'runs in the optional real-clock CI jobs' : false;
 
 // The logical cells are functional-controller twins of the four real-clock
@@ -11560,7 +11563,7 @@ async function realCoreWarmContrast(t, { ownedWarm = false, worker = false, logi
   console.log(JSON.stringify({ fixture: 'real-core-warm-vs-genuine-mixed', policyContrastOnly: true, observations }));
 }
 
-test('real Core contrasts legacy warm whole source with otherwise eligible genuine mixed ranges', { timeout: 25000 }, t => realCoreWarmContrast(t));
+test('real Core contrasts legacy warm whole source with otherwise eligible genuine mixed ranges', { timeout: 25000, skip: optionalRealClock }, t => realCoreWarmContrast(t));
 // Functional-controller twin: the same contrast with policy time held through
 // each actual setup phase; no real-time setup claim.
 test('real Core contrasts legacy warm whole source with genuine mixed ranges under the logical controller', { timeout: 25000 }, t => realCoreWarmContrast(t, { logical: true }));

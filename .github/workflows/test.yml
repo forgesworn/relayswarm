@@ -311,11 +311,13 @@ jobs:
         env:
           RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK: '1'
 
-  # Not gating. Owned warm real-clock admission and five real-clock six-MiB
-  # buffered mixed cells depend on hosted-runner load against the 25 ms mixed
-  # setup bound. Each failed, then passed on rerun with no change: admission on
-  # 1 November and twice on 2 December, two of the six-MiB cells three times
-  # in all on 3 December. Required jobs skip them through
+  # Not gating. Owned warm real-clock admission, five real-clock six-MiB
+  # buffered mixed cells and the real-clock real Core warm contrast depend on
+  # hosted-runner load against the 25 ms mixed setup bound. Each failed, then
+  # passed on rerun with no change: admission on 1 November and twice on
+  # 2 December, two of the six-MiB cells three times in all on 3 December, and
+  # the contrast on macOS on 2 December and twice on 3 December. Required jobs
+  # skip them through
   # RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK; this job runs them in JavaScript and
   # committed-Core mode on every platform and reports a failure as a warning,
   # with the test's failure-only record in the step log. Not in any aggregator.
@@ -343,6 +345,7 @@ jobs:
           node --test --test-reporter=tap
           --test-name-pattern='^owned steady warm real-clock admission '
           --test-name-pattern='^buffered mixed (untrained )?six-MiB object retains exact206 assembly or proven bounded setup decline \((main-thread|committed-WASM worker)(, held allocation)?\)$'
+          --test-name-pattern='^real Core contrasts legacy warm whole source with otherwise eligible genuine mixed ranges$'
           test/browser-hardening.test.mjs test/browser-hardening-core.mjs
       - name: Report a non-gating failure
         if: steps.realclock.outcome == 'failure'
