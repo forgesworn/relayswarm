@@ -121,15 +121,20 @@ try {
     const timeout = setTimeout(() => sdkClient.process.kill("SIGTERM"), 30000);
     const messages = await sdkClient.done.finally(() => clearTimeout(timeout)), receipt = messages.find((message) => message.type === "sdk-receipt");
     const shouldPass = ["author", "delegate"].includes(scenario);
-    if (receipt?.ok !== shouldPass) {
-      const failure = { scenario, pieceMode, messages, browserMetrics: await Promise.all(pages.map(page => page.evaluate(() => window.interop.swarm.metrics()))) };
+    const expectedError = scenario === "corrupt" ? (pieceMode ? "unavailable" : "integrity") : scenario.startsWith("revoke") ? "revoked"
+      : scenario === "tampered" ? "invalidCommitment" : null;
+    // Failure-only evidence, uploaded with the CI artifact: the SDK's messages
+    // and both browsers' metrics, for a wrong outcome or a wrong error. A
+    // revoke scenario once ended "timedOut" on hosted macOS (3 December 2026).
+    const recordFailure = async () => {
+      const failure = { scenario, pieceMode, expectedOk: shouldPass, expectedError, ok: receipt?.ok ?? null, error: receipt?.error ?? null,
+        messages, browserMetrics: await Promise.all(pages.map(page => page.evaluate(() => window.interop.swarm.metrics()))) };
       await writeFile(evidencePath.replace(/\.json$/u, '-failure.json'), JSON.stringify(failure, null, 2) + "\n");
-      assert.equal(receipt?.ok, shouldPass, JSON.stringify(failure));
-    }
+      return JSON.stringify(failure);
+    };
+    if (receipt?.ok !== shouldPass) assert.equal(receipt?.ok, shouldPass, await recordFailure());
     if (shouldPass) { assert.equal(receipt.sha256, digest(realBytes)); assert.equal(receipt.objectBytes, realBytes.length); }
-    if (scenario === "corrupt") assert.equal(receipt.error, pieceMode ? "unavailable" : "integrity");
-    if (scenario.startsWith("revoke")) assert.equal(receipt.error, "revoked");
-    if (scenario === "tampered") assert.equal(receipt.error, "invalidCommitment");
+    if (expectedError !== null && receipt.error !== expectedError) assert.equal(receipt.error, expectedError, await recordFailure());
     assert.equal(receipt.wireAdapter, false);
     const uploaded = await Promise.all(pages.map(page => page.evaluate(() => window.interop.swarm.metrics().bytes.uploaded)));
     const uploadedBytes = uploaded.reduce((total, value) => total + value, 0);
