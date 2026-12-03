@@ -5,6 +5,8 @@
 > loader. A separate native Node path uses HyperDHT and Noise. MIT licensed;
 > v0.4.4 is available as an experimental GitHub prerelease. Production acceptance remains open.
 
+Needs: Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
+
 The canonical repository is https://github.com/forgesworn/relayswarm. Node 22.13+
 is required; CI uses Node 24. Public distribution includes an installable
 GitHub tarball, a standalone browser ESM bundle, the optional WASM module, native core
