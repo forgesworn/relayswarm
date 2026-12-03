@@ -314,8 +314,8 @@ jobs:
   # Not gating. Owned warm real-clock admission and five real-clock six-MiB
   # buffered mixed cells depend on hosted-runner load against the 25 ms mixed
   # setup bound. Each failed, then passed on rerun with no change: admission on
-  # 1 November and twice on 2 December, the six-MiB cells three times on
-  # 3 December. Required jobs skip them through
+  # 1 November and twice on 2 December, two of the six-MiB cells three times
+  # in all on 3 December. Required jobs skip them through
   # RELAYSWARM_SKIP_OPTIONAL_REAL_CLOCK; this job runs them in JavaScript and
   # committed-Core mode on every platform and reports a failure as a warning,
   # with the test's failure-only record in the step log. Not in any aggregator.

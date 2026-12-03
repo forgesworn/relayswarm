@@ -61,10 +61,13 @@ version 0.4.4 and does not contain the tag commit.
 Five real-clock cells of the `buffered mixed six-MiB object retains exact206
 assembly or proven bounded setup decline` tests no longer gate CI: the four
 assembly cells (known and untrained flow, main thread and Worker) and the
-Worker held-allocation cell. On 3 December they failed three times on hosted
-macOS and each time passed on rerun with no change. Their failure-only records
-show the 25 ms setup timer firing 25 to 37 ms after entry, before any transfer
-start. The non-gating job, renamed `optional real-clock setup`, now runs them
+Worker held-allocation cell. On 3 December two of them failed on hosted macOS,
+three times in all, and each time passed on rerun with no change: the Worker
+held-allocation cell twice and the untrained main-thread assembly cell once.
+Their failure-only records show the 25 ms setup bound expiring 25 to 37 ms
+after entry, before any transfer start. The other three assembly cells have no
+recorded failure; they moved because they depend on the same real-time bound.
+The non-gating job, renamed `optional real-clock setup`, now runs them
 alongside the two admission tests, in JavaScript and committed-Core mode on
 Ubuntu, macOS and Windows. Local `npm run test:swarm` still runs every cell,
 and their assertions are unchanged.
