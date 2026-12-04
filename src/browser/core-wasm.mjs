@@ -6,6 +6,7 @@
 // Peer selection crosses as plain numbers; peer-selection.mjs is its
 // reference. One instance holds one selection state, so load one per swarm.
 
+import { BUDGET_EXPORTS, createCoreBudget } from "./core-budget.mjs";
 import { createCoreTransfer } from "./core-transfer.mjs";
 import { CorePeerLink } from "./core-peer-link.mjs";
 import { CoreNeighbourDiscovery } from "./core-discovery.mjs";
@@ -206,7 +207,8 @@ class CorePeerSelection {
  * WebAssembly.Module. `verifier` mirrors segment-commitment.mjs: a trap
  * inside the module throws; rejection returns null. `peerSelection()` returns
  * this instance's selection, once, `neighbourDiscovery(clock)` its
- * discovery, once, and `peerLink(options)` a PeerLink backed by the core.
+ * discovery, once, `peerLink(options)` a PeerLink backed by the core, and
+ * `peerBudget()` the peer wait budget (null for a module without it).
  * A trap in selection, discovery or a link retires the whole instance:
  * selection and discovery move to fresh JavaScript instances, every core
  * link closes as `host`, and `onFailure(error)` runs once. `retire()` does the
@@ -321,6 +323,11 @@ export async function loadCore(source, { onFailure } = {}) {
     },
     peerLink(options) {
       return new CorePeerLink(options, host);
+    },
+    // Optional so new JavaScript can still use a previously pinned core.
+    peerBudget() {
+      if (!BUDGET_EXPORTS.every((name) => typeof exports[name] === "function")) return null;
+      return createCoreBudget(exports, () => retired, fail);
     },
     // One schema 3 object across several holders, or null when this module
     // has no scheduler or the pieces do not fit the size.

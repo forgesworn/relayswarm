@@ -135,7 +135,7 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   tests are loopback; do not describe them as physical-device/NAT validation.
 - The experimental Rust core under `core/` is published with native and WASM
   release assets. Its commitment verifier, peer
-  selection, discovery and peer link are used only when a host passes `coreWasm`; the
+  selection, discovery, peer wait budget and peer link are used only when a host passes `coreWasm`; the
   demo does. Rebuild and commit `src/browser/relayswarm-core.wasm` with
   `npm run core:wasm` after any change under `core/` that affects
   verification, selection, discovery or links. A change to `peer-link.mjs` needs the

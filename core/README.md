@@ -69,8 +69,8 @@ replacement window, with IDs where the JavaScript compares object identity.
 peer-first wait budget: the rounded percentile, the origin recovery reserve,
 the sustainable wait and the buffered and unattached budgets, on values the
 shell has read from its player. It follows JavaScript's `Math.max`,
-`Math.min` and `Math.round`, including NaN, infinities and signed zero. No
-shell calls it yet.
+`Math.min` and `Math.round`, including NaN, infinities and signed zero. The
+browser loader uses it when a host passes `coreWasm`.
 
 The contracts are [`vectors/commitments.json`](vectors/commitments.json) and
 [`vectors/link-traces.json`](vectors/link-traces.json), the second recorded by
@@ -106,6 +106,16 @@ and `rs_sel_estimate` return a double, and `rs_sel_state` and
 `rs_sel_summary` return the address of six doubles. Each instance holds one
 selection state, so each swarm instantiates its own. The caller filters
 links for open, idle, untried and holding the key; the core does the rest.
+
+The peer wait budget (`rs_budget_*`) is stateless and also takes plain
+numbers, but NaN is a value there: an argument that JavaScript may pass as
+`null` comes with a flag (0 for `null`). `rs_budget_reserve`,
+`rs_budget_duration` (NaN for `null`, which it never otherwise returns) and
+`rs_budget_unattached` return a double; `rs_budget_sustainable`,
+`rs_budget_buffered` and `rs_budget_percentile` (little-endian doubles in)
+return the address of six doubles, with a presence flag first where the
+result may be `null`. The loader binds them through `core.peerBudget()`,
+which is null for a module built before them.
 
 Peer links live behind handles that are never reused: `rs_link_new` and
 `rs_link_free`, and `rs_link_call(handle, op, now, channel, a, b, ptr, len)`
