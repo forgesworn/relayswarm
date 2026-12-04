@@ -36,6 +36,12 @@ export function createWarmLedger(startupMaxBytes) {
   let nextId = 1, active = null, cacheBytes = 0, startupReserved = 0, closed = false, generation = 0;
   // The latest genuine demand: payload-free metadata, the owning load and any rolling plan.
   let demand = null, demandId = null, nextDemandId = 1;
+  // The future queue as item IDs, in order. Its epoch is its identity: every
+  // replacement is a new queue, while shift, unshift, push and an index write
+  // change the same queue. A JavaScript array, so an index write past the end
+  // leaves holes as the engine's array did.
+  const queue = [];
+  let queueEpoch = 0, nextItemId = 1;
 
   const owns = (id) => rows.has(id) && jobs.get(rows.get(id).key) === id;
   const futureReserved = () => [...jobs.values()].reduce((sum, id) => sum + rows.get(id).reserved, 0);
@@ -62,6 +68,31 @@ export function createWarmLedger(startupMaxBytes) {
     clearDemand() { demand = null; demandId = null; },
     /** Attaches the startup plan to the current demand; the demand keeps its identity. */
     setRolling(plan) { demand.rolling = plan; },
+
+    get queueLength() { return queue.length; },
+    get queueHead() { return queue[0]; },
+    get queueEpoch() { return queueEpoch; },
+    /** The queued item IDs in order, as a copy (holes kept). */
+    queueIds: () => queue.slice(),
+    /** A new queue of `count` new items, even when empty; returns their IDs. */
+    replaceQueue(count) {
+      queue.length = 0;
+      for (let i = 0; i < count; i++) queue.push(nextItemId++);
+      queueEpoch++;
+      return queue.slice();
+    },
+    /** A new queue of only the items in `kept`, which keep their IDs and order; returns the dropped IDs. */
+    retainQueue(kept) {
+      const dropped = queue.filter(id => !kept.has(id)), survivors = queue.filter(id => kept.has(id));
+      queue.length = 0; queue.push(...survivors);
+      queueEpoch++;
+      return dropped;
+    },
+    pushQueue() { const id = nextItemId++; queue.push(id); return id; },
+    unshiftQueue() { const id = nextItemId++; queue.unshift(id); return id; },
+    shiftQueue: () => queue.shift(),
+    /** A new item in place of whatever was at `index`; returns `{ removed, id }`. */
+    replaceQueueAt(index) { const removed = queue[index], id = nextItemId++; queue[index] = id; return { removed, id }; },
 
     get cacheBytes() { return cacheBytes; },
     get cacheSize() { return cache.size; },
