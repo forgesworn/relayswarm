@@ -108,6 +108,53 @@ test("a rolling plan attaches to the current demand without changing its identit
   assert.deepEqual([ledger.demandId, ledger.demand, ledger.demand.rolling], [id, record, plan]);
 });
 
+test("every queue replacement is a new queue; shift, unshift, push and index writes are the same queue", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const epochs = [ledger.queueEpoch];
+  const [a, b] = ledger.replaceQueue(2); epochs.push(ledger.queueEpoch);
+  ledger.replaceQueue(0); epochs.push(ledger.queueEpoch);
+  ledger.replaceQueue(0); epochs.push(ledger.queueEpoch);
+  assert.equal(new Set(epochs).size, 4, "empty over empty is still a new queue");
+  assert.deepEqual([a, b, ledger.queueLength, ledger.queueHead], [1, 2, 0, undefined]);
+
+  const [c, d] = ledger.replaceQueue(2);
+  const epoch = ledger.queueEpoch;
+  const e = ledger.pushQueue(), f = ledger.unshiftQueue();
+  const { removed, id: g } = ledger.replaceQueueAt(1);
+  const shifted = ledger.shiftQueue();
+  assert.deepEqual([ledger.queueEpoch, removed, shifted, ledger.queueIds()], [epoch, c, f, [g, d, e]]);
+  assert.equal(new Set([c, d, e, f, g]).size, 5, "every insertion is a new item");
+});
+
+test("retaining queue items keeps their IDs and order but is a new queue, even when nothing is dropped", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const [a, b, c] = ledger.replaceQueue(3);
+  let epoch = ledger.queueEpoch;
+  assert.deepEqual(ledger.retainQueue(new Set([a, c])), [b]);
+  assert.deepEqual([ledger.queueIds(), ledger.queueEpoch !== epoch], [[a, c], true]);
+  epoch = ledger.queueEpoch;
+  assert.deepEqual(ledger.retainQueue(new Set([a, c])), []);
+  assert.deepEqual([ledger.queueIds(), ledger.queueHead, ledger.queueEpoch !== epoch], [[a, c], a, true]);
+});
+
+test("the queue head keeps its identity across a push and changes on a shift; reads are copies", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const [a] = ledger.replaceQueue(1);
+  ledger.pushQueue();
+  const head = ledger.queueHead;
+  const copy = ledger.queueIds(); copy.length = 0;
+  ledger.shiftQueue();
+  assert.deepEqual([head, ledger.queueLength, ledger.queueHead === a], [a, 1, false]);
+});
+
+test("an index write past the end leaves holes, as an array does", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const [a] = ledger.replaceQueue(1);
+  const { removed, id } = ledger.replaceQueueAt(2);
+  const ids = ledger.queueIds();
+  assert.deepEqual([removed, ledger.queueLength, ids[0], 1 in ids, ids[2]], [undefined, 3, a, false, id]);
+});
+
 test("validating is per job and forgotten once the job finishes", () => {
   const ledger = createWarmLedger(MAX_BYTES);
   const id = ledger.startJob("a");
