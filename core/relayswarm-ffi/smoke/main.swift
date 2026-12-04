@@ -26,6 +26,29 @@ func jsonNumber(_ value: Double?) -> Any {
 }
 func double(_ field: Substring) -> Double? { field == "-" ? nil : Double(field)! }
 func hexList(_ field: Substring) -> [String] { field == "-" ? [] : field.split(separator: ",").map(String.init) }
+// The budget vectors' encoding: NaN and infinities as text, none as null.
+func budgetNumber(_ value: Double?) -> Any {
+    guard let value else { return NSNull() }
+    if value.isNaN { return "NaN" }
+    if value.isInfinite { return value > 0 ? "Infinity" : "-Infinity" }
+    return value
+}
+func budget(_ field: [Substring]) -> Any {
+    let n = { (index: Int) in double(field[index])! }
+    switch field[1] {
+    case "percentile": return budgetNumber(budgetPercentile(values: field[2] == "-" ? [] : field[2].split(separator: ",").map { Double($0)! }, fraction: n(3)))
+    case "originRecoveryReserveMs": return budgetNumber(originRecoveryReserveMs(reserveMs: n(2), originP90: double(field[3])))
+    case "durationMsOf": return budgetNumber(durationMsOf(duration: double(field[2])))
+    case "sustainableWait":
+        let wait = sustainableWait(durationMs: double(field[2]), originP90: double(field[3]))
+        return ["originRecoveryMs": budgetNumber(wait.originRecoveryMs), "sustainableMs": budgetNumber(wait.sustainableMs)]
+    case "bufferedPeerBudget":
+        let value = bufferedPeerBudget(playableEnd: n(2), currentTime: n(3), originReserveMs: n(4), originFallbackMs: n(5), sustainableMs: n(6))
+        return ["uncappedMs": budgetNumber(value.uncappedMs), "budgetMs": budgetNumber(value.budgetMs)]
+    case "unattachedPeerBudget": return budgetNumber(unattachedPeerBudget(originFallbackMs: n(2), sustainableMs: n(3)))
+    default: fatalError("unknown budget function \(field[1])")
+    }
+}
 
 do {
     _ = try Transfer(settings: TransferSettings(maxHolders: 3, originReserveMs: 0), size: 1, sha256: "not hex", pieces: [], deadline: 0)
@@ -314,6 +337,7 @@ var lastRequest: UInt64? = nil
 var steps: [Any] = []
 var selection: SelectionRun? = nil
 var discovery: DiscoveryRun? = nil
+var budgets: [Any] = []
 
 for field in lines {
     if let run = discovery, field[0] != "discovered" {
@@ -335,6 +359,10 @@ for field in lines {
     case "selected":
         print(json(["selection": selection!.steps]))
         selection = nil
+    case "budget":
+        budgets.append(budget(field))
+    case "budgeted":
+        print(json(["budget": budgets]))
     case "at":
         at = Int64(field[1])!
     case "case":

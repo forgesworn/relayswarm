@@ -122,6 +122,19 @@ fn float(args: &Value, name: &str) -> CapiResult<f64> {
     float_value(args.get(name).unwrap_or(&Value::Null))
 }
 
+fn field<'a>(args: &'a Value, name: &str) -> &'a Value {
+    args.get(name).unwrap_or(&Value::Null)
+}
+
+fn floats(args: &Value, name: &str) -> CapiResult<Vec<f64>> {
+    args.get(name)
+        .and_then(Value::as_array)
+        .ok_or(CapiError::Argument)?
+        .iter()
+        .map(float_value)
+        .collect()
+}
+
 fn optional_float(value: &Value) -> CapiResult<Option<f64>> {
     if value.is_null() {
         Ok(None)
@@ -184,6 +197,10 @@ fn float_json(value: f64) -> Value {
     })
 }
 
+fn optional_float_json(value: Option<f64>) -> Value {
+    value.map_or(Value::Null, float_json)
+}
+
 fn stringify_floats(value: &mut Value) {
     match value {
         Value::Number(number) if number.is_f64() => *value = Value::String(number.to_string()),
@@ -218,6 +235,40 @@ fn call(name: &str, args: Value) -> CapiResult<Value> {
         "default_transfer_settings" => output(default_transfer_settings()),
         "link_limits" => output(link_limits()),
         "player_hint" => output(player_hint(player_supply(args.get("supply").unwrap_or(&Value::Null))?)),
+        // Peer wait budget: floats cross as text, so NaN and infinities survive.
+        "budget_percentile" => Ok(optional_float_json(budget_percentile(
+            floats(&args, "values")?,
+            float(&args, "fraction")?,
+        ))),
+        "origin_recovery_reserve_ms" => Ok(float_json(origin_recovery_reserve_ms(
+            float(&args, "reserve_ms")?,
+            optional_float(field(&args, "origin_p90"))?,
+        ))),
+        "duration_ms_of" => Ok(optional_float_json(duration_ms_of(optional_float(field(&args, "duration"))?))),
+        "sustainable_wait" => {
+            let wait = sustainable_wait(
+                optional_float(field(&args, "duration_ms"))?,
+                optional_float(field(&args, "origin_p90"))?,
+            );
+            Ok(serde_json::json!({
+                "origin_recovery_ms": optional_float_json(wait.origin_recovery_ms),
+                "sustainable_ms": float_json(wait.sustainable_ms),
+            }))
+        }
+        "buffered_peer_budget" => {
+            let budget = buffered_peer_budget(
+                float(&args, "playable_end")?,
+                float(&args, "current_time")?,
+                float(&args, "origin_reserve_ms")?,
+                float(&args, "origin_fallback_ms")?,
+                float(&args, "sustainable_ms")?,
+            );
+            Ok(serde_json::json!({ "uncapped_ms": float_json(budget.uncapped_ms), "budget_ms": float_json(budget.budget_ms) }))
+        }
+        "unattached_peer_budget" => Ok(float_json(unattached_peer_budget(
+            float(&args, "origin_fallback_ms")?,
+            float(&args, "sustainable_ms")?,
+        ))),
         _ => argument(),
     }
 }
@@ -1147,6 +1198,66 @@ pub unsafe extern "C" fn relayswarm_peer_selection_order(handle: *const c_void, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The vectors' number: a JSON number, "NaN", "Infinity" or "-Infinity".
+    fn vector_number(value: &Value) -> f64 {
+        float_value(value).expect("a vector number")
+    }
+
+    fn snake(name: &str) -> String {
+        name.chars()
+            .flat_map(|c| {
+                if c.is_ascii_uppercase() {
+                    vec!['_', c.to_ascii_lowercase()]
+                } else {
+                    vec![c]
+                }
+            })
+            .collect()
+    }
+
+    /// Equal as numbers (NaN equals NaN; 0 equals -0), keys compared in snake case.
+    fn same(got: &Value, expected: &Value) -> bool {
+        match (got, expected) {
+            (Value::Null, Value::Null) => true,
+            (Value::Object(got), Value::Object(expected)) => {
+                got.len() == expected.len() && expected.iter().all(|(k, v)| got.get(&snake(k)).is_some_and(|g| same(g, v)))
+            }
+            (Value::Null, _) | (_, Value::Null) => false,
+            _ => {
+                let (a, b) = (vector_number(got), vector_number(expected));
+                a == b || (a.is_nan() && b.is_nan())
+            }
+        }
+    }
+
+    #[test]
+    fn every_peer_budget_vector_matches_through_the_c_abi() {
+        let vectors: Value = serde_json::from_str(include_str!("../../vectors/peer-budget.json")).unwrap();
+        let cases = vectors["cases"].as_array().unwrap();
+        assert!(cases.len() > 400);
+        for case in cases {
+            let function = case["fn"].as_str().unwrap();
+            let name = if function == "percentile" {
+                "budget_percentile".into()
+            } else {
+                snake(function)
+            };
+            let args: serde_json::Map<String, Value> = case["input"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (snake(k), v.clone()))
+                .collect();
+            let got = call(&name, Value::Object(args)).unwrap_or_else(|_| panic!("{name} refused {}", case["input"]));
+            assert!(
+                same(&got, &case["expected"]),
+                "{name} {}: C ABI {got}, JavaScript {}",
+                case["input"],
+                case["expected"]
+            );
+        }
+    }
 
     #[test]
     fn the_abi_is_versioned() {
