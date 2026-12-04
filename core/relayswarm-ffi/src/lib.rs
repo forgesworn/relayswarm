@@ -1411,3 +1411,106 @@ pub fn buffered_peer_budget(
 pub fn unattached_peer_budget(origin_fallback_ms: f64, sustainable_ms: f64) -> f64 {
     relayswarm_proto::budget::unattached_peer_budget(origin_fallback_ms, sustainable_ms)
 }
+
+/// A held object's interval on the media timeline, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartupInterval {
+    pub start: f64,
+    pub duration: f64,
+}
+
+/// The contiguous coverage of a target: `None` start and end when no interval
+/// holds it, and the indices of the intervals used, in coverage order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartupCoverage {
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    pub used: Vec<u32>,
+}
+
+// The warm-ahead startup reservoir arithmetic of `startup-policy.mjs`, from
+// `relayswarm_proto::startup`: the shell reads its player, playlist and clock
+// and passes the values in. Positions and durations are seconds; times are
+// milliseconds. NaN and infinities follow JavaScript.
+
+/// The coverage of `target` by `intervals` (finite, non-negative starts and
+/// positive durations): the interval holding it, extended by each later one
+/// that starts within a millisecond of the end.
+pub fn contiguous_coverage(intervals: Vec<StartupInterval>, target: f64) -> StartupCoverage {
+    let intervals: Vec<relayswarm_proto::startup::Interval> = intervals
+        .iter()
+        .map(|interval| relayswarm_proto::startup::Interval {
+            start: interval.start,
+            duration: interval.duration,
+        })
+        .collect();
+    let covered = relayswarm_proto::startup::contiguous_coverage(&intervals, target);
+    StartupCoverage {
+        start: covered.start,
+        end: covered.end,
+        // At most as many as the intervals passed in.
+        used: covered.used.into_iter().map(|index| index as u32).collect(),
+    }
+}
+
+/// Milliseconds of coverage ahead of the target.
+pub fn headroom_ms(covered_end: f64, target: f64) -> f64 {
+    relayswarm_proto::startup::headroom_ms(covered_end, target)
+}
+
+/// Whether headroom alone releases held coverage: beyond the recovery time
+/// while a commit hook has yet to start, and at least the recovery otherwise.
+pub fn headroom_releases(headroom: f64, recovery: f64, hook_pending: bool) -> bool {
+    relayswarm_proto::startup::headroom_releases(headroom, recovery, hook_pending)
+}
+
+/// An unstarted commit hook may wait only with headroom beyond all the time left.
+pub fn hook_can_wait(headroom: f64, remaining_ms: f64) -> bool {
+    relayswarm_proto::startup::hook_can_wait(headroom, remaining_ms)
+}
+
+/// Whether `now` is in the final release lead before the deadline.
+pub fn in_late_window(now: f64, deadline: f64, entry_at: f64) -> bool {
+    relayswarm_proto::startup::in_late_window(now, deadline, entry_at)
+}
+
+/// Whether coverage ahead of the target is short of the recovery time.
+pub fn headroom_short(covered_end: f64, target: f64, recovery: f64) -> bool {
+    relayswarm_proto::startup::headroom_short(covered_end, target, recovery)
+}
+
+/// A verified two-future window ahead of the target that the advancing target
+/// can reach before the deadline and that spans less than the recovery.
+pub fn ahead_window_extends(begin: f64, boundary: f64, last_start: f64, end: f64, target: f64, remaining_ms: f64, recovery: f64) -> bool {
+    relayswarm_proto::startup::ahead_window_extends(&relayswarm_proto::startup::AheadWindow {
+        begin,
+        boundary,
+        last_start,
+        end,
+        target,
+        remaining_ms,
+        recovery,
+    })
+}
+
+/// A verified candidate extends coverage when it starts at its end and the
+/// coverage holds the original response or at least two futures.
+pub fn extension_admits(candidate_start: f64, covered_end: Option<f64>, own_covered: bool, futures_covered: u32) -> bool {
+    relayswarm_proto::startup::extension_admits(candidate_start, covered_end, own_covered, futures_covered as usize)
+}
+
+/// A candidate ending beyond the target plus the recovery and its service time helps.
+pub fn candidate_clears_recovery(start: f64, duration: f64, target: f64, recovery: f64, service_ms: f64) -> bool {
+    relayswarm_proto::startup::candidate_clears_recovery(start, duration, target, recovery, service_ms)
+}
+
+/// The last parsed future reachable at room-clock speed within the remaining lifetime.
+pub fn candidate_last_reachable(start: f64, target: f64, remaining_ms: f64, successor_start: Option<f64>) -> bool {
+    relayswarm_proto::startup::candidate_last_reachable(start, target, remaining_ms, successor_start)
+}
+
+/// Service time projected from a same-origin profile, or `fallback_ms` when
+/// that is not a positive finite time.
+pub fn projected_service_ms(ttfb_ms: f64, body_ms: f64, size: f64, profile_size: f64, fallback_ms: f64) -> f64 {
+    relayswarm_proto::startup::projected_service_ms(ttfb_ms, body_ms, size, profile_size, fallback_ms)
+}

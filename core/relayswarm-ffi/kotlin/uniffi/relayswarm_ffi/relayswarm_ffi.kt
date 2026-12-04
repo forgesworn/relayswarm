@@ -604,3 +604,31 @@ fun bufferedPeerBudget(playableEnd: Double, currentTime: Double, originReserveMs
         "origin_fallback_ms" to originFallbackMs, "sustainable_ms" to sustainableMs))).let { BufferedBudget(doubleValue(it["uncapped_ms"]), doubleValue(it["budget_ms"])) }
 fun unattachedPeerBudget(originFallbackMs: Double, sustainableMs: Double): Double =
     doubleValue(call("unattached_peer_budget", mapOf("origin_fallback_ms" to originFallbackMs, "sustainable_ms" to sustainableMs)))
+
+// The warm-ahead startup policy (startup-policy.mjs): values read from the
+// player, playlist and clock in. Positions and durations are seconds; times
+// are milliseconds. NaN and infinities follow JavaScript.
+data class StartupInterval(val start: Double, val duration: Double)
+data class StartupCoverage(val start: Double?, val end: Double?, val used: List<UInt>)
+fun contiguousCoverage(intervals: List<StartupInterval>, target: Double): StartupCoverage =
+    objectValue(call("contiguous_coverage", mapOf("intervals" to intervals.map { listOf(it.start, it.duration) }, "target" to target)))
+        .let { StartupCoverage(doubleOrNull(it["start"]), doubleOrNull(it["end"]), arrayValue(it["used"]).map(::u32)) }
+fun headroomMs(coveredEnd: Double, target: Double): Double = doubleValue(call("headroom_ms", mapOf("covered_end" to coveredEnd, "target" to target)))
+fun headroomReleases(headroom: Double, recovery: Double, hookPending: Boolean): Boolean =
+    boolValue(call("headroom_releases", mapOf("headroom" to headroom, "recovery" to recovery, "hook_pending" to hookPending)))
+fun hookCanWait(headroom: Double, remainingMs: Double): Boolean = boolValue(call("hook_can_wait", mapOf("headroom" to headroom, "remaining_ms" to remainingMs)))
+fun inLateWindow(now: Double, deadline: Double, entryAt: Double): Boolean =
+    boolValue(call("in_late_window", mapOf("now" to now, "deadline" to deadline, "entry_at" to entryAt)))
+fun headroomShort(coveredEnd: Double, target: Double, recovery: Double): Boolean =
+    boolValue(call("headroom_short", mapOf("covered_end" to coveredEnd, "target" to target, "recovery" to recovery)))
+fun aheadWindowExtends(begin: Double, boundary: Double, lastStart: Double, end: Double, target: Double, remainingMs: Double, recovery: Double): Boolean =
+    boolValue(call("ahead_window_extends", mapOf("begin" to begin, "boundary" to boundary, "last_start" to lastStart, "end" to end, "target" to target,
+        "remaining_ms" to remainingMs, "recovery" to recovery)))
+fun extensionAdmits(candidateStart: Double, coveredEnd: Double?, ownCovered: Boolean, futuresCovered: UInt): Boolean =
+    boolValue(call("extension_admits", mapOf("candidate_start" to candidateStart, "covered_end" to coveredEnd, "own_covered" to ownCovered, "futures_covered" to futuresCovered)))
+fun candidateClearsRecovery(start: Double, duration: Double, target: Double, recovery: Double, serviceMs: Double): Boolean =
+    boolValue(call("candidate_clears_recovery", mapOf("start" to start, "duration" to duration, "target" to target, "recovery" to recovery, "service_ms" to serviceMs)))
+fun candidateLastReachable(start: Double, target: Double, remainingMs: Double, successorStart: Double?): Boolean =
+    boolValue(call("candidate_last_reachable", mapOf("start" to start, "target" to target, "remaining_ms" to remainingMs, "successor_start" to successorStart)))
+fun projectedServiceMs(ttfbMs: Double, bodyMs: Double, size: Double, profileSize: Double, fallbackMs: Double): Double =
+    doubleValue(call("projected_service_ms", mapOf("ttfb_ms" to ttfbMs, "body_ms" to bodyMs, "size" to size, "profile_size" to profileSize, "fallback_ms" to fallbackMs)))

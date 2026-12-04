@@ -224,7 +224,13 @@ The peer wait budget is six plain functions (`budget_percentile`,
 `origin_recovery_reserve_ms`, `duration_ms_of`, `sustainable_wait`,
 `buffered_peer_budget` and `unattached_peer_budget`); through the C ABI
 their doubles cross as text, so NaN and infinities survive, and
-`cargo test` replays every budget vector through it.
+`cargo test` replays every budget vector through it. The startup policy is
+eleven more (`contiguous_coverage` with `StartupInterval` and
+`StartupCoverage`, `headroom_ms`, `headroom_releases`, `hook_can_wait`,
+`in_late_window`, `headroom_short`, `ahead_window_extends`,
+`extension_admits`, `candidate_clears_recovery`, `candidate_last_reachable`
+and `projected_service_ms`), with the same encoding and replay. No native
+shell calls either yet.
 
 `cargo test` runs the shared vectors and every recorded link trace through
 the facade, and replays a scripted transfer and a piece range exchange through
@@ -236,7 +242,7 @@ links, that a full send buffer holds the range's data until a drain, that the
 channel's open and reliable flags change what the link sends and how an abort
 ends, every seeded selection and discovery sequence that
 `npm run proto:traces` records from the JavaScript (the script records them
-first if they are missing) and every peer budget vector; CI runs both on Linux. The Kotlin check compiles
+first if they are missing), every peer budget vector and every startup policy vector; CI runs both on Linux. The Kotlin check compiles
 the thin JNI shim with the host C compiler and JDK.
 
 `npm run build:ffi:apple` packages the facade for Apple platforms as the

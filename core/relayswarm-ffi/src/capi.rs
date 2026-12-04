@@ -269,6 +269,80 @@ fn call(name: &str, args: Value) -> CapiResult<Value> {
             float(&args, "origin_fallback_ms")?,
             float(&args, "sustainable_ms")?,
         ))),
+        // Warm-ahead startup policy, with the same float encoding.
+        "contiguous_coverage" => {
+            let intervals = args
+                .get("intervals")
+                .and_then(Value::as_array)
+                .ok_or(CapiError::Argument)?
+                .iter()
+                .map(|pair| match pair.as_array().map(Vec::as_slice) {
+                    Some([start, duration]) => Ok(StartupInterval {
+                        start: float_value(start)?,
+                        duration: float_value(duration)?,
+                    }),
+                    _ => argument(),
+                })
+                .collect::<CapiResult<_>>()?;
+            let covered = contiguous_coverage(intervals, float(&args, "target")?);
+            Ok(serde_json::json!({
+                "start": optional_float_json(covered.start),
+                "end": optional_float_json(covered.end),
+                "used": covered.used,
+            }))
+        }
+        "headroom_ms" => Ok(float_json(headroom_ms(float(&args, "covered_end")?, float(&args, "target")?))),
+        "headroom_releases" => Ok(Value::Bool(headroom_releases(
+            float(&args, "headroom")?,
+            float(&args, "recovery")?,
+            arg(&args, "hook_pending")?,
+        ))),
+        "hook_can_wait" => Ok(Value::Bool(hook_can_wait(float(&args, "headroom")?, float(&args, "remaining_ms")?))),
+        "in_late_window" => Ok(Value::Bool(in_late_window(
+            float(&args, "now")?,
+            float(&args, "deadline")?,
+            float(&args, "entry_at")?,
+        ))),
+        "headroom_short" => Ok(Value::Bool(headroom_short(
+            float(&args, "covered_end")?,
+            float(&args, "target")?,
+            float(&args, "recovery")?,
+        ))),
+        "ahead_window_extends" => Ok(Value::Bool(ahead_window_extends(
+            float(&args, "begin")?,
+            float(&args, "boundary")?,
+            float(&args, "last_start")?,
+            float(&args, "end")?,
+            float(&args, "target")?,
+            float(&args, "remaining_ms")?,
+            float(&args, "recovery")?,
+        ))),
+        "extension_admits" => Ok(Value::Bool(extension_admits(
+            float(&args, "candidate_start")?,
+            optional_float(field(&args, "covered_end"))?,
+            arg(&args, "own_covered")?,
+            arg(&args, "futures_covered")?,
+        ))),
+        "candidate_clears_recovery" => Ok(Value::Bool(candidate_clears_recovery(
+            float(&args, "start")?,
+            float(&args, "duration")?,
+            float(&args, "target")?,
+            float(&args, "recovery")?,
+            float(&args, "service_ms")?,
+        ))),
+        "candidate_last_reachable" => Ok(Value::Bool(candidate_last_reachable(
+            float(&args, "start")?,
+            float(&args, "target")?,
+            float(&args, "remaining_ms")?,
+            optional_float(field(&args, "successor_start"))?,
+        ))),
+        "projected_service_ms" => Ok(float_json(projected_service_ms(
+            float(&args, "ttfb_ms")?,
+            float(&args, "body_ms")?,
+            float(&args, "size")?,
+            float(&args, "profile_size")?,
+            float(&args, "fallback_ms")?,
+        ))),
         _ => argument(),
     }
 }
@@ -1224,6 +1298,8 @@ mod tests {
                 got.len() == expected.len() && expected.iter().all(|(k, v)| got.get(&snake(k)).is_some_and(|g| same(g, v)))
             }
             (Value::Null, _) | (_, Value::Null) => false,
+            (Value::Array(got), Value::Array(expected)) => got.len() == expected.len() && got.iter().zip(expected).all(|(g, e)| same(g, e)),
+            (Value::Bool(_), _) | (_, Value::Bool(_)) => got == expected,
             _ => {
                 let (a, b) = (vector_number(got), vector_number(expected));
                 a == b || (a.is_nan() && b.is_nan())
@@ -1257,6 +1333,32 @@ mod tests {
                 case["expected"]
             );
         }
+    }
+
+    #[test]
+    fn every_startup_policy_vector_matches_through_the_c_abi() {
+        let vectors: Value = serde_json::from_str(include_str!("../../vectors/startup-policy.json")).unwrap();
+        let cases = vectors["cases"].as_array().unwrap();
+        assert!(cases.len() > 1000);
+        let mut seen = std::collections::BTreeSet::new();
+        for case in cases {
+            let name = snake(case["fn"].as_str().unwrap());
+            seen.insert(name.clone());
+            let args: serde_json::Map<String, Value> = case["input"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (snake(k), v.clone()))
+                .collect();
+            let got = call(&name, Value::Object(args)).unwrap_or_else(|_| panic!("{name} refused {}", case["input"]));
+            assert!(
+                same(&got, &case["expected"]),
+                "{name} {}: C ABI {got}, JavaScript {}",
+                case["input"],
+                case["expected"]
+            );
+        }
+        assert_eq!(seen.len(), 11, "every startup function has vectors: {seen:?}");
     }
 
     #[test]

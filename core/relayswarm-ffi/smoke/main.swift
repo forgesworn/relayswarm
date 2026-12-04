@@ -49,6 +49,31 @@ func budget(_ field: [Substring]) -> Any {
     default: fatalError("unknown budget function \(field[1])")
     }
 }
+func flag(_ field: Substring) -> Bool { field == "true" }
+// Intervals as start:duration pairs, "-" for none.
+func intervals(_ field: Substring) -> [StartupInterval] {
+    field == "-" ? [] : field.split(separator: ",").map { let pair = $0.split(separator: ":"); return StartupInterval(start: Double(pair[0])!, duration: Double(pair[1])!) }
+}
+func startup(_ field: [Substring]) -> Any {
+    let n = { (index: Int) in double(field[index])! }
+    switch field[1] {
+    case "contiguousCoverage":
+        let value = contiguousCoverage(intervals: intervals(field[2]), target: n(3))
+        return ["start": budgetNumber(value.start), "end": budgetNumber(value.end), "used": value.used.map { Int($0) }]
+    case "headroomMs": return budgetNumber(headroomMs(coveredEnd: n(2), target: n(3)))
+    case "headroomReleases": return headroomReleases(headroom: n(2), recovery: n(3), hookPending: flag(field[4]))
+    case "hookCanWait": return hookCanWait(headroom: n(2), remainingMs: n(3))
+    case "inLateWindow": return inLateWindow(now: n(2), deadline: n(3), entryAt: n(4))
+    case "headroomShort": return headroomShort(coveredEnd: n(2), target: n(3), recovery: n(4))
+    case "aheadWindowExtends":
+        return aheadWindowExtends(begin: n(2), boundary: n(3), lastStart: n(4), end: n(5), target: n(6), remainingMs: n(7), recovery: n(8))
+    case "extensionAdmits": return extensionAdmits(candidateStart: n(2), coveredEnd: double(field[3]), ownCovered: flag(field[4]), futuresCovered: UInt32(field[5])!)
+    case "candidateClearsRecovery": return candidateClearsRecovery(start: n(2), duration: n(3), target: n(4), recovery: n(5), serviceMs: n(6))
+    case "candidateLastReachable": return candidateLastReachable(start: n(2), target: n(3), remainingMs: n(4), successorStart: double(field[5]))
+    case "projectedServiceMs": return budgetNumber(projectedServiceMs(ttfbMs: n(2), bodyMs: n(3), size: n(4), profileSize: n(5), fallbackMs: n(6)))
+    default: fatalError("unknown startup function \(field[1])")
+    }
+}
 
 do {
     _ = try Transfer(settings: TransferSettings(maxHolders: 3, originReserveMs: 0), size: 1, sha256: "not hex", pieces: [], deadline: 0)
@@ -338,6 +363,7 @@ var steps: [Any] = []
 var selection: SelectionRun? = nil
 var discovery: DiscoveryRun? = nil
 var budgets: [Any] = []
+var startups: [Any] = []
 
 for field in lines {
     if let run = discovery, field[0] != "discovered" {
@@ -363,6 +389,10 @@ for field in lines {
         budgets.append(budget(field))
     case "budgeted":
         print(json(["budget": budgets]))
+    case "startup":
+        startups.append(startup(field))
+    case "started":
+        print(json(["startup": startups]))
     case "at":
         at = Int64(field[1])!
     case "case":
