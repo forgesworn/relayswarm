@@ -4529,6 +4529,44 @@ test("global timing refusals charge no holder before any new peer request", asyn
   });
 });
 
+test("a skipped-late refusal after a holder was asked still charges that holder", async t => {
+  const realTimer = setTimeout;
+  const f = await staleHolderFixture(t, { originFallbackMs: 1000, serve: { bytes: bytes32, delayMs: 20 } });
+  const clock = virtualClock(t);
+  // Await real cryptographic/relay promises without advancing the loader's clock.
+  const phase = async predicate => {
+    const deadline = process.hrtime.bigint() + 3_000_000_000n;
+    while (!predicate()) {
+      assert(process.hrtime.bigint() < deadline, "controlled phase did not settle");
+      await new Promise(resolve => realTimer(resolve, 1));
+    }
+  };
+  try {
+    const via = f.candidate(); f.holderChannel.bodyDelayMs = 250;
+    await clock.settle(f.deliver(via), 1000);
+    const measured = f.swarm.metrics().peers.deliveryMeasurements.find(row => row.pubkey === f.holderKey).latencyMs;
+    assert(measured > 0); assert.equal(f.requests.length, 1);
+    // Room to ask once: the holder answers `none` after 0.8 of the measured
+    // transfer, leaving less than the fastest completed transfer for a retry.
+    const room = measured * 1.5;
+    f.hls.media = { currentTime: 10, buffered: { length: 1, start: () => 0, end: () => 12 + room / 1000 } };
+    Object.assign(f.holderChannel, { bytes: null, bodyDelayMs: null, delayMs: Math.round(measured * 0.8) });
+    const segment = f.next(); via.announce(segment.key); f.touch();
+    f.holderChannel.receive(haveFrame(segment.key));
+    const at = clock.now(); let response;
+    const pending = f.load(segment.name).then(value => { response = value; });
+    await phase(() => f.requests.length === 2);
+    assert.equal(clock.now(), at, "async metadata did not consume the controlled room");
+    await clock.advance(Math.round(measured * 0.8) + 1);
+    await phase(() => response !== undefined); await pending;
+    const metrics = f.swarm.metrics().segments;
+    assert.equal(metrics.peerSkippedLate, 1, "the retry was refused by the minimum-transfer floor");
+    assert.equal(metrics.originLoaded, 1); assert.equal(metrics.peerFirstLoaded, 1, "only the calibration came from a peer");
+    assert.equal(f.discovery().heldMiss, 1, f.evidence("the holder asked in this load and not delivered was charged"));
+    assert.deepEqual(f.rows().at(-1).heldMissHolders, [f.label(f.holderKey)]);
+  } finally { clock.restore(); await f.close(); }
+});
+
 test("a corrupt payload hashed past the deadline is not charged but an earlier asked link that failed is", async t => {
   slowPayloadDigest(t, 400);
   // B (tried first) answers `none`; A then returns a payload that does not match its commitment.
