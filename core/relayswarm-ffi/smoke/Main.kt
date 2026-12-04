@@ -147,6 +147,28 @@ fun budget(field: List<String>): Any? {
         else -> error("unknown budget function ${field[1]}")
     }
 }
+fun flag(field: String): Boolean = field == "true"
+// Intervals as start:duration pairs, "-" for none.
+fun intervals(field: String): List<StartupInterval> =
+    if (field == "-") emptyList() else field.split(",").map { it.split(":").let { pair -> StartupInterval(pair[0].toDouble(), pair[1].toDouble()) } }
+fun startup(field: List<String>): Any? {
+    val n = { index: Int -> double(field[index])!! }
+    return when (field[1]) {
+        "contiguousCoverage" -> contiguousCoverage(intervals(field[2]), n(3)).let {
+            mapOf("start" to budgetNumber(it.start), "end" to budgetNumber(it.end), "used" to it.used) }
+        "headroomMs" -> budgetNumber(headroomMs(n(2), n(3)))
+        "headroomReleases" -> headroomReleases(n(2), n(3), flag(field[4]))
+        "hookCanWait" -> hookCanWait(n(2), n(3))
+        "inLateWindow" -> inLateWindow(n(2), n(3), n(4))
+        "headroomShort" -> headroomShort(n(2), n(3), n(4))
+        "aheadWindowExtends" -> aheadWindowExtends(n(2), n(3), n(4), n(5), n(6), n(7), n(8))
+        "extensionAdmits" -> extensionAdmits(n(2), double(field[3]), flag(field[4]), field[5].toUInt())
+        "candidateClearsRecovery" -> candidateClearsRecovery(n(2), n(3), n(4), n(5), n(6))
+        "candidateLastReachable" -> candidateLastReachable(n(2), n(3), n(4), double(field[5]))
+        "projectedServiceMs" -> budgetNumber(projectedServiceMs(n(2), n(3), n(4), n(5), n(6)))
+        else -> error("unknown startup function ${field[1]}")
+    }
+}
 fun hexList(field: String): List<String> = if (field == "-") emptyList() else field.split(",")
 
 fun apiChecks() {
@@ -317,6 +339,7 @@ fun main() {
     var selection: SelectionRun? = null
     var discovery: DiscoveryRun? = null
     val budgets = mutableListOf<Any?>()
+    val startups = mutableListOf<Any?>()
     for (line in generateSequence(::readLine)) {
         if (line.isEmpty()) continue
         val field = line.split(" ")
@@ -343,6 +366,8 @@ fun main() {
             }
             "budget" -> budgets.add(budget(field))
             "budgeted" -> println(json(mapOf("budget" to budgets)))
+            "startup" -> startups.add(startup(field))
+            "started" -> println(json(mapOf("startup" to startups)))
             "at" -> at = field[1].toLong()
             "case" -> {
                 val event = text(field[2])!!

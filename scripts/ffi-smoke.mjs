@@ -5,7 +5,7 @@
 // peer links, the link's channel-state calls, every recorded peer link trace,
 // the seeded peer selection and neighbour discovery sequences that
 // `npm run proto:traces` records from the JavaScript, and every peer wait
-// budget vector. Swift needs swiftc;
+// budget vector and every warm-ahead startup policy vector. Swift needs swiftc;
 // Kotlin needs a C compiler, kotlinc and a JDK.
 //
 //   node scripts/ffi-smoke.mjs swift|kotlin
@@ -53,6 +53,7 @@ const traceBytes = ({ len, seed }) => Uint8Array.from({ length: len }, (_, index
 const vectors = JSON.parse(readFileSync(join(core, "vectors/commitments.json"), "utf8"));
 const traces = JSON.parse(readFileSync(join(core, "vectors/link-traces.json"), "utf8")).traces;
 const budgets = JSON.parse(readFileSync(join(core, "vectors/peer-budget.json"), "utf8")).cases;
+const startups = JSON.parse(readFileSync(join(core, "vectors/startup-policy.json"), "utf8")).cases;
 const EPOCH = 1_792_000_000_000;
 
 // Recorded from the JavaScript into core/target, so they are regenerated here
@@ -175,6 +176,10 @@ function input() {
   const budgetField = (value) => value === null ? "-" : Array.isArray(value) ? (value.length ? value.join(",") : "-") : String(value);
   for (const { fn, input: args } of budgets) lines.push(`budget ${fn} ${Object.values(args).map(budgetField).join(" ")}`);
   lines.push("budgeted");
+  // The same, with intervals as start:duration pairs and booleans as text.
+  const startupField = (value) => Array.isArray(value) ? (value.length ? value.map(([start, duration]) => `${start}:${duration}`).join(",") : "-") : budgetField(value);
+  for (const { fn, input: args } of startups) lines.push(`startup ${fn} ${Object.values(args).map(startupField).join(" ")}`);
+  lines.push("started");
   return `${lines.join("\n")}\n`;
 }
 
@@ -301,7 +306,7 @@ function checkSelection(results) {
 // themselves. Numbers compare by value, so -0 equals 0, as JSON writes it.
 const budgetNumber = (value) => value === "NaN" ? NaN : value === "Infinity" ? Infinity : value === "-Infinity" ? -Infinity : value;
 function sameBudget(got, expected) {
-  if (got === null || expected === null) return got === expected;
+  if (got === null || expected === null || typeof expected === "boolean") return got === expected;
   if (typeof expected === "object") {
     return typeof got === "object" && Object.keys(got).length === Object.keys(expected).length
       && Object.keys(expected).every((key) => key in got && sameBudget(got[key], expected[key]));
@@ -318,13 +323,22 @@ function checkBudget(outputs) {
   return budgets.length;
 }
 
+function checkStartup(outputs) {
+  assert.equal(outputs.length, startups.length, "one result per startup policy vector");
+  const differences = startups.flatMap((entry, index) => sameBudget(outputs[index], entry.expected) ? []
+    : [`${entry.fn} ${JSON.stringify(entry.input)}\n  expected ${JSON.stringify(entry.expected)}\n  got      ${JSON.stringify(outputs[index])}`]);
+  assert.deepEqual(differences, [], `startup policy differs through ${language}:\n${differences.join("\n")}`);
+  return startups.length;
+}
+
 function check(output) {
   const results = output.trim().split("\n").map((line) => JSON.parse(line));
   const [first, second, third] = results;
   const links = results.slice(3, 3 + traces.length);
   const selected = checkSelection(results.slice(3 + traces.length, 3 + traces.length + selections.length));
-  const discovered = checkDiscovery(results.slice(3 + traces.length + selections.length, -1));
-  const budgeted = checkBudget(results.at(-1).budget);
+  const discovered = checkDiscovery(results.slice(3 + traces.length + selections.length, -2));
+  const budgeted = checkBudget(results.at(-2).budget);
+  const started = checkStartup(results.at(-1).startup);
   assert.equal(first.vectors.length, vectors.cases.length);
   const differ = vectors.cases.filter((entry, index) => JSON.stringify(first.vectors[index]) !== JSON.stringify(entry.expected));
   for (const entry of differ) console.error(entry.name, JSON.stringify(first.vectors[vectors.cases.indexOf(entry)]), JSON.stringify(entry.expected));
@@ -357,6 +371,7 @@ function check(output) {
   const steps = traces.reduce((sum, trace) => sum + trace.steps.length, 0);
   console.log(`${label}: ${vectors.cases.length} vectors match; ${traces.length} link traces (${steps} steps) match; transfer ${second.log.join(", ")}; range of ${wanted.length} bytes; ${selections.length} selection sequences (${selected} steps) and ${discoveries.length} discovery sequences (${discovered} steps) match`);
   console.log(`${label}: ${budgeted} peer budget vectors match`);
+  console.log(`${label}: ${started} startup policy vectors match`);
 }
 
 // --- build and run -----------------------------------------------------------
