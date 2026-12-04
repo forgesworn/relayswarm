@@ -41,6 +41,7 @@ import { fetchOriginRange, loadOriginRange } from "./origin-range.mjs";
 import { createWarmAhead, warmContext, WARM_AHEAD } from "./warm-ahead.mjs";
 import { createUploadPacer } from "./upload-pacing.mjs";
 import * as peerBudget from "./peer-budget.mjs";
+import * as startupPolicy from "./startup-policy.mjs";
 import { percentile } from "./peer-budget.mjs";
 
 export const HLS_SWARM_METRICS_VERSION = 2;
@@ -469,6 +470,7 @@ class HlsSwarm {
     this.core = null;
     // The peer wait budget: peer-budget.mjs, or the core's once it is ready.
     this.budget = peerBudget;
+    this.startupPolicy = startupPolicy;
     this.coreVerifier = null;
     this.coreState = "off";
     this.transferWorker = null;
@@ -692,6 +694,8 @@ class HlsSwarm {
         this.warmAhead = createWarmAhead({ Loader: hls.config.fLoader,
           steady: this.options.warmAhead, startupTarget: this.options.startupBufferTarget, startupCommit: this.options.startupBufferCommit,
           startupMaxBytes: this.options.startupBufferMaxBytes,
+          // Read at each decision, so the core's policy applies once it loads.
+          startupPolicy: () => this.options.testHooks?.startupPolicy?.(this.startupPolicy) ?? this.startupPolicy,
           startupRecovery: context => this.budget.originRecoveryReserveMs(this.options.originReserveMs, this.budget.percentile(this.#originSamples(context), 0.9)),
           allowed: () => this.#servingAllowed() && hls.media?.paused !== true && !onCellular(),
           prefetch: (context, permit, reconsidered) => this.#ownsWarmSource(context, permit.key, reconsidered),
@@ -1157,7 +1161,7 @@ class HlsSwarm {
       },
       errors: { total: c.errors, byStage: { ...this.errorsByStage } },
       // Additive metrics-v2 field: which commitment verifier, peer selection, discovery and budget run.
-      core: { state: this.coreState, verifier: this.coreVerifier ? "wasm" : "js", selection: this.peerSelection.kind ?? "js", discovery: this.discovery.kind ?? "js", budget: this.budget.kind ?? "js", links: { ...this.coreLinks }, fallbacks: this.coreFallbacks, decided: { ...this.coreDecided },
+      core: { state: this.coreState, verifier: this.coreVerifier ? "wasm" : "js", selection: this.peerSelection.kind ?? "js", discovery: this.discovery.kind ?? "js", budget: this.budget.kind ?? "js", startup: this.startupPolicy.kind ?? "js", links: { ...this.coreLinks }, fallbacks: this.coreFallbacks, decided: { ...this.coreDecided },
         transferWorker: { ...(this.transferWorker?.snapshot() ?? {}), state: this.transferWorkerState, reason: this.transferWorkerReason },
         multiHolder: { enabled: this.#rangesEnabled(), ...this.multiHolder, originRangeOutcomes: { ...this.originRangeOutcomes },
           peerFlow: { ...this.peerFlow, modelEvaluations: { ...this.peerFlow.modelEvaluations },
@@ -4244,6 +4248,8 @@ class HlsSwarm {
       if (this.peerSelection.order === 0) this.peerSelection = core.peerSelection();
       // The budget holds no state, so the core takes it over at once.
       this.budget = core.peerBudget() ?? this.budget;
+      // So is the startup policy; warm-ahead reads it at each decision.
+      this.startupPolicy = core.startupPolicy() ?? this.startupPolicy;
       // Discovery likewise, while it holds no context, hint or window.
       const discovery = this.discovery;
       if (discovery.contexts.size === 0 && discovery.candidates.size === 0 && !discovery.window) {

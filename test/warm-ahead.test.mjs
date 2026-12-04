@@ -8,10 +8,21 @@ import { warmContext } from '../src/browser/warm-ahead.mjs';
 const { createWarmAhead, WARM_AHEAD: STARTUP_MARKER } = await import(process.env.TEST_STARTUP_WARM_MODULE ?? '../src/browser/warm-ahead.mjs');
 import { commitmentContent, commitmentPieceSize, KIND_SEGMENT_COMMITMENT, verifySegmentCommitment } from '../src/browser/segment-commitment.mjs';
 import { startLocalRelay } from './support/local-relay.mjs';
+import { loadCore } from '../src/browser/core-wasm.mjs';
+import * as startupReference from '../src/browser/startup-policy.mjs';
 import { RelayPool, RelaySwarmSession } from '../src/relay-session.mjs';
 const { createHlsSwarm } = await import(process.env.TEST_SWARM_MODULE ?? '../src/browser/hls-swarm.mjs');
 const coreWasm = process.env.RELAYSWARM_TEST_CORE === '1'
   ? await WebAssembly.compile(await readFile(new URL('../src/browser/relayswarm-core.wasm', import.meta.url))) : undefined;
+// A startup policy that counts its calls per function and delegates to `inner`.
+const startupNames = Object.keys(startupReference).filter(name => typeof startupReference[name] === 'function');
+const countedPolicy = (inner, calls) => Object.freeze({ get kind() { return inner.kind; },
+  ...Object.fromEntries(startupNames.map(name => [name, (...args) => { calls.set(name, (calls.get(name) ?? 0) + 1); return inner[name](...args); }])) });
+// In core mode the startup harness computes its policy in the Rust core,
+// through one shared instance whose calls are counted.
+const coreStartup = coreWasm ? (await loadCore(coreWasm)).startupPolicy() : null;
+const startupCalls = new Map();
+const countedStartup = coreStartup && countedPolicy(coreStartup, startupCalls);
 const sha = data => createHash('sha256').update(data).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async predicate => { for (let i = 0; i < 200; i++) { if (predicate()) return; await sleep(5); } assert.fail('Expected bounded loader state was not reached'); };
@@ -98,6 +109,7 @@ async function fixture(t, options = {}) {
     maxHeldBytes: options.maxHeldBytes ?? 64 * 1024 * 1024, maxHeldSegments: options.maxHeldSegments ?? 12,
     ...(options.onPeerDelivery ? { onPeerDelivery: options.onPeerDelivery } : {}),
     ...(options.startupTarget === undefined ? {} : { startupBufferTarget: options.startupTarget }),
+    ...(options.testHooks ? { testHooks: options.testHooks } : {}),
     ...(options.steadyPeerWindow === undefined ? {} : { steadyPeerWindow: options.steadyPeerWindow }),
     ...(options.startupCommit === undefined ? {} : { startupBufferCommit: options.startupCommit }),
     ...(options.startupMaxBytes === undefined ? {} : { startupBufferMaxBytes: options.startupMaxBytes }),
@@ -925,7 +937,7 @@ function startupFixture(t, options = {}) {
   }
   const engine = createWarmAhead({ Loader, steady: options.steady ?? false,
     startupTarget: options.startup === false ? null : () => { state.targetCalls++; return state.target; }, startupCommit: options.commit,
-    startupMaxBytes: options.startupMaxBytes,
+    startupMaxBytes: options.startupMaxBytes, ...(countedStartup ? { startupPolicy: () => countedStartup } : {}),
     startupRecovery: () => state.recovery,
     allowed: () => state.allowed, next: ctx => {
       options.onNext?.(ctx);
@@ -3714,6 +3726,19 @@ test('startup buffer option creates a one-shot engine while steady warming is fa
   assert.ok(f.requests.every(row => row.context.frag.sn < 3));
 });
 
+test('the loader passes warm-ahead its current startup policy at each decision', async t => {
+  const calls = new Map(), kinds = new Set();
+  const f = await fixture(t, { enabled: false, startupTarget: () => 1.3,
+    testHooks: { startupPolicy: policy => { kinds.add(policy.kind ?? 'js'); return countedPolicy(policy, calls); } } });
+  assert.deepEqual(await f.load(0).result, f.bytes);
+  assert.equal(f.swarm.metrics().startupBuffer.released, 1);
+  assert.ok(calls.get('contiguousCoverage') > 0 && calls.get('headroomReleases') > 0, JSON.stringify(Object.fromEntries(calls)));
+  // Warm-ahead is created at attach, before a core module loads, yet with
+  // coreWasm every decision reads the core's policy.
+  assert.deepEqual([...kinds], [coreWasm ? 'wasm' : 'js']);
+  assert.equal(f.swarm.metrics().core.startup, coreWasm ? 'wasm' : 'js');
+});
+
 test('startup buffer never forwards payload progress before integrity and headroom checks', async t => {
   const f = startupFixture(t), first = f.load(); await flushStartup();
   f.requests[0].callbacks.onProgress({ loaded: 2 }, first.context, Uint8Array.of(2, 4).buffer);
@@ -4651,4 +4676,11 @@ test('warm speculative owner refusal does not limit startup coverage', async t =
   future.finish(); await flushStartup();
   assert.equal(first.calls.success, 1); assert.equal(f.engine.startupSnapshot().state, 'ready');
   assert(states.every(state => state === 'ready'), 'startup admits its own required coverage before steady ownership decisions');
+});
+
+test('core mode computed every startup policy function in the Rust core', { skip: !coreWasm }, () => {
+  assert.ok(coreStartup, 'the committed module exports the startup policy');
+  assert.equal(coreStartup.kind, 'wasm', 'no trap retired the core');
+  assert.equal(startupNames.length, 11);
+  assert.deepEqual(startupNames.filter(name => !startupCalls.get(name)), [], `calls: ${JSON.stringify(Object.fromEntries(startupCalls))}`);
 });

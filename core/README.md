@@ -77,7 +77,7 @@ warm-ahead startup reservoir: contiguous coverage of the room target, the
 headroom, hook-wait and late-window release tests, the rolling and ahead-window
 extensions, the fourth-slot extension rule, the candidate skip rule's tests and
 the projected service time. The shell reads the player, playlist and clock and
-passes the values in. No shell calls it yet.
+passes the values in. The browser loader uses it when a host passes `coreWasm`.
 
 The contracts are [`vectors/commitments.json`](vectors/commitments.json) and
 [`vectors/link-traces.json`](vectors/link-traces.json), the second recorded by
@@ -125,6 +125,16 @@ numbers, but NaN is a value there: an argument that JavaScript may pass as
 return the address of six doubles, with a presence flag first where the
 result may be `null`. The loader binds them through `core.peerBudget()`,
 which is null for a module built before them.
+
+The startup policy (`rs_startup_*`) is stateless in the same way, with the
+same flags. Its tests return 1 or 0, `rs_startup_headroom` and
+`rs_startup_projected` return a double (the projection NaN where the
+JavaScript would return its fallback), and `rs_startup_coverage` takes
+little-endian (start, duration) pairs and returns the address of whether the
+target is covered, the start, the end, the count of intervals used and their
+indices. The loader binds them through `core.startupPolicy()`, null for a
+module built before them, and passes the result to warm-ahead, which reads it
+at each decision.
 
 Peer links live behind handles that are never reused: `rs_link_new` and
 `rs_link_free`, and `rs_link_call(handle, op, now, channel, a, b, ptr, len)`
