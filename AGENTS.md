@@ -75,6 +75,7 @@ src/browser/core-peer-link.mjs PeerLink with its protocol in the Rust core
 src/browser/core-discovery.mjs NeighbourDiscovery with its state in the Rust core
 src/browser/peer-budget.mjs    pure peer wait budget arithmetic (the Rust core's reference)
 src/browser/core-budget.mjs    the peer wait budget computed by the Rust core
+src/browser/startup-policy.mjs warm-ahead startup reservoir arithmetic (pure)
 src/browser/peer-link.mjs      browser WebRTC peer link
 src/hls-publisher.mjs          Node-only local HLS publisher and signed commitments
 demo/                         runnable publisher/player with consent and local receipts
