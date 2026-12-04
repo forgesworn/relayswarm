@@ -2,8 +2,7 @@
 // A bounded poll exists only while the first genuine startup terminal waits;
 // no media clock, playback command, background holder or alternate rendition
 // is created here. The supplied loader remains the SDK's loader.
-import { STARTUP_RELEASE_LEAD_MS, aheadWindowExtends, candidateClearsRecovery, candidateLastReachable, contiguousCoverage, extensionAdmits,
-  headroomMs, headroomReleases, headroomShort, hookCanWait, inLateWindow, projectedServiceMs } from './startup-policy.mjs';
+import * as startupReference from './startup-policy.mjs';
 
 export const WARM_AHEAD = Symbol('relayswarm-warm-ahead');
 const MAX_BYTES = 24 * 1024 * 1024, MAX_OBJECTS = 3, MAX_STARTUP_OBJECTS = 4, DEADLINE_MS = 8_000, STARTUP_DEADLINE_MS = 12_000, STARTUP_POLL_MS = 100;
@@ -63,9 +62,10 @@ export function warmContext(context) {
 }
 
 export function createWarmAhead({ Loader, next, authorise, verify, reserve = () => true, onVerified, onReuse,
-  reuseBudget = () => 0, allowed = () => true, prefetch = () => true, onLeaseYield = null, steady = true, startupTarget = null, startupCommit = null, startupMaxBytes = MAX_BYTES, startupRecovery = () => 2_000 }) {
+  reuseBudget = () => 0, allowed = () => true, prefetch = () => true, onLeaseYield = null, steady = true, startupTarget = null, startupCommit = null, startupMaxBytes = MAX_BYTES, startupPolicy = () => startupReference, startupRecovery = () => 2_000 }) {
   if (!Number.isSafeInteger(startupMaxBytes) || startupMaxBytes < MAX_BYTES || startupMaxBytes > 32 * 1024 * 1024 ||
       startupMaxBytes !== MAX_BYTES && typeof startupTarget !== 'function') throw new RangeError('Invalid startup byte budget');
+  if (typeof startupPolicy !== 'function') throw new TypeError('Invalid startup policy');
   let closed = false, generation = 0, active = null, scope = null, queued = [], config, loaderConfig, latestDemand = null, loadId = 0;
   const cache = new Map(), demand = new Set(), jobs = new Map(), promoted = new Set(), reuseWaiters = new Set(), pins = new Map();
   // Payload-free routes for at most the current parsed next two futures.
@@ -481,7 +481,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         startup.plan.every(item => cache.has(item.key) && !pins.has(cache.get(item.key).permit.key))) {
       const covered = coverage(target);
       if (covered.end !== null && startup.plan.every(item => covered.rows.includes(cache.get(item.key))) &&
-          headroomShort(covered.end, target, recovery)) futureLimit = MAX_STARTUP_OBJECTS - 1;
+          startupPolicy().headroomShort(covered.end, target, recovery)) futureLimit = MAX_STARTUP_OBJECTS - 1;
       else if (covered.end === null) {
         // Fill a verified ahead window that the advancing target can reach
         // before the original deadline. This estimates admission only;
@@ -489,7 +489,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         const [first, last] = startup.plan, begin = first.context.frag.start;
         const boundary = begin + first.context.frag.duration, end = last.context.frag.start + last.context.frag.duration;
         const remaining = startup.deadline - performance.now();
-        if (aheadWindowExtends({ begin, boundary, lastStart: last.context.frag.start, end, target, remainingMs: remaining, recovery }))
+        if (startupPolicy().aheadWindowExtends({ begin, boundary, lastStart: last.context.frag.start, end, target, remainingMs: remaining, recovery }))
           futureLimit = MAX_STARTUP_OBJECTS - 1;
       }
     }
@@ -500,7 +500,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         !active && !jobs.size && !demand.size && !promoted.size && inside(first, target) &&
         startup.plan.every(item => cache.has(item.key) && !pins.has(cache.get(item.key).permit.key))) {
       const covered = coverage(target);
-      if (covered.end !== null && headroomShort(covered.end, target, recovery)) {
+      if (covered.end !== null && startupPolicy().headroomShort(covered.end, target, recovery)) {
         startup.cursor = first; startup.plan.shift(); drop(first.key);
         startup.frozenStart = startup.plan[0].context.frag.start;
       }
@@ -541,7 +541,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   const startupExtensionAdmits = (item, target) => {
     if (!startup.verified) return false;
     const covered = coverage(target);
-    return extensionAdmits(item.context.frag.start, covered.end, covered.rows.some(row => row.context === startup.own.context),
+    return startupPolicy().extensionAdmits(item.context.frag.start, covered.end, covered.rows.some(row => row.context === startup.own.context),
       covered.rows.filter(row => row.context !== startup.own.context).length);
   };
   // next() is host code; a changed live item must not be authorised or
@@ -564,12 +564,12 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   // future reachable at normal room-clock speed before the remaining startup
   // lifetime. One metadata hop per poll; no recursion, no renewed deadline.
   const planStartupCandidate = (item, index, target, recovery, serviceMs, pending) => {
-    if (candidateClearsRecovery(item.context.frag.start, item.context.frag.duration, target, recovery, serviceMs)) return 'admit';
+    if (startupPolicy().candidateClearsRecovery(item.context.frag.start, item.context.frag.duration, target, recovery, serviceMs)) return 'admit';
     const remaining = startup.deadline - performance.now();
     const planned = startup.plan[index];
     const identity = startupCandidateIdentity(item, index, pending);
     if (!identity) return 'stop';
-    if (candidateLastReachable(item.context.frag.start, target, remaining,
+    if (startupPolicy().candidateLastReachable(item.context.frag.start, target, remaining,
       identity.successor ? identity.successor.context.frag.start : null)) return 'admit';
     if (!startup.hopAvailable) return 'hold';
     startup.hopAvailable = false;
@@ -624,7 +624,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     if (startupExtensionAdmits(item, target)) return 'admit';
     const profile = startup.sourceProfile;
     let service = startup.planningServiceMs ?? 0;
-    if (sourceProfileFor(item.context, profile)) service = projectedServiceMs(profile.ttfbMs, profile.bodyMs, permit.size, profile.size, service);
+    if (sourceProfileFor(item.context, profile)) service = startupPolicy().projectedServiceMs(profile.ttfbMs, profile.bodyMs, permit.size, profile.size, service);
     const decision = planStartupCandidate(item, index, target, recovery, service, false);
     if (decision === 'hold' && startupCurrent()) {
       queued.unshift({ ...metadataOnly(item), deadline, held: true });
@@ -657,16 +657,16 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   const coverage = (target, checkedRows = null) => {
     const first = startup.verified && startup.response ? [{ ...startup.own, permit: startup.permit }] : [];
     const rows = (checkedRows ?? [...first, ...cache.values()]).filter(row => row.scope === scope && validInterval(row));
-    const { start, end, used } = contiguousCoverage(rows.map(row => ({ start: row.context.frag.start, duration: row.context.frag.duration })), target);
+    const { start, end, used } = startupPolicy().contiguousCoverage(rows.map(row => ({ start: row.context.frag.start, duration: row.context.frag.duration })), target);
     startup.verifiedStart = start; startup.verifiedEnd = end;
     return { start, end, rows: used.map(index => rows[index]) };
   };
   const startupHeadroomSufficient = (covered, target, recovery) => {
     if (covered.end === null) return null;
-    const headroom = headroomMs(covered.end, target);
+    const headroom = startupPolicy().headroomMs(covered.end, target);
     // Publishing starts an advancing room clock. Exact equality cannot survive
     // a positive ACK delay; keep it valid for no-hook and post-ACK handoffs.
-    if (headroomReleases(headroom, recovery, !startup.commitStarted && typeof startupCommit === 'function')) return 'headroom';
+    if (startupPolicy().headroomReleases(headroom, recovery, !startup.commitStarted && typeof startupCommit === 'function')) return 'headroom';
     // The two relaxations below never extend or bypass the deadline: release
     // still runs the full validate, hook and deliver sequence inside it.
     // The hook is one-shot and the room clock advances from acknowledgement, so
@@ -675,7 +675,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // this coverage at the post-acknowledgement verdict. Without a hook the
     // verdict simply withholds and the next poll retries.
     if (!startup.commitStarted && typeof startupCommit === 'function' &&
-        !hookCanWait(headroom, startup.deadline - performance.now())) return null;
+        !startupPolicy().hookCanWait(headroom, startup.deadline - performance.now())) return null;
     // Capacity: every held future contributes to the contiguous coverage of the
     // fresh target, every residency slot is taken and no request is in flight, so
     // no slot can change until the target passes a row and waiting cannot add
@@ -685,7 +685,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // Late window: coverage includes the fresh target and the hold is within
     // its final lead of the deadline. The lead is clamped for parent windows
     // shorter than six seconds.
-    if (inLateWindow(performance.now(), startup.deadline, startup.entryAt)) return 'late-window';
+    if (startupPolicy().inLateWindow(performance.now(), startup.deadline, startup.entryAt)) return 'late-window';
     return null;
   };
   const startupCandidate = (target = undefined) => {
@@ -1090,7 +1090,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       released: startup.released, releaseBasis: startup.releaseBasis, releases: { ...startup.releases }, failures: startup.failures,
       cancellations: startup.cancellations, commitStarted: startup.commitStarted, commitCompleted: startup.commitCompleted,
       limits: { objects: MAX_STARTUP_OBJECTS, bytes: startupMaxBytes, futureBytes: MAX_BYTES, deadlineMs: STARTUP_DEADLINE_MS,
-        releaseLeadMs: STARTUP_RELEASE_LEAD_MS } }),
+        releaseLeadMs: startupReference.STARTUP_RELEASE_LEAD_MS } }),
     contains(time) {
       if (closed || !allowed() || !Number.isFinite(time)) return false;
       const currentJobs = [...jobs].filter(([, row]) => live(row));

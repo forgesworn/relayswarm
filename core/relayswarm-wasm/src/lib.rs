@@ -16,10 +16,14 @@
 //! `null` comes with a flag (0 for `null`), and a result that may be `null`
 //! is either NaN where the value is never NaN, or a flag in the returned
 //! numbers.
+//!
+//! The warm-ahead startup policy (`rs_startup_*`) is stateless too, with the
+//! same flags. Its tests return 1 or 0.
 
 use relayswarm_proto::budget::{self, BufferedGeometry};
 use relayswarm_proto::commitment::{self, FragmentContext, Trust};
 use relayswarm_proto::selection::{LinkView, PeerSelection};
+use relayswarm_proto::startup::{self, AheadWindow, Interval};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 
@@ -32,6 +36,7 @@ thread_local! {
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static SELECTION: RefCell<PeerSelection> = RefCell::new(PeerSelection::new());
     static NUMBERS: RefCell<[f64; 6]> = const { RefCell::new([0.0; 6]) };
+    static COVERAGE: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A missing list is empty. Any other non-array fails the JavaScript
@@ -351,6 +356,133 @@ pub unsafe extern "C" fn rs_budget_percentile(values: *const u8, count: usize, f
         .collect();
     let [has_value, value] = flagged(budget::percentile(&samples, fraction));
     numbers([has_value, value, 0.0, 0.0, 0.0, 0.0])
+}
+
+// --- startup policy ---------------------------------------------------------
+
+/// `contiguousCoverage(intervals, target)` over `count` pairs of little-endian
+/// doubles (start, duration) at `intervals`. At the returned address, until
+/// the next `rs_startup_coverage` call: whether the target is covered, the
+/// start, the end, the number of intervals used, then their indices.
+///
+/// # Safety
+/// `intervals` must address `count * 16` initialised bytes from `rs_alloc`.
+#[no_mangle]
+pub unsafe extern "C" fn rs_startup_coverage(intervals: *const u8, count: usize, target: f64) -> *const f64 {
+    let values: Vec<f64> = std::slice::from_raw_parts(intervals, count * 16)
+        .chunks_exact(8)
+        .map(|chunk| f64::from_le_bytes(chunk.try_into().expect("eight bytes")))
+        .collect();
+    let intervals: Vec<Interval> = values
+        .chunks_exact(2)
+        .map(|pair| Interval {
+            start: pair[0],
+            duration: pair[1],
+        })
+        .collect();
+    let covered = startup::contiguous_coverage(&intervals, target);
+    COVERAGE.with(|cell| {
+        let mut result = cell.borrow_mut();
+        result.clear();
+        let [has_start, start] = flagged(covered.start);
+        result.extend([has_start, start, or_nan(covered.end), covered.used.len() as f64]);
+        result.extend(covered.used.iter().map(|&index| index as f64));
+        result.as_ptr()
+    })
+}
+
+/// `headroomMs(coveredEnd, target)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_headroom(covered_end: f64, target: f64) -> f64 {
+    startup::headroom_ms(covered_end, target)
+}
+
+/// `headroomReleases(headroom, recovery, hookPending)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_releases(headroom: f64, recovery: f64, hook_pending: u32) -> u32 {
+    u32::from(startup::headroom_releases(headroom, recovery, hook_pending != 0))
+}
+
+/// `hookCanWait(headroom, remainingMs)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_hook_wait(headroom: f64, remaining_ms: f64) -> u32 {
+    u32::from(startup::hook_can_wait(headroom, remaining_ms))
+}
+
+/// `inLateWindow(now, deadline, entryAt)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_late(now: f64, deadline: f64, entry_at: f64) -> u32 {
+    u32::from(startup::in_late_window(now, deadline, entry_at))
+}
+
+/// `headroomShort(coveredEnd, target, recovery)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_short(covered_end: f64, target: f64, recovery: f64) -> u32 {
+    u32::from(startup::headroom_short(covered_end, target, recovery))
+}
+
+/// `aheadWindowExtends({ begin, boundary, lastStart, end, target, remainingMs, recovery })`.
+#[no_mangle]
+pub extern "C" fn rs_startup_ahead(
+    begin: f64,
+    boundary: f64,
+    last_start: f64,
+    end: f64,
+    target: f64,
+    remaining_ms: f64,
+    recovery: f64,
+) -> u32 {
+    u32::from(startup::ahead_window_extends(&AheadWindow {
+        begin,
+        boundary,
+        last_start,
+        end,
+        target,
+        remaining_ms,
+        recovery,
+    }))
+}
+
+/// `extensionAdmits(candidateStart, coveredEnd, ownCovered, futuresCovered)`.
+/// The count arrives as a double; the saturating cast keeps JavaScript's
+/// `futuresCovered >= 2` for every number, NaN and negatives included.
+#[no_mangle]
+pub extern "C" fn rs_startup_extension(
+    candidate_start: f64,
+    has_end: u32,
+    covered_end: f64,
+    own_covered: u32,
+    futures_covered: f64,
+) -> u32 {
+    u32::from(startup::extension_admits(
+        candidate_start,
+        present(has_end, covered_end),
+        own_covered != 0,
+        futures_covered as usize,
+    ))
+}
+
+/// `candidateClearsRecovery(start, duration, target, recovery, serviceMs)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_clears(start: f64, duration: f64, target: f64, recovery: f64, service_ms: f64) -> u32 {
+    u32::from(startup::candidate_clears_recovery(start, duration, target, recovery, service_ms))
+}
+
+/// `candidateLastReachable(start, target, remainingMs, successorStart)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_reachable(start: f64, target: f64, remaining_ms: f64, has_successor: u32, successor_start: f64) -> u32 {
+    u32::from(startup::candidate_last_reachable(
+        start,
+        target,
+        remaining_ms,
+        present(has_successor, successor_start),
+    ))
+}
+
+/// `projectedServiceMs(ttfbMs, bodyMs, size, profileSize, fallbackMs)`.
+#[no_mangle]
+pub extern "C" fn rs_startup_projected(ttfb_ms: f64, body_ms: f64, size: f64, profile_size: f64, fallback_ms: f64) -> f64 {
+    startup::projected_service_ms(ttfb_ms, body_ms, size, profile_size, fallback_ms)
 }
 
 // --- peer links -------------------------------------------------------------

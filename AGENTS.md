@@ -37,7 +37,7 @@ commitments.
 | `npm run poc:native` | Two-peer native HyperDHT PoC (`native-poc.mjs`) |
 | `npm run test:native` | Native path tests, local relay + local DHT bootstrap |
 | `npm run test:swarm` | `src/browser/hls-swarm.mjs` unit tests |
-| `npm run test:swarm:core` | Loader hardening suite with peer-first fixtures on the Rust core |
+| `npm run test:swarm:core` | Loader hardening and warm-ahead suites with fixtures on the Rust core |
 | `npm run test:ticket-renewal:browser` | Native Chrome/WASM ticket renewal, concurrent admission and revocation |
 | `npm run test:browser` | hls.js browser test (`--mode shadow` or `--mode peer-first`) |
 | `npm run test:publisher` | Publisher context/range and demo HTTP/relay tests |
@@ -76,6 +76,7 @@ src/browser/core-peer-link.mjs PeerLink with its protocol in the Rust core
 src/browser/core-discovery.mjs NeighbourDiscovery with its state in the Rust core
 src/browser/peer-budget.mjs    pure peer wait budget arithmetic (the Rust core's reference)
 src/browser/core-budget.mjs    the peer wait budget computed by the Rust core
+src/browser/core-startup.mjs   the warm-ahead startup policy computed by the Rust core
 src/browser/startup-policy.mjs warm-ahead startup reservoir arithmetic (pure; the Rust core's reference)
 src/browser/peer-link.mjs      browser WebRTC peer link
 src/hls-publisher.mjs          Node-only local HLS publisher and signed commitments
@@ -139,7 +140,7 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   tests are loopback; do not describe them as physical-device/NAT validation.
 - The experimental Rust core under `core/` is published with native and WASM
   release assets. Its commitment verifier, peer
-  selection, discovery, peer wait budget and peer link are used only when a host passes `coreWasm`; the
+  selection, discovery, peer wait budget, startup policy and peer link are used only when a host passes `coreWasm`; the
   demo does. Rebuild and commit `src/browser/relayswarm-core.wasm` with
   `npm run core:wasm` after any change under `core/` that affects
   verification, selection, discovery or links. A change to `peer-link.mjs` needs the
@@ -151,7 +152,7 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   `npm run proto:budget`, `npm run core:wasm` (the module's source stamp covers
   `budget.rs`), `npm run test:proto` and `cargo test`. A change to
   `startup-policy.mjs` needs the same change in `startup.rs`, `npm run proto:startup`,
-  `npm run core:wasm`, `npm run test:proto` and `cargo test`.
+  `npm run core:wasm`, `npm run test:proto`, `npm run test:swarm:core` and `cargo test`.
   It must match the JavaScript verifier on every vector; change the JavaScript,
   regenerate the vectors, then make Rust agree. Its toolchain is pinned in
   `core/rust-toolchain.toml`; reuse `core/target/`.

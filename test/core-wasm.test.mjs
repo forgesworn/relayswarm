@@ -369,3 +369,70 @@ test("a trap in the peer budget retires the core and the call returns the JavaSc
   assert.equal(budget.percentile([3, 1, 2], 0.9), 3);
   assert.equal(failures.length, 1, "a retired core is not called again");
 });
+
+test("every startup policy vector computes identically through WebAssembly", async () => {
+  const { encode, runStartupCase } = await import("../scripts/generate-startup-vectors.mjs");
+  const { STARTUP_EXPORTS } = await import("../src/browser/core-startup.mjs");
+  const startup = JSON.parse(await readFile(new URL("../core/vectors/startup-policy.json", import.meta.url), "utf8"));
+  const exported = WebAssembly.Module.exports(await WebAssembly.compile(bytes)).map((entry) => entry.name);
+  assert.deepEqual(STARTUP_EXPORTS.filter((name) => !exported.includes(name)), []);
+  const failures = [], instance = await loadCore(bytes, { onFailure: (error) => failures.push(error) });
+  const wasm = instance.startupPolicy();
+  assert.ok(wasm, "the module exports the startup policy");
+  assert.equal(wasm.kind, "wasm");
+  const json = (value) => JSON.parse(JSON.stringify(value));
+  for (const entry of startup.cases) {
+    assert.deepEqual(json(encode(runStartupCase(entry, wasm))), entry.expected, `${entry.fn} ${JSON.stringify(entry.input)}`);
+  }
+  // The fallback is returned as given, as the JavaScript returns it.
+  const fallback = { service: "unchanged" };
+  assert.equal(wasm.projectedServiceMs(NaN, 1, 1, 1, fallback), fallback);
+  // A host value that cannot be a number throws as the JavaScript does, and is not a trap.
+  assert.throws(() => wasm.headroomShort(Symbol("end"), 0, 2000), TypeError);
+  assert.throws(() => runStartupCase({ fn: "headroomShort", input: { coveredEnd: Symbol("end"), target: 0, recovery: 2000 } }), TypeError);
+  assert.throws(() => wasm.contiguousCoverage([{ start: 0n, duration: 2 }], 1), TypeError);
+  assert.deepEqual(failures, []);
+  assert.equal(wasm.kind, "wasm");
+  // A retired core computes with the JavaScript from then on.
+  instance.retire();
+  assert.equal(wasm.kind, "js");
+  for (const entry of startup.cases) assert.deepEqual(json(encode(runStartupCase(entry, wasm))), entry.expected);
+});
+
+test("a module without the startup policy leaves the JavaScript policy in place", async () => {
+  assert.equal((await loadCore(stubCore([]))).startupPolicy(), null);
+});
+
+test("a trap in the startup policy retires the core and the call returns the JavaScript result", async () => {
+  const { createCoreStartup } = await import("../src/browser/core-startup.mjs");
+  const reference = await import("../src/browser/startup-policy.mjs");
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const trapping = new Proxy({}, { get: (_, name) => name === "memory" ? memory : () => { throw new WebAssembly.RuntimeError("unreachable"); } });
+  let retired = false;
+  const failures = [], startup = createCoreStartup(trapping, () => retired, (error) => { failures.push(error); retired = true; });
+  const intervals = [{ start: 2, duration: 2 }, { start: 0, duration: 2 }];
+  assert.equal(startup.kind, "wasm");
+  assert.deepEqual(startup.contiguousCoverage(intervals, 1), reference.contiguousCoverage(intervals, 1));
+  assert.equal(failures.length, 1);
+  assert.ok(failures[0] instanceof WebAssembly.RuntimeError);
+  assert.equal(startup.kind, "js");
+  assert.equal(startup.headroomReleases(2000, 2000, true), false);
+  assert.equal(failures.length, 1, "a retired core is not called again");
+});
+
+test("a core that answers an impossible coverage retires and the call returns the JavaScript result", async () => {
+  const { createCoreStartup } = await import("../src/browser/core-startup.mjs");
+  const reference = await import("../src/browser/startup-policy.mjs");
+  const intervals = [{ start: 0, duration: 2 }, { start: 2, duration: 2 }];
+  // An index past the intervals would otherwise reach the shell as an undefined row.
+  for (const answer of [[1, 0, 4, 2, 0, 2], [1, 0, 4, 3, 0, 1, 2], [1, 0, 4, 1.5, 0], [1, 0, 4, 1, -1]]) {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const exports = { memory, rs_alloc: () => 1024, rs_free: () => {},
+      rs_startup_coverage: () => { new Float64Array(memory.buffer, 2048, answer.length).set(answer); return 2048; } };
+    let retired = false;
+    const failures = [], startup = createCoreStartup(exports, () => retired, (error) => { failures.push(error); retired = true; });
+    assert.deepEqual(startup.contiguousCoverage(intervals, 1), reference.contiguousCoverage(intervals, 1), JSON.stringify(answer));
+    assert.equal(failures.length, 1, JSON.stringify(answer));
+    assert.equal(startup.kind, "js");
+  }
+});
