@@ -3,9 +3,10 @@
 // no media clock, playback command, background holder or alternate rendition
 // is created here. The supplied loader remains the SDK's loader.
 import * as startupReference from './startup-policy.mjs';
+import { DEADLINE_MS, MAX_BYTES, MAX_OBJECTS, MAX_STARTUP_OBJECTS, STARTUP_DEADLINE_MS, STARTUP_POLL_MS, createWarmLedger,
+  startupDeadline, validPermitSize } from './warm-ledger.mjs';
 
 export const WARM_AHEAD = Symbol('relayswarm-warm-ahead');
-const MAX_BYTES = 24 * 1024 * 1024, MAX_OBJECTS = 3, MAX_STARTUP_OBJECTS = 4, DEADLINE_MS = 8_000, STARTUP_DEADLINE_MS = 12_000, STARTUP_POLL_MS = 100;
 const validInterval = item => {
   const { start, duration } = item?.context?.frag ?? {};
   return Number.isFinite(start) && start >= 0 && Number.isFinite(duration) && duration > 0 && Number.isFinite(start + duration);
@@ -66,8 +67,10 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   if (!Number.isSafeInteger(startupMaxBytes) || startupMaxBytes < MAX_BYTES || startupMaxBytes > 32 * 1024 * 1024 ||
       startupMaxBytes !== MAX_BYTES && typeof startupTarget !== 'function') throw new RangeError('Invalid startup byte budget');
   if (typeof startupPolicy !== 'function') throw new TypeError('Invalid startup policy');
-  let closed = false, generation = 0, active = null, scope = null, queued = [], config, loaderConfig, latestDemand = null, loadId = 0;
-  const cache = new Map(), demand = new Set(), jobs = new Map(), promoted = new Set(), reuseWaiters = new Set(), pins = new Map();
+  let closed = false, generation = 0, scope = null, queued = [], config, loaderConfig, latestDemand = null, loadId = 0;
+  // The ledger decides membership, bytes, jobs and pins. Beside it, in lockstep, `cache` holds each
+  // cached fragment's payload by key and `rows` each job's runtime (loader, timer, promise) by ID.
+  const ledger = createWarmLedger(startupMaxBytes), cache = new Map(), rows = new Map(), demand = new Set(), reuseWaiters = new Set();
   // Payload-free routes for at most the current parsed next two futures.
   const declined = new Map();
   // prefetch() answers true (proceed), false (yield) or 'lease' (yield to a
@@ -80,7 +83,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     }
   };
   const startup = { enabled: typeof startupTarget === 'function', state: startupTarget ? 'idle' : 'off', reason: null,
-    owner: null, terminal: null, own: null, permit: null, response: null, verified: false, reserved: 0,
+    owner: null, terminal: null, own: null, permit: null, response: null, verified: false,
     controller: null, timer: null, poll: null, plan: [], cursor: null, frozenStart: null, hopAvailable: true, checking: false, targetTime: null, verifiedStart: null, verifiedEnd: null,
     requiredHeadroomMs: null, planningServiceMs: null, sourceProfile: null, firstProfile: null, admissionWaiting: false,
     released: 0, releaseBasis: null, releases: { headroom: 0, capacity: 0, lateWindow: 0 },
@@ -92,44 +95,42 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   };
   const clearSourceProfile = () => { startup.sourceProfile = null; startup.firstProfile = null; startup.admissionWaiting = false; };
   const counters = { started: 0, verified: 0, rejected: 0, cancelled: 0, coalesced: 0, promotions: 0, localReuseBytes: 0,
-    verifiedBytes: 0, verifiedPeerBytes: 0, consumedPeerBytes: 0, cacheBytes: 0, highWaterBytes: 0, sourceYielded: 0, haveReconsidered: 0 };
-  const futureReserved = () => [...jobs.values()].reduce((sum, row) => sum + row.reserved, 0);
-  const reserved = () => startup.reserved + futureReserved();
-  const byteLimit = () => startup.state === 'buffering' ? startupMaxBytes : MAX_BYTES;
-  const bytesFit = size => counters.cacheBytes + futureReserved() + size <= MAX_BYTES &&
-    counters.cacheBytes + reserved() + size <= byteLimit();
-  const tracked = () => new Set([...cache.keys(), ...jobs.keys(), ...(startup.owner ? [startup.own.key] : [])]).size;
-  const objectLimit = () => startup.state === 'buffering' ? MAX_STARTUP_OBJECTS : MAX_OBJECTS;
-  const owns = row => jobs.get(row.key) === row && !row.finished;
-  const live = row => owns(row) && !row.cancelled;
-  const drop = key => { const row = cache.get(key); if (row) { counters.cacheBytes -= row.data.byteLength; cache.delete(key); } };
+    verifiedBytes: 0, verifiedPeerBytes: 0, consumedPeerBytes: 0, get cacheBytes() { return ledger.cacheBytes; }, highWaterBytes: 0, sourceYielded: 0, haveReconsidered: 0 };
+  const buffering = () => startup.state === 'buffering';
+  const reserved = () => ledger.reserved();
+  const byteLimit = () => ledger.byteLimit(buffering());
+  const bytesFit = size => ledger.bytesFit(size, buffering());
+  const tracked = () => ledger.tracked(startup.owner ? startup.own.key : null);
+  const objectLimit = () => ledger.objectLimit(buffering());
+  const live = row => ledger.live(row.id);
+  const jobRows = () => ledger.jobIds().map(id => rows.get(id));
+  const drop = key => { const row = cache.get(key); if (row) { ledger.dropCached(key, row.data.byteLength); cache.delete(key); } };
   const finishJob = (row, result) => {
-    if (!owns(row)) return;
-    row.finished = true; jobs.delete(row.key); promoted.delete(row);
-    if (active === row) active = null;
-    row.reserved = 0; row.finish(result);
+    if (!ledger.finish(row.id)) return;
+    rows.delete(row.id); row.finish(result);
     if (startup.checking) startup.recheck = true;
     void checkStartup();
     queueMicrotask(pump);
   };
   const cancelJob = row => {
-    if (!live(row)) return;
-    counters.cancelled++; row.cancelled = true; row.cancel();
+    if (!ledger.cancel(row.id)) return;
+    counters.cancelled++; row.cancel();
     // An awaited validator may still own its body. Do not lend that slot or
     // reservation to replacement work until the actual await settles.
-    if (!row.validating) finishJob(row, null);
+    if (!ledger.validating(row.id)) finishJob(row, null);
   };
   const clear = () => {
     if (startup.state === 'idle' || startup.state === 'buffering') endStartup('cancelled', 'cleared', !closed);
     startup.planningServiceMs = null; clearSourceProfile();
     generation++; queued = []; latestDemand = null; expireDeclined(); declined.clear();
-    for (const row of [...jobs.values()]) cancelJob(row);
-    for (const key of cache.keys()) drop(key);
+    for (const row of jobRows()) cancelJob(row);
+    for (const key of ledger.cacheKeys()) drop(key);
     for (const resume of [...reuseWaiters]) resume(true);
   };
   const promotedHeadroom = () => {
     const revision = generation, latest = latestDemand;
-    for (const row of promoted) {
+    for (const id of ledger.promotedIds()) {
+      const row = rows.get(id);
       if (!live(row)) continue;
       const genuine = row.genuine();
       try { if (!genuine || !(reuseBudget(genuine.context) > 0)) return false; }
@@ -140,10 +141,10 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   };
   const pump = () => {
     expireDeclined();
-    if (closed || active || !allowed() || !queued.length || demand.size + promoted.size > 1 ||
+    if (closed || ledger.active !== null || !allowed() || !queued.length || demand.size + ledger.promotedCount > 1 ||
         (!steady && startup.state !== 'buffering') || (startup.state === 'buffering' && (!startup.permit || !startup.verified || startup.checking))) return;
     const pumpRevision = generation, latest = latestDemand;
-    if (!promotedHeadroom() || !allowed() || closed || active || pumpRevision !== generation || latest !== latestDemand || !queued.length) return;
+    if (!promotedHeadroom() || !allowed() || closed || ledger.active !== null || pumpRevision !== generation || latest !== latestDemand || !queued.length) return;
     // 'authorise' admits a candidate whose size-aware decision follows its
     // fresh permit; true admits it outright under the existing rules.
     const admission = startup.state === 'buffering' ? prepareStartupAdmission() : true;
@@ -152,7 +153,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // current coverage (or an authority pin) simply to admit another object.
     if (startup.state === 'buffering' && tracked() >= objectLimit()) return;
     let item = queued.shift();
-    if (cache.has(item.key) || jobs.has(item.key)) { queueMicrotask(pump); return; }
+    if (ledger.cached(item.key) || ledger.jobFor(item.key) !== undefined) { queueMicrotask(pump); return; }
     const deadline = item.deadline ?? performance.now() + DEADLINE_MS;
     if (performance.now() >= deadline) { queueMicrotask(pump); return; }
     if (item.deadline !== undefined) {
@@ -166,16 +167,16 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         current = planned ? parsedNext(planned.parent).find(future => samePosition(future, item))
           : latest && parsedNext(latest.own).find(future => samePosition(future, item));
       } catch {}
-      if (closed || active || revision !== generation || latest !== latestDemand || pendingQueue !== queued) return;
+      if (closed || ledger.active !== null || revision !== generation || latest !== latestDemand || pendingQueue !== queued) return;
       if (!current || performance.now() >= deadline) { queueMicrotask(pump); return; }
       item = { ...current, deadline, ...(item.reconsidered ? { reconsidered: true, objectKey: item.objectKey } : {}) };
     }
-    while (tracked() >= MAX_OBJECTS && cache.size && startup.state !== 'buffering') drop(cache.keys().next().value);
+    while (tracked() >= MAX_OBJECTS && ledger.cacheSize && startup.state !== 'buffering') drop(ledger.oldestCached());
     if (tracked() >= objectLimit()) return;
     const controller = new AbortController(), revision = generation, cfg = config, policy = loaderConfig;
     const workContext = item.context, workFragment = workContext.frag, workIdentity = metadataOnly(item);
     let loader, timer, finish, permit;
-    const row = { ...item, deadline, reserved: 0, finished: false, waiters: new Set(), genuineAt: null, projection: admission === 'authorise',
+    const row = { ...item, deadline, waiters: new Set(), genuineAt: null, projection: admission === 'authorise',
       promise: new Promise(resolve => { finish = resolve; }),
       noteDemand(at) {
         row.genuineAt ??= at;
@@ -211,7 +212,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         workContext.url === workIdentity.context.url && workFragment.url === workIdentity.context.frag.url &&
         samePosition(warmContext(workContext), workIdentity) && (performance.now() < deadline || genuine);
     };
-    active = row; jobs.set(row.key, row);
+    row.id = ledger.startJob(row.key); rows.set(row.id, row);
     timer = setTimeout(() => cancelJob(row), Math.max(0, deadline - performance.now()));
     const deferSpeculation = () => {
       if (row.genuine()) return false;
@@ -228,7 +229,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       if (controller.signal.aborted || closed || revision !== generation || !live(row)) return true;
       if (genuine) return false;
       if (latest !== latestDemand || pendingQueue !== queued) return true;
-      row.reserved = 0;
+      ledger.setReserved(row.id, 0);
       if (deferred) {
         if (index < 0) queued.unshift(deferred); else queued[index] = deferred;
       }
@@ -237,11 +238,11 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     void (async () => {
       try {
         if (!reconsiderCurrent()) return null;
-        row.validating = true;
+        ledger.setValidating(row.id, true);
         try { permit = await authorise(item.context, controller.signal); }
-        finally { row.validating = false; }
+        finally { ledger.setValidating(row.id, false); }
         if (controller.signal.aborted || closed || revision !== generation || !live(row) || !allowed() || !reconsiderCurrent()) return null;
-        if (!permit || !Number.isSafeInteger(permit.size) || permit.size < 1 || permit.size > MAX_BYTES) { counters.rejected++; return null; }
+        if (!permit || !validPermitSize(permit.size)) { counters.rejected++; return null; }
         if (row.projection && startup.state === 'buffering' && !row.genuine()) {
           // Size-aware startup admission: only this fresh permit carries the
           // candidate's signed size. A skipped or held candidate ends here
@@ -277,10 +278,10 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
             return null;
           }
         }
-        while (!bytesFit(permit.size) && cache.size && startup.state !== 'buffering') drop(cache.keys().next().value);
+        while (!bytesFit(permit.size) && ledger.cacheSize && startup.state !== 'buffering') drop(ledger.oldestCached());
         if (!bytesFit(permit.size)) { counters.rejected++; return null; }
-        row.reserved = permit.size;
-        if (!reserve(reserved())) { row.reserved = 0; counters.rejected++; return null; }
+        ledger.setReserved(row.id, permit.size);
+        if (!reserve(reserved())) { ledger.setReserved(row.id, 0); counters.rejected++; return null; }
         if (controller.signal.aborted || closed || revision !== generation || !live(row) || !reconsiderCurrent()) return null;
         if (deferSpeculation()) return null;
         if (controller.signal.aborted || closed || revision !== generation || !live(row) || !reconsiderCurrent()) return null;
@@ -339,17 +340,17 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         }
         if (!response || controller.signal.aborted || closed || revision !== generation || !live(row)) return null;
         let valid;
-        row.validating = true;
+        ledger.setValidating(row.id, true);
         try { valid = await verify(permit, response.response.data, item.context, controller.signal); }
-        finally { row.validating = false; }
+        finally { ledger.setValidating(row.id, false); }
         if (!valid) { counters.rejected++; return null; }
         if (controller.signal.aborted || closed || revision !== generation || !live(row)) return null;
         const data = response.response.data;
         if (data.byteLength !== permit.size) { counters.rejected++; return null; }
-        row.reserved = 0;
+        ledger.setReserved(row.id, 0);
         if (onVerified?.(permit, data, item.context) === false) return null;
         const result = { ...response, context: item.context, scope: item.scope, data, permit, peerBytes: warm.peerBytes, accept: warm.accept };
-        cache.set(item.key, result); counters.cacheBytes += data.byteLength; counters.verified++;
+        cache.set(item.key, result); ledger.addCached(item.key, data.byteLength, permit.key); counters.verified++;
         counters.verifiedBytes += data.byteLength; counters.verifiedPeerBytes += warm.peerBytes;
         if (startupCurrent() && live(row) && generation === revision && item.scope === scope && startupFutureCurrent(item)) {
           startup.planningServiceMs = response.serviceMs;
@@ -375,8 +376,8 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     try { upcoming = next(context).map(warmContext).filter(Boolean).filter(item => item.scope === scope).slice(0, 2); }
     catch { /* Malformed future metadata cannot break the demanded load. */ }
     const keep = new Set([own.key, ...upcoming.map(item => item.key)]);
-    for (const key of cache.keys()) if (!keep.has(key)) drop(key);
-    for (const row of [...jobs.values()]) if (!keep.has(row.key)) cancelJob(row);
+    for (const key of ledger.cacheKeys()) if (!keep.has(key)) drop(key);
+    for (const row of jobRows()) if (!keep.has(row.key)) cancelJob(row);
     queued = upcoming.map(item => {
       const deferred = queued.find(previous => previous.deadline !== undefined && samePosition(previous, item));
       return deferred ? { ...item, deadline: deferred.deadline, ...(deferred.reconsidered ? { reconsidered: true, objectKey: deferred.objectKey } : {}) } : item;
@@ -427,10 +428,10 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     if (state === 'cancelled') startup.cancellations++;
     clearTimeout(startup.timer); startup.timer = null; clearTimeout(startup.poll); startup.poll = null;
     startup.controller?.abort(); startup.releasePins?.();
-    startup.owner = null; startup.terminal = null; startup.response = null; startup.reserved = 0;
+    startup.owner = null; startup.terminal = null; startup.response = null; ledger.startupReserved = 0;
     queued = []; startup.plan = []; startup.cursor = null; startup.frozenStart = null; startup.planningServiceMs = null; clearSourceProfile();
-    for (const row of [...jobs.values()]) cancelJob(row);
-    for (const key of cache.keys()) drop(key);
+    for (const row of jobRows()) cancelJob(row);
+    for (const key of ledger.cacheKeys()) drop(key);
     if (!owner || !terminal || terminal.settled || owner.pendingTerminal !== terminal) return;
     // Retire before abort: the host loader may synchronously call onAbort.
     terminal.settled = true; owner.pendingTerminal = null; owner.token++; owner.stats.aborted = true;
@@ -460,11 +461,11 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // Retain one metadata cursor when both futures pass behind the room clock.
     // Its parent is a single snapshot, not an ever-growing chain of old rows.
     while (startup.plan.length) {
-      const item = startup.plan[0], row = cache.get(item.key), job = jobs.get(item.key);
+      const item = startup.plan[0], row = cache.get(item.key), job = ledger.jobFor(item.key);
       // A job may still own a full response inside an awaited verifier. Keep
       // its slot/reservation until finishJob, even after its interval expires.
-      if (item.context.frag.start + item.context.frag.duration > target || job ||
-          row && pins.has(row.permit.key) ||
+      if (item.context.frag.start + item.context.frag.duration > target || job !== undefined ||
+          row && ledger.pinned(row.permit.key) ||
           [...demand].some(loader => loader.pendingTerminal && warmContext(loader.context)?.key === item.key)) break;
       if (!row) { if (!startup.hopAvailable) return; startup.hopAvailable = false; }
       startup.cursor = item; startup.plan.shift();
@@ -476,9 +477,9 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // startup residency slot can extend it. The original held first body
     // still owns a slot even after its interval is behind the room target.
     let futureLimit = 2;
-    if (startup.verified && startup.response && startup.plan.length === 2 && cache.size === 2 &&
-        !active && !jobs.size && !demand.size && !promoted.size &&
-        startup.plan.every(item => cache.has(item.key) && !pins.has(cache.get(item.key).permit.key))) {
+    if (startup.verified && startup.response && startup.plan.length === 2 && ledger.cacheSize === 2 &&
+        ledger.active === null && !ledger.jobCount && !demand.size && !ledger.promotedCount &&
+        startup.plan.every(item => ledger.cached(item.key) && !ledger.pinned(cache.get(item.key).permit.key))) {
       const covered = coverage(target);
       if (covered.end !== null && startup.plan.every(item => covered.rows.includes(cache.get(item.key))) &&
           startupPolicy().headroomShort(covered.end, target, recovery)) futureLimit = MAX_STARTUP_OBJECTS - 1;
@@ -496,9 +497,9 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // Without a usable contiguous prefix, preserve the original rolling
     // policy: free its first future once and wait for the new window start.
     const first = startup.plan[0];
-    if (futureLimit === 2 && startup.verified && startup.response && startup.plan.length === 2 && cache.size === 2 &&
-        !active && !jobs.size && !demand.size && !promoted.size && inside(first, target) &&
-        startup.plan.every(item => cache.has(item.key) && !pins.has(cache.get(item.key).permit.key))) {
+    if (futureLimit === 2 && startup.verified && startup.response && startup.plan.length === 2 && ledger.cacheSize === 2 &&
+        ledger.active === null && !ledger.jobCount && !demand.size && !ledger.promotedCount && inside(first, target) &&
+        startup.plan.every(item => ledger.cached(item.key) && !ledger.pinned(cache.get(item.key).permit.key))) {
       const covered = coverage(target);
       if (covered.end !== null && startupPolicy().headroomShort(covered.end, target, recovery)) {
         startup.cursor = first; startup.plan.shift(); drop(first.key);
@@ -681,7 +682,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // no slot can change until the target passes a row and waiting cannot add
     // headroom. A late joiner reaches this with three futures; the original
     // response then holds a slot without being part of the coverage.
-    if (tracked() >= MAX_STARTUP_OBJECTS && jobs.size === 0 && [...cache.values()].every(row => covered.rows.includes(row))) return 'capacity';
+    if (tracked() >= MAX_STARTUP_OBJECTS && ledger.jobCount === 0 && [...cache.values()].every(row => covered.rows.includes(row))) return 'capacity';
     // Late window: coverage includes the fresh target and the hold is within
     // its final lead of the deadline. The lead is clamped for parent windows
     // shorter than six seconds.
@@ -725,10 +726,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     const releasePins = () => {
       if (!pinned) return;
       pinned = false;
-      for (const key of pinKeys) {
-        const count = (pins.get(key) ?? 0) - 1;
-        if (count > 0) pins.set(key, count); else pins.delete(key);
-      }
+      for (const key of pinKeys) ledger.unpin(key);
       if (startup.releasePins === releasePins) startup.releasePins = null;
     };
     startup.releasePins = releasePins;
@@ -745,7 +743,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     const validate = async ({ covered }) => {
       for (const [key, row] of cache) if (covered.rows.includes(row) && !resident.has(row)) {
         resident.set(row, { key, row, identity: warmContext(row.context) });
-        pinKeys.push(row.permit.key); pins.set(row.permit.key, (pins.get(row.permit.key) ?? 0) + 1);
+        pinKeys.push(row.permit.key); ledger.pin(row.permit.key);
       }
       const checks = [{ context: startup.own.context, permit: startup.permit },
         ...covered.rows.filter(row => row.context !== startup.own.context)];
@@ -810,10 +808,10 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       startup.state = 'ready'; startup.reason = null; startup.released++;
       startup.releaseBasis = basis; startup.releases[basis === 'late-window' ? 'lateWindow' : basis]++;
       startup.planningServiceMs = null; clearSourceProfile();
-      clearTimeout(startup.timer); startup.timer = null; clearTimeout(startup.poll); startup.poll = null; startup.reserved = 0;
+      clearTimeout(startup.timer); startup.timer = null; clearTimeout(startup.poll); startup.poll = null; ledger.startupReserved = 0;
       const completedController = startup.controller;
       startup.owner = null; startup.terminal = null; startup.response = null; startup.plan = []; startup.cursor = null; startup.frozenStart = null;
-      if (!steady) { queued = []; for (const row of [...jobs.values()]) cancelJob(row); }
+      if (!steady) { queued = []; for (const row of jobRows()) cancelJob(row); }
       try { owner.deliver(terminal, 'onSuccess', args); }
       finally {
         // The hook exposes this signal to host code. Its normal cleanup may
@@ -853,11 +851,12 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     }
     if (startup.state !== 'idle') return true;
     const at = performance.now(), parent = policy?.loadPolicy?.maxLoadTimeMs ?? policy?.timeout;
-    Object.assign(startup, { state: 'buffering', owner, terminal, own, revision: generation, reserved: startupMaxBytes, entryAt: at,
+    Object.assign(startup, { state: 'buffering', owner, terminal, own, revision: generation, entryAt: at,
       sourceProfile: null, firstProfile: null, admissionWaiting: false,
       identity: { key: own.key, scope: own.scope, context: { frag: { start: own.context.frag.start, duration: own.context.frag.duration } } },
       contextUrl: terminal.context.url, fragUrl: terminal.context.frag.url,
-      controller: new AbortController(), deadline: at + Math.min(STARTUP_DEADLINE_MS, Number.isFinite(parent) && parent > 0 ? parent : STARTUP_DEADLINE_MS) });
+      controller: new AbortController(), deadline: startupDeadline(at, parent) });
+    ledger.startupReserved = startupMaxBytes;
     startup.plan = (latestDemand?.upcoming ?? []).map(item => planFuture(item, own));
     if (latestDemand?.owner === terminal.id) latestDemand.rolling = startup.plan;
     startup.cursor = null;
@@ -878,9 +877,9 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // Keep the first normal HTTP load synchronous; metadata work follows it.
     void Promise.resolve().then(() => startupCurrent() ? authorise(own.context, startup.controller.signal) : null).then(permit => {
       if (!startupCurrent()) return;
-      if (!permit || !Number.isSafeInteger(permit.size) || permit.size < 1 || permit.size > MAX_BYTES)
+      if (!permit || !validPermitSize(permit.size))
         return endStartup('failed', 'first-authority-refused');
-      startup.permit = permit; startup.reserved = permit.size;
+      startup.permit = permit; ledger.startupReserved = permit.size;
       if (!reserve(reserved())) return endStartup('failed', 'reservation-refused');
       counters.highWaterBytes = Math.max(counters.highWaterBytes, counters.cacheBytes + reserved());
       void verifyStartup(); queueMicrotask(pump);
@@ -922,7 +921,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         callbacks[name] = (...args) => this.complete(terminal, name, args);
       const token = ++this.token, own = noteDemand(context, this.config, policy, terminal.id), cached = own && cache.get(own.key);
       if (!beginStartup(this, terminal, own, policy)) return;
-      const pendingRow = !cached && own && jobs.get(own.key);
+      const pendingRow = !cached && own && rows.get(ledger.jobFor(own.key));
       const demandAt = performance.now();
       if (pendingRow && live(pendingRow) && !pendingRow.genuine() && demandAt >= pendingRow.deadline) {
         cancelJob(pendingRow);
@@ -934,7 +933,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
           counters.coalesced++;
           pending.waiters.add(this); this.warmPending = pending;
           pending.noteDemand(demandAt);
-          if (active === pending && promoted.size === 0) { active = null; promoted.add(pending); pending.promote(); counters.promotions++; }
+          if (ledger.active === pending.id && ledger.promotedCount === 0) { ledger.promote(pending.id); pending.promote(); counters.promotions++; }
         }
         this.reuseAbort = new AbortController();
         const revision = generation;
@@ -942,7 +941,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         const current = () => token === this.token;
         const cleanup = () => {
           clearTimeout(timer); reuseWaiters.delete(startOrigin);
-          if (pinned !== null) { const count = pins.get(pinned) - 1; if (count > 0) pins.set(pinned, count); else pins.delete(pinned); pinned = null; }
+          if (pinned !== null) { ledger.unpin(pinned); pinned = null; }
         };
         const startOrigin = (invalidated = false) => {
           if (invalidated) { cleanup(); this.reuseAbort.abort(); }
@@ -973,7 +972,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
             else callbacks[name](this.stats, context, args[2]);
             return;
           }
-          pinned = row.permit.key; pins.set(pinned, (pins.get(pinned) ?? 0) + 1);
+          pinned = row.permit.key; ledger.pin(pinned);
           const budget = Math.max(0, Math.min(25, reuseBudget(context) || 0));
           if (budget > 0) timer = setTimeout(startOrigin, budget); else startOrigin();
           // Cached bytes do not imply continuing authority. Source recovery
@@ -1000,7 +999,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     }
     start(context, policy, callbacks, token) {
       demand.add(this);
-      if (demand.size + promoted.size > 1 && active) cancelJob(active);
+      if (demand.size + ledger.promotedCount > 1 && ledger.active !== null) cancelJob(rows.get(ledger.active));
       const terminal = this.pendingTerminal;
       const end = () => { demand.delete(this); queueMicrotask(pump); };
       const wrapped = { ...callbacks };
@@ -1026,7 +1025,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       if (row) {
         row.waiters.delete(this);
         if (!row.waiters.size) row.context[WARM_AHEAD]?.onGenuine?.();
-        if (promoted.has(row) && !row.waiters.size) cancelJob(row);
+        if (ledger.isPromoted(row.id) && !row.waiters.size) cancelJob(row);
       }
     }
     complete(terminal, name, args) {
@@ -1050,9 +1049,9 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         if (name === 'onAbort') startup.cancellations++; else startup.failures++;
         clearTimeout(startup.timer); clearTimeout(startup.poll); startup.poll = null;
         startup.controller?.abort(); startup.releasePins?.(); startup.owner = null; startup.terminal = null;
-        startup.response = null; startup.reserved = 0; queued = []; startup.plan = []; startup.cursor = null; startup.frozenStart = null; startup.planningServiceMs = null; clearSourceProfile();
-        for (const row of [...jobs.values()]) cancelJob(row);
-        for (const key of cache.keys()) drop(key);
+        startup.response = null; ledger.startupReserved = 0; queued = []; startup.plan = []; startup.cursor = null; startup.frozenStart = null; startup.planningServiceMs = null; clearSourceProfile();
+        for (const row of jobRows()) cancelJob(row);
+        for (const key of ledger.cacheKeys()) drop(key);
       }
       this.deliver(terminal, name, args);
     }
@@ -1093,7 +1092,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         releaseLeadMs: startupReference.STARTUP_RELEASE_LEAD_MS } }),
     contains(time) {
       if (closed || !allowed() || !Number.isFinite(time)) return false;
-      const currentJobs = [...jobs].filter(([, row]) => live(row));
+      const currentJobs = jobRows().map(row => [row.key, row]).filter(([, row]) => live(row));
       for (const row of [...currentJobs.map(([, row]) => row), ...cache.values()]) {
         if (row.scope === scope && inside(row, time)) return true;
       }
@@ -1125,17 +1124,17 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         try { proceed = allowed() === true; } catch {}
         if (!proceed || closed || revision !== generation || latestDemand !== latest || !latest ||
             performance.now() >= row.deadline || !latest.upcoming.some(item => samePosition(item, row.item)) ||
-            cache.has(key) || queued.some(item => item.key === key)) continue;
+            ledger.cached(key) || queued.some(item => item.key === key)) continue;
         queued.push({ ...row.item, deadline: row.deadline, reconsidered: true, objectKey: row.objectKey });
         counters.haveReconsidered++; count++;
       }
       if (count) queueMicrotask(pump);
       return count;
     },
-    pinned: key => pins.has(key), release(key) { for (const [id, row] of cache) if (row.permit.key === key) drop(id); },
+    pinned: key => ledger.pinned(key), release(key) { for (const [id, row] of cache) if (row.permit.key === key) drop(id); },
     stop() { closed = true; clear(); }, snapshot: () => { expireDeclined(); return ({ ...counters,
       declinedSourceObjects: declined.size,
-      reservationBytes: reserved(), active: Number(Boolean(active)), promoted: promoted.size, trackedObjects: tracked(),
-      queued: queued.length, cacheObjects: cache.size,
+      reservationBytes: reserved(), active: Number(ledger.active !== null), promoted: ledger.promotedCount, trackedObjects: tracked(),
+      queued: queued.length, cacheObjects: ledger.cacheSize,
       limits: { objects: objectLimit(), bytes: byteLimit(), speculativeWholeRequests: 1, deadlineMs: startup.state === 'buffering' ? STARTUP_DEADLINE_MS : DEADLINE_MS, revalidationMs: 25 } }); } };
 }
