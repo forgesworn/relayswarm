@@ -91,7 +91,8 @@ export function createWarmLedger(startupMaxBytes) {
     promote(id) { if (active === id) active = null; promoted.add(id); },
     isPromoted: (id) => promoted.has(id),
     get promotedCount() { return promoted.size; },
-    promotedIds: () => [...promoted],
+    /** Promoted job IDs in promotion order; a live iterator, as the engine walks it across host calls. */
+    promotedIds: () => promoted.values(),
 
     get startupReserved() { return startupReserved; },
     set startupReserved(bytes) { startupReserved = bytes; },

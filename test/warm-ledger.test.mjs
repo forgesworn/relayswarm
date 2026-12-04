@@ -54,7 +54,7 @@ test("promotion empties the active slot; finishing a promoted job leaves the pro
   const ledger = createWarmLedger(MAX_BYTES);
   const first = ledger.startJob("a");
   ledger.promote(first);
-  assert.deepEqual([ledger.active, ledger.isPromoted(first), ledger.promotedCount, ledger.promotedIds()], [null, true, 1, [first]]);
+  assert.deepEqual([ledger.active, ledger.isPromoted(first), ledger.promotedCount, [...ledger.promotedIds()]], [null, true, 1, [first]]);
   const second = ledger.startJob("b");
   assert.equal(ledger.active, second);
   assert.deepEqual(ledger.jobIds(), [first, second]);
