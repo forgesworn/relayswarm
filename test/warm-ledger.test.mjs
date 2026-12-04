@@ -78,6 +78,36 @@ test("a job the ledger no longer holds reads as aborted and never current", () =
   assert.deepEqual([ledger.aborted(99), ledger.jobCurrent(99)], [true, false]);
 });
 
+test("the demand's identity is fresh on every set and null without a demand", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const first = { own: "a", upcoming: [], owner: 1 }, second = { own: "b", upcoming: [], owner: 2 };
+  // Clearing an absent demand is no change.
+  const none = ledger.demandId;
+  ledger.clearDemand();
+  assert.deepEqual([none, ledger.demandId, ledger.demand], [null, null, null]);
+  // Set and then cleared returns to the same absent identity.
+  ledger.setDemand(first);
+  const a = ledger.demandId;
+  ledger.clearDemand();
+  assert.deepEqual([a === null, ledger.demandId === none, ledger.demand], [false, true, null]);
+  // Each set is a new identity, even for the same record.
+  ledger.setDemand(first);
+  const b = ledger.demandId;
+  ledger.setDemand(first);
+  const c = ledger.demandId;
+  ledger.setDemand(second);
+  assert.deepEqual([b !== a, c !== b, ledger.demandId !== c, ledger.demand], [true, true, true, second]);
+});
+
+test("a rolling plan attaches to the current demand without changing its identity", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const record = { own: "a", upcoming: [], owner: 1 }, plan = [{ key: "b" }];
+  ledger.setDemand(record);
+  const id = ledger.demandId;
+  ledger.setRolling(plan);
+  assert.deepEqual([ledger.demandId, ledger.demand, ledger.demand.rolling], [id, record, plan]);
+});
+
 test("validating is per job and forgotten once the job finishes", () => {
   const ledger = createWarmLedger(MAX_BYTES);
   const id = ledger.startJob("a");

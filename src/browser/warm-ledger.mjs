@@ -34,6 +34,8 @@ export function createWarmLedger(startupMaxBytes) {
   const promoted = new Set(); // job IDs, in promotion order
   const pins = new Map(); // permit key -> count
   let nextId = 1, active = null, cacheBytes = 0, startupReserved = 0, closed = false, generation = 0;
+  // The latest genuine demand: payload-free metadata, the owning load and any rolling plan.
+  let demand = null, demandId = null, nextDemandId = 1;
 
   const owns = (id) => rows.has(id) && jobs.get(rows.get(id).key) === id;
   const futureReserved = () => [...jobs.values()].reduce((sum, id) => sum + rows.get(id).reserved, 0);
@@ -51,6 +53,15 @@ export function createWarmLedger(startupMaxBytes) {
     get generation() { return generation; },
     /** A clear: work started before it stops being current. */
     advanceGeneration() { generation++; },
+
+    /** The latest genuine demand record, or null. */
+    get demand() { return demand; },
+    /** Its identity: fresh on every set and null without a demand, so clearing an absent demand changes nothing. */
+    get demandId() { return demandId; },
+    setDemand(record) { demand = record; demandId = nextDemandId++; },
+    clearDemand() { demand = null; demandId = null; },
+    /** Attaches the startup plan to the current demand; the demand keeps its identity. */
+    setRolling(plan) { demand.rolling = plan; },
 
     get cacheBytes() { return cacheBytes; },
     get cacheSize() { return cache.size; },

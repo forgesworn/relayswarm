@@ -67,7 +67,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   if (!Number.isSafeInteger(startupMaxBytes) || startupMaxBytes < MAX_BYTES || startupMaxBytes > 32 * 1024 * 1024 ||
       startupMaxBytes !== MAX_BYTES && typeof startupTarget !== 'function') throw new RangeError('Invalid startup byte budget');
   if (typeof startupPolicy !== 'function') throw new TypeError('Invalid startup policy');
-  let scope = null, queued = [], config, loaderConfig, latestDemand = null, loadId = 0;
+  let scope = null, queued = [], config, loaderConfig, loadId = 0;
   // The ledger decides membership, bytes, jobs and pins. Beside it, in lockstep, `cache` holds each
   // cached fragment's payload by key and `rows` each job's runtime (loader, timer, promise) by ID.
   const ledger = createWarmLedger(startupMaxBytes), cache = new Map(), rows = new Map(), demand = new Set(), reuseWaiters = new Set();
@@ -122,29 +122,29 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   const clear = () => {
     if (startup.state === 'idle' || startup.state === 'buffering') endStartup('cancelled', 'cleared', !ledger.closed);
     startup.planningServiceMs = null; clearSourceProfile();
-    ledger.advanceGeneration(); queued = []; latestDemand = null; expireDeclined(); declined.clear();
+    ledger.advanceGeneration(); queued = []; ledger.clearDemand(); expireDeclined(); declined.clear();
     for (const row of jobRows()) cancelJob(row);
     for (const key of ledger.cacheKeys()) drop(key);
     for (const resume of [...reuseWaiters]) resume(true);
   };
   const promotedHeadroom = () => {
-    const revision = ledger.generation, latest = latestDemand;
+    const revision = ledger.generation, latestId = ledger.demandId;
     for (const id of ledger.promotedIds()) {
       const row = rows.get(id);
       if (!live(row)) continue;
       const genuine = row.genuine();
       try { if (!genuine || !(reuseBudget(genuine.context) > 0)) return false; }
       catch { return false; }
-      if (ledger.closed || revision !== ledger.generation || latest !== latestDemand || !live(row)) return false;
+      if (ledger.closed || revision !== ledger.generation || latestId !== ledger.demandId || !live(row)) return false;
     }
-    return !ledger.closed && revision === ledger.generation && latest === latestDemand;
+    return !ledger.closed && revision === ledger.generation && latestId === ledger.demandId;
   };
   const pump = () => {
     expireDeclined();
     if (ledger.closed || ledger.active !== null || !allowed() || !queued.length || demand.size + ledger.promotedCount > 1 ||
         (!steady && startup.state !== 'buffering') || (startup.state === 'buffering' && (!startup.permit || !startup.verified || startup.checking))) return;
-    const pumpRevision = ledger.generation, latest = latestDemand;
-    if (!promotedHeadroom() || !allowed() || ledger.closed || ledger.active !== null || pumpRevision !== ledger.generation || latest !== latestDemand || !queued.length) return;
+    const pumpRevision = ledger.generation, latestId = ledger.demandId;
+    if (!promotedHeadroom() || !allowed() || ledger.closed || ledger.active !== null || pumpRevision !== ledger.generation || latestId !== ledger.demandId || !queued.length) return;
     // 'authorise' admits a candidate whose size-aware decision follows its
     // fresh permit; true admits it outright under the existing rules.
     const admission = startup.state === 'buffering' ? prepareStartupAdmission() : true;
@@ -157,7 +157,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     const deadline = item.deadline ?? performance.now() + DEADLINE_MS;
     if (performance.now() >= deadline) { queueMicrotask(pump); return; }
     if (item.deadline !== undefined) {
-      const revision = ledger.generation, latest = latestDemand, pendingQueue = queued;
+      const revision = ledger.generation, latest = ledger.demand, reparseId = ledger.demandId, pendingQueue = queued;
       let current;
       try {
         // A held startup candidate returns through its plan parent's fresh
@@ -167,7 +167,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         current = planned ? parsedNext(planned.parent).find(future => samePosition(future, item))
           : latest && parsedNext(latest.own).find(future => samePosition(future, item));
       } catch {}
-      if (ledger.closed || ledger.active !== null || revision !== ledger.generation || latest !== latestDemand || pendingQueue !== queued) return;
+      if (ledger.closed || ledger.active !== null || revision !== ledger.generation || reparseId !== ledger.demandId || pendingQueue !== queued) return;
       if (!current || performance.now() >= deadline) { queueMicrotask(pump); return; }
       item = { ...current, deadline, ...(item.reconsidered ? { reconsidered: true, objectKey: item.objectKey } : {}) };
     }
@@ -197,7 +197,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       if (permit && permit.key !== item.objectKey) return false;
       let parsed = false;
       if (!row.genuine()) {
-        try { parsed = parsedNext(latestDemand?.own).some(future => samePosition(future, workIdentity)); } catch { return false; }
+        try { parsed = parsedNext(ledger.demand?.own).some(future => samePosition(future, workIdentity)); } catch { return false; }
       }
       let supply = true;
       // The retained key only routes HAVE. Never present routing metadata as
@@ -205,7 +205,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       if (permit && !row.genuine()) { try { supply = prefetch(workContext, permit, true) === true; } catch { supply = false; } }
       try { if (!allowed()) return false; } catch { return false; }
       const genuine = row.genuine();
-      const planned = genuine ? samePosition(warmContext(genuine.context), workIdentity) : supply && parsed && latestDemand === latest;
+      const planned = genuine ? samePosition(warmContext(genuine.context), workIdentity) : supply && parsed && ledger.demandId === latestId;
       return ledger.jobCurrent(row.id) &&
         planned && scope === workIdentity.scope &&
         item.context === workContext && workContext.frag === workFragment &&
@@ -221,14 +221,14 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       if (row.genuine() || room) return false;
       // Only metadata returns to the current parsed plan; no body, permit or
       // validator escapes its owner, and re-admission cannot renew eight seconds.
-      const latest = latestDemand, wanted = latest?.upcoming.some(future => samePosition(future, item));
+      const latest = ledger.demand, deferId = ledger.demandId, wanted = latest?.upcoming.some(future => samePosition(future, item));
       const deferred = wanted && performance.now() < deadline ? { ...metadataOnly(item), deadline,
         ...(item.reconsidered ? { reconsidered: true, objectKey: item.objectKey } : {}) } : null;
       const pendingQueue = queued, index = queued.findIndex(future => samePosition(future, item));
       const genuine = row.genuine();
       if (!ledger.jobCurrent(row.id)) return true;
       if (genuine) return false;
-      if (latest !== latestDemand || pendingQueue !== queued) return true;
+      if (deferId !== ledger.demandId || pendingQueue !== queued) return true;
       ledger.setReserved(row.id, 0);
       if (deferred) {
         if (index < 0) queued.unshift(deferred); else queued[index] = deferred;
@@ -266,7 +266,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
             if (yielded && lease) noteLeaseYield('yielded');
             // A reconsideration is one-shot, including a fresh supply refusal.
             if (yielded && !item.reconsidered && typeof permit.key === 'string' && permit.key.length > 0 && permit.key.length <= 512 &&
-                performance.now() < deadline && latestDemand?.upcoming.some(future => samePosition(future, workIdentity))) {
+                performance.now() < deadline && ledger.demand?.upcoming.some(future => samePosition(future, workIdentity))) {
               expireDeclined();
               if (declined.size < 2 && !declined.has(item.key)) {
                 const metadata = metadataOnly(item);
@@ -367,7 +367,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   };
   const noteDemand = (context, cfg, policy, owner) => {
     // A row already past its deadline lapsed; one cleared earlier is re-planned.
-    latestDemand = null; expireDeclined(); declined.clear();
+    ledger.clearDemand(); expireDeclined(); declined.clear();
     const own = warmContext(context);
     if (!own || ledger.closed) return null;
     if (scope !== own.scope) { if (scope !== null) clear(); scope = own.scope; }
@@ -383,7 +383,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       return deferred ? { ...item, deadline: deferred.deadline, ...(deferred.reconsidered ? { reconsidered: true, objectKey: deferred.objectKey } : {}) } : item;
     });
     if (validInterval(own) && upcoming.every(validInterval))
-      latestDemand = { own: metadataOnly(own), upcoming: upcoming.map(metadataOnly), owner };
+      ledger.setDemand({ own: metadataOnly(own), upcoming: upcoming.map(metadataOnly), owner });
     return own;
   };
   const startupCurrent = () => {
@@ -416,7 +416,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     } catch { return false; }
   };
   const startupFutureCurrent = item => {
-    if (!startupCurrent() || latestDemand?.owner !== startup.terminal.id) return false;
+    if (!startupCurrent() || ledger.demand?.owner !== startup.terminal.id) return false;
     const planned = startup.plan.find(future => samePosition(future.identity, item));
     return Boolean(planned && plannedCurrent(planned));
   };
@@ -857,8 +857,8 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       contextUrl: terminal.context.url, fragUrl: terminal.context.frag.url,
       controller: new AbortController(), deadline: startupDeadline(at, parent) });
     ledger.startupReserved = startupMaxBytes;
-    startup.plan = (latestDemand?.upcoming ?? []).map(item => planFuture(item, own));
-    if (latestDemand?.owner === terminal.id) latestDemand.rolling = startup.plan;
+    startup.plan = (ledger.demand?.upcoming ?? []).map(item => planFuture(item, own));
+    if (ledger.demand?.owner === terminal.id) ledger.setRolling(startup.plan);
     startup.cursor = null;
     terminal.context[WARM_AHEAD] = { peerBytes: 0, genuine: () => startupCurrent() ? { at, context: terminal.context } : null };
     if (!validInterval(own) || !allowed()) { endStartup('failed', 'not-allowed'); return false; }
@@ -1057,7 +1057,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     }
     deliver(terminal, name, args) {
       if (!terminal || terminal.settled || this.pendingTerminal !== terminal) return;
-      if (name !== 'onSuccess' && latestDemand?.owner === terminal.id) latestDemand = null;
+      if (name !== 'onSuccess' && ledger.demand?.owner === terminal.id) ledger.clearDemand();
       // hls.js resets/destroys the loader synchronously from onSuccess.
       // Retire ownership first so that cleanup cannot invent an abort.
       terminal.settled = true; this.pendingTerminal = null;
@@ -1066,7 +1066,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     cancel(destroy) {
       const terminal = this.pendingTerminal;
       if (startup.owner === this && startup.terminal === terminal) endStartup('cancelled', 'caller-abort', !destroy && !ledger.closed);
-      if (terminal && latestDemand?.owner === terminal.id) latestDemand = null;
+      if (terminal && ledger.demand?.owner === terminal.id) ledger.clearDemand();
       this.token++; this.originStarted = false; this.cancelReuse?.(); this.releasePending(); demand.delete(this);
       if (terminal) this.stats.aborted = true;
       if (destroy && terminal) { terminal.settled = true; this.pendingTerminal = null; }
@@ -1096,7 +1096,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       for (const row of [...currentJobs.map(([, row]) => row), ...cache.values()]) {
         if (row.scope === scope && inside(row, time)) return true;
       }
-      const latest = latestDemand;
+      const latest = ledger.demand;
       if (!latest || latest.own.scope !== scope || !inside(latest.own, time)) return false;
       try {
         const upcoming = latest.rolling ?? next(latest.own.context).map(warmContext).filter(Boolean).filter(item => item.scope === scope).slice(0, 2);
@@ -1104,25 +1104,25 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         if ((latest.rolling ? upcoming.some(item => !plannedCurrent(item)) :
           upcoming.length !== latest.upcoming.length || upcoming.some((item, i) => !samePosition(item, latest.upcoming[i]))) ||
             [...currentJobs, ...cache].some(([key, row]) => !samePosition({ ...row, key }, planned.get(key)))) {
-          latestDemand = null; return false;
+          ledger.clearDemand(); return false;
         }
         // Successful HTTP can precede the first append. Retain only that last
         // genuine demand's bounded, still-parsed next window, without new work.
         return true;
-      } catch { latestDemand = null; }
+      } catch { ledger.clearDemand(); }
       return false;
     },
     reconsiderHave(added) {
       expireDeclined();
       if (ledger.closed || !steady || !['off', 'ready'].includes(startup.state) || !Array.isArray(added)) return 0;
       let count = 0;
-      const revision = ledger.generation, latest = latestDemand;
+      const revision = ledger.generation, latest = ledger.demand, latestId = ledger.demandId;
       for (const [key, row] of [...declined]) {
         if (!added.includes(row.objectKey)) continue;
         declined.delete(key); // Consume before any reentrant host callback.
         let proceed = false;
         try { proceed = allowed() === true; } catch {}
-        if (!proceed || ledger.closed || revision !== ledger.generation || latestDemand !== latest || !latest ||
+        if (!proceed || ledger.closed || revision !== ledger.generation || ledger.demandId !== latestId || !latest ||
             performance.now() >= row.deadline || !latest.upcoming.some(item => samePosition(item, row.item)) ||
             ledger.cached(key) || queued.some(item => item.key === key)) continue;
         queued.push({ ...row.item, deadline: row.deadline, reconsidered: true, objectKey: row.objectKey });
