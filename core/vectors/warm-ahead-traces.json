@@ -533,6 +533,29 @@
       ]
     },
     {
+      "name": "a demand set and withdrawn inside the pump's admission check, from no demand, leaves admission current",
+      "options": {"steady":true,"reenter":[{"host":"allowed","at":1,"act":"abort","player":0},{"host":"allowed","at":2,"act":"play","sn":4},{"host":"allowed","at":2,"act":"abort","player":1}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"reenter":"allowed","at":1,"act":"abort"},{"abort":0},{"player":0,"onAbort":0},{"reenter":"allowed","at":2,"act":"play"},{"load":4,"request":1},{"reenter":"allowed","at":2,"act":"abort"},{"abort":1},{"player":1,"onAbort":4},{"authorise":5},{"prefetch":5,"reconsidered":false,"decision":true},{"reserve":4},{"load":5,"request":2}],"calls":{"allowed":6,"next":2},"changed":{"queued":1,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"respond","log":[{"stale":0}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
+      "name": "a new demand inside a HAVE reconsideration's allowed() check drops the stale reconsideration",
+      "options": {"steady":true,"prefetch":{"1":[false,true]},"reenter":[{"host":"allowed","at":12,"act":"play","sn":1}]},
+      "ops": [{"op":"play","sn":0},{"op":"have","keys":[1]},{"op":"respond","request":1},{"op":"respond","request":0},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":false},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":1}],"calls":{"allowed":11,"next":1},"changed":{"queued":0,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":1,"declinedSourceObjects":1,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"have","log":[{"reenter":"allowed","at":12,"act":"play"},{"abort":1},{"load":1,"request":2},{"reconsidered":0}],"calls":{"allowed":3,"next":1},"changed":{"queued":2,"active":0,"trackedObjects":0,"reservationBytes":0,"cancelled":1,"declinedSourceObjects":0},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":3}],"calls":{"allowed":6,"next":0},"changed":{"queued":1,"active":1,"trackedObjects":1,"reservationBytes":4,"started":2},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
       "name": "a host that stops allowing during admission ends the job before supply",
       "options": {"steady":true,"reenter":[{"host":"allowed","at":3,"act":"disallow"}]},
       "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
