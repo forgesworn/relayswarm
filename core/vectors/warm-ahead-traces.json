@@ -216,6 +216,17 @@
       ]
     },
     {
+      "name": "a body that outgrows its permit aborts the job before any read of its work mark",
+      "options": {"steady":true,"reenter":[{"host":"loaderAbort","at":1,"act":"mark","request":1}]},
+      "ops": [{"op":"play","sn":0},{"op":"progress","request":1,"loaded":5},{"op":"respond","request":0},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":true},{"reserve":4},{"load":1,"request":1}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"progress","log":[{"reenter":"loaderAbort","at":1,"act":"mark"},{"mark":"work","request":1,"result":null},{"abort":1},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":2}],"calls":{"allowed":7,"next":0},"changed":{"queued":0,"started":2},"timers":[8000]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
       "name": "a held verification completes after its genuine waiter arrives",
       "options": {"steady":true,"hold":{"verify":true}},
       "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"play","sn":1},{"op":"verify","sn":1},{"op":"advance","ms":100}],
