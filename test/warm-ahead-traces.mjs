@@ -53,6 +53,13 @@ const deferred = () => {
  * player callbacks in order, the counted `allowed` and `next` calls, the
  * snapshot fields that changed and the pending timers' remaining delays.
  * `snapshot()` expires lapsed declined rows, so recording is part of the run.
+ * `reenter` lists host re-entries: `{ host, at, act }` acts inside the `at`th
+ * call of that host function (allowed, next, authorise, verify, reserve,
+ * prefetch, target, recovery, commit, onVerified, onReuse or reuseBudget),
+ * before it answers. `act` is "clear", "stop", "abort" (`player`), "play"
+ * (`sn`), "disallow", "target" (`value`), "geometry" (fragments from `from`,
+ * default 1, then start `by` seconds later, default 0.5) or "throw" (the call
+ * throws instead of answering).
  * A `startupPolicy` replaces the JavaScript startup arithmetic, as a host's
  * `coreWasm` does; the same trace must then record the same steps.
  */
@@ -73,11 +80,12 @@ export async function runWarmTrace({ options = {}, ops }, { startupPolicy } = {}
 
 async function record(clock, options, ops, startupPolicy) {
   const log = [], counts = { allowed: 0, next: 0 };
-  const state = { allowed: true, target: options.startup ?? null, recovery: options.recovery ?? 2_000, reuseBudget: options.reuseBudget ?? 0 };
+  const state = { allowed: true, target: options.startup ?? null, recovery: options.recovery ?? 2_000, reuseBudget: options.reuseBudget ?? 0,
+    shiftFrom: Infinity, shift: 0 };
   const fragments = options.fragments ?? 8;
   const size = (sn) => options.sizes?.[sn] ?? BODY;
   const context = (sn) => ({ url: `${ORIGIN}s${sn}.m4s`, responseType: "arraybuffer",
-    frag: { sn, cc: 0, level: 0, type: "main", start: sn * 2, duration: options.durations?.[sn] ?? 2,
+    frag: { sn, cc: 0, level: 0, type: "main", start: sn * 2 + (sn >= state.shiftFrom ? state.shift : 0), duration: options.durations?.[sn] ?? 2,
       url: `${ORIGIN}s${sn}.m4s`, baseurl: `${ORIGIN}index.m3u8` } });
   const pendingAuth = [], pendingVerify = [], requests = [], players = [], answered = {};
   let pendingCommit = null;
@@ -99,45 +107,64 @@ async function record(clock, options, ops, startupPolicy) {
     destroy() { if (this.request && !this.request.done) log.push({ destroy: this.request.id }); this.abort(); }
   }
 
+  // Each host function counts its calls; a matching `reenter` rule acts inside one.
+  const hostCalls = {};
+  const host = (name, answer) => (...args) => {
+    const at = hostCalls[name] = (hostCalls[name] ?? 0) + 1;
+    for (const rule of options.reenter ?? []) {
+      if (rule.host !== name || rule.at !== at) continue;
+      log.push({ reenter: name, at, act: rule.act });
+      if (rule.act === "throw") throw new Error(`${name} refused`);
+      if (rule.act === "clear") engine.clear();
+      else if (rule.act === "stop") engine.stop();
+      else if (rule.act === "abort") players[rule.player].abort();
+      else if (rule.act === "play") play(rule.sn);
+      else if (rule.act === "disallow") state.allowed = false;
+      else if (rule.act === "target") state.target = rule.value;
+      else if (rule.act === "geometry") { state.shiftFrom = rule.from ?? 1; state.shift = rule.by ?? 0.5; }
+      else throw new Error(`Unknown re-entry ${rule.act}`);
+    }
+    return answer(...args);
+  };
   const permit = (ctx) => ({ key: ctx.url, size: size(ctx.frag.sn), sha256: `sha-${ctx.frag.sn}`, current: () => true });
   const engine = createWarmAhead({
     Loader, steady: options.steady ?? false, ...(startupPolicy ? { startupPolicy: () => startupPolicy } : {}),
     ...(options.startupMaxBytes ? { startupMaxBytes: options.startupMaxBytes } : {}),
-    startupTarget: options.startup === undefined ? null : () => { log.push({ target: state.target }); return state.target; },
-    startupRecovery: () => state.recovery,
-    startupCommit: options.commit ? () => { log.push({ commit: true }); pendingCommit = deferred(); return pendingCommit.promise; } : null,
-    allowed: () => { counts.allowed++; return state.allowed; },
-    next: (ctx) => {
+    startupTarget: options.startup === undefined ? null : host("target", () => { log.push({ target: state.target }); return state.target; }),
+    startupRecovery: host("recovery", () => state.recovery),
+    startupCommit: options.commit ? host("commit", () => { log.push({ commit: true }); pendingCommit = deferred(); return pendingCommit.promise; }) : null,
+    allowed: host("allowed", () => { counts.allowed++; return state.allowed; }),
+    next: host("next", (ctx) => {
       counts.next++;
       return [ctx.frag.sn + 1, ctx.frag.sn + 2].filter((sn) => sn < fragments).map(context);
-    },
-    authorise: (ctx) => {
+    }),
+    authorise: host("authorise", (ctx) => {
       log.push({ authorise: ctx.frag.sn });
       if (!options.hold?.authorise) return Promise.resolve(permit(ctx));
       const wait = deferred();
       pendingAuth.push({ sn: ctx.frag.sn, ctx, wait });
       return wait.promise;
-    },
-    verify: (granted, data, ctx) => {
+    }),
+    verify: host("verify", (granted, data, ctx) => {
       const sn = ctx.frag.sn, valid = !(options.corrupt ?? []).includes(sn) && data.byteLength === granted.size;
       log.push({ verify: sn, bytes: data.byteLength });
       if (!options.hold?.verify) return Promise.resolve(valid);
       const wait = deferred();
       pendingVerify.push({ sn, valid, wait });
       return wait.promise;
-    },
-    reserve: (bytes) => { log.push({ reserve: bytes }); return options.reserve ?? true; },
-    prefetch: (ctx, _permit, reconsidered) => {
+    }),
+    reserve: host("reserve", (bytes) => { log.push({ reserve: bytes }); return options.reserve ?? true; }),
+    prefetch: host("prefetch", (ctx, _permit, reconsidered) => {
       // A list answers in turn and then repeats its last answer.
       const answers = options.prefetch?.[ctx.frag.sn] ?? true;
       const decision = Array.isArray(answers) ? answers[Math.min(answered[ctx.frag.sn] = (answered[ctx.frag.sn] ?? -1) + 1, answers.length - 1)] : answers;
       log.push({ prefetch: ctx.frag.sn, reconsidered, decision });
       return decision;
-    },
-    onVerified: (_permit, data, ctx) => { log.push({ verified: ctx.frag.sn, bytes: data.byteLength }); return true; },
-    onReuse: (ctx, bytes, peerBytes) => log.push({ reuse: ctx.frag.sn, bytes, peerBytes }),
+    }),
+    onVerified: host("onVerified", (_permit, data, ctx) => { log.push({ verified: ctx.frag.sn, bytes: data.byteLength }); return true; }),
+    onReuse: host("onReuse", (ctx, bytes, peerBytes) => log.push({ reuse: ctx.frag.sn, bytes, peerBytes })),
     onLeaseYield: (kind) => log.push({ leaseYield: kind }),
-    reuseBudget: () => state.reuseBudget,
+    reuseBudget: host("reuseBudget", () => state.reuseBudget),
   });
 
   const play = (sn) => {

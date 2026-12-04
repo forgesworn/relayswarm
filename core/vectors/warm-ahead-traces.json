@@ -441,6 +441,220 @@
       ]
     },
     {
+      "name": "a clear inside the supply decision discards the authorised job",
+      "options": {"steady":true,"reenter":[{"host":"prefetch","at":1,"act":"clear"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"reenter":"prefetch","at":1,"act":"clear"},{"prefetch":1,"reconsidered":false,"decision":true}],"calls":{"allowed":5,"next":1},"changed":{"queued":0,"active":0,"promoted":0,"trackedObjects":0,"cacheObjects":0,"cacheBytes":0,"reservationBytes":0,"started":0,"verified":0,"rejected":0,"cancelled":1,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":1,"next":0},"changed":{},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a new demand inside authorisation cancels the job and plans from the new fragment",
+      "options": {"steady":true,"reenter":[{"host":"authorise","at":1,"act":"play","sn":4}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"respond","request":2},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"reenter":"authorise","at":1,"act":"play"},{"load":4,"request":1},{"authorise":1}],"calls":{"allowed":3,"next":2},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":0,"cacheObjects":0,"cacheBytes":0,"reservationBytes":0,"started":0,"verified":0,"rejected":0,"cancelled":1,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4},{"authorise":5},{"prefetch":5,"reconsidered":false,"decision":true},{"reserve":4},{"load":5,"request":2}],"calls":{"allowed":6,"next":0},"changed":{"queued":1,"active":1,"trackedObjects":1,"reservationBytes":4,"started":1},"timers":[8000]},
+        {"op":"respond","log":[{"player":1,"onSuccess":4,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"respond","log":[{"verify":5,"bytes":4},{"verified":5,"bytes":4},{"authorise":6},{"prefetch":6,"reconsidered":false,"decision":true},{"reserve":4},{"load":6,"request":3}],"calls":{"allowed":6,"next":0},"changed":{"queued":0,"trackedObjects":2,"cacheObjects":1,"cacheBytes":4,"started":2,"verified":1},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
+      "name": "a player abort inside the reservation leaves the job running",
+      "options": {"steady":true,"reenter":[{"host":"reserve","at":1,"act":"abort","player":0}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":true},{"reenter":"reserve","at":1,"act":"abort"},{"abort":0},{"player":0,"onAbort":0},{"reserve":4},{"load":1,"request":1}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"respond","log":[{"stale":0}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"respond","log":[{"verify":1,"bytes":4},{"verified":1,"bytes":4},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":2}],"calls":{"allowed":6,"next":0},"changed":{"queued":0,"trackedObjects":2,"cacheObjects":1,"cacheBytes":4,"started":2,"verified":1},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
+      "name": "a new demand inside the pump's admission check stops the stale admission",
+      "options": {"steady":true,"reenter":[{"host":"allowed","at":2,"act":"play","sn":4}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"reenter":"allowed","at":2,"act":"play"},{"load":4,"request":1}],"calls":{"allowed":3,"next":2},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":0,"cacheObjects":0,"cacheBytes":0,"reservationBytes":0,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4},{"authorise":5},{"prefetch":5,"reconsidered":false,"decision":true},{"reserve":4},{"load":5,"request":2}],"calls":{"allowed":6,"next":0},"changed":{"queued":1,"active":1,"trackedObjects":1,"reservationBytes":4,"started":1},"timers":[8000]},
+        {"op":"respond","log":[{"player":1,"onSuccess":4,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
+      "name": "a host that stops allowing during admission ends the job before supply",
+      "options": {"steady":true,"reenter":[{"host":"allowed","at":3,"act":"disallow"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"reenter":"allowed","at":3,"act":"disallow"}],"calls":{"allowed":4,"next":1},"changed":{"queued":1,"active":0,"promoted":0,"trackedObjects":0,"cacheObjects":0,"cacheBytes":0,"reservationBytes":0,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":1,"next":0},"changed":{},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a next() that throws at demand plans nothing for that load",
+      "options": {"steady":true,"reenter":[{"host":"next","at":1,"act":"throw"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"play","sn":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"reenter":"next","at":1,"act":"throw"},{"load":0,"request":0}],"calls":{"allowed":1,"next":0},"changed":{"queued":0,"active":0,"promoted":0,"trackedObjects":0,"cacheObjects":0,"cacheBytes":0,"reservationBytes":0,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":1,"next":0},"changed":{},"timers":[]},
+        {"op":"play","log":[{"load":1,"request":1},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":2}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"trackedObjects":1,"reservationBytes":4,"started":1},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
+      "name": "an authorisation that throws rejects the job and the queue moves on",
+      "options": {"steady":true,"reenter":[{"host":"authorise","at":1,"act":"throw"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"reenter":"authorise","at":1,"act":"throw"},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":1}],"calls":{"allowed":8,"next":1},"changed":{"queued":0,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":1,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"respond","log":[{"verify":2,"bytes":4},{"verified":2,"bytes":4}],"calls":{"allowed":1,"next":0},"changed":{"active":0,"cacheObjects":1,"cacheBytes":4,"reservationBytes":0,"verified":1},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a supply decision that throws neither proceeds nor yields",
+      "options": {"steady":true,"reenter":[{"host":"prefetch","at":1,"act":"throw"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"reenter":"prefetch","at":1,"act":"throw"},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":1}],"calls":{"allowed":11,"next":1},"changed":{"queued":0,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"respond","log":[{"verify":2,"bytes":4},{"verified":2,"bytes":4}],"calls":{"allowed":1,"next":0},"changed":{"active":0,"cacheObjects":1,"cacheBytes":4,"reservationBytes":0,"verified":1},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a clear inside verification discards the verified body",
+      "options": {"steady":true,"reenter":[{"host":"verify","at":1,"act":"clear"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":true},{"reserve":4},{"load":1,"request":1}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"respond","log":[{"reenter":"verify","at":1,"act":"clear"},{"verify":1,"bytes":4}],"calls":{"allowed":1,"next":0},"changed":{"queued":0,"active":0,"trackedObjects":0,"reservationBytes":0,"cancelled":1},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a clear inside onVerified leaves the verified fragment cached and a later load reuses it",
+      "options": {"steady":true,"reenter":[{"host":"onVerified","at":1,"act":"clear"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"play","sn":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":true},{"reserve":4},{"load":1,"request":1}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"respond","log":[{"verify":1,"bytes":4},{"reenter":"onVerified","at":1,"act":"clear"},{"verified":1,"bytes":4}],"calls":{"allowed":1,"next":0},"changed":{"queued":0,"active":0,"cacheObjects":1,"cacheBytes":4,"reservationBytes":0,"verified":1,"cancelled":1},"timers":[]},
+        {"op":"play","log":[{"load":1,"request":2},{"authorise":1},{"authorise":2},{"abort":2},{"reuse":1,"bytes":4,"peerBytes":0},{"player":1,"onSuccess":1,"bytes":4},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":3}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"trackedObjects":2,"reservationBytes":4,"started":2,"localReuseBytes":4},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
+      "name": "a clear inside the reuse budget check cancels the promoted job",
+      "options": {"steady":true,"reuseBudget":25,"reenter":[{"host":"reuseBudget","at":1,"act":"clear"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"play","sn":1},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":true},{"reserve":4},{"load":1,"request":1}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"play","log":[{"reenter":"reuseBudget","at":1,"act":"clear"},{"abort":1},{"load":1,"request":2}],"calls":{"allowed":2,"next":1},"changed":{"queued":0,"active":0,"trackedObjects":0,"reservationBytes":0,"cancelled":1,"coalesced":1,"promotions":1},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a startup target that throws fails startup",
+      "options": {"startup":1.3,"reenter":[{"host":"target","at":2,"act":"throw"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"reenter":"target","at":2,"act":"throw"},{"player":0,"onError":0}],"calls":{"allowed":2,"next":0},"changed":{"queued":0,"trackedObjects":0,"reservationBytes":0,"verified":1,"startupState":"failed","startupReason":"target-threw","heldObjects":0,"heldBytes":0},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a recovery that throws fails startup as invalid",
+      "options": {"startup":1.3,"reenter":[{"host":"recovery","at":1,"act":"throw"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"target":1.3},{"reenter":"recovery","at":1,"act":"throw"},{"player":0,"onError":0}],"calls":{"allowed":3,"next":0},"changed":{"queued":0,"trackedObjects":0,"reservationBytes":0,"verified":1,"startupState":"failed","startupReason":"invalid-recovery","heldObjects":0,"heldBytes":0},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a clear inside the release's authority batch cancels startup",
+      "options": {"startup":1.3,"reenter":[{"host":"authorise","at":3,"act":"clear"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"target":1.3},{"target":1.3},{"authorise":1},{"reserve":8},{"load":1,"request":1}],"calls":{"allowed":7,"next":2},"changed":{"queued":1,"active":1,"trackedObjects":2,"reservationBytes":8,"started":1,"verified":1,"heldObjects":2,"heldBytes":8,"verifiedStart":0,"verifiedEnd":2},"timers":[100,8000,12000]},
+        {"op":"respond","log":[{"verify":1,"bytes":4},{"verified":1,"bytes":4},{"target":1.3},{"reenter":"authorise","at":3,"act":"clear"},{"player":0,"onAbort":0},{"authorise":0},{"authorise":1}],"calls":{"allowed":2,"next":1},"changed":{"queued":0,"active":0,"trackedObjects":0,"reservationBytes":0,"verified":2,"startupState":"cancelled","startupReason":"cleared","heldObjects":0,"heldBytes":0,"verifiedEnd":4},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a player abort inside onReuse cancels the startup release",
+      "options": {"startup":1.3,"reenter":[{"host":"onReuse","at":1,"act":"abort","player":0}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"target":1.3},{"target":1.3},{"authorise":1},{"reserve":8},{"load":1,"request":1}],"calls":{"allowed":7,"next":2},"changed":{"queued":1,"active":1,"trackedObjects":2,"reservationBytes":8,"started":1,"verified":1,"heldObjects":2,"heldBytes":8,"verifiedStart":0,"verifiedEnd":2},"timers":[100,8000,12000]},
+        {"op":"respond","log":[{"verify":1,"bytes":4},{"verified":1,"bytes":4},{"target":1.3},{"authorise":0},{"authorise":1},{"target":1.3},{"reenter":"onReuse","at":1,"act":"abort"},{"player":0,"onAbort":0},{"reuse":0,"bytes":4,"peerBytes":0}],"calls":{"allowed":3,"next":2},"changed":{"queued":0,"active":0,"trackedObjects":0,"reservationBytes":0,"verified":2,"startupState":"cancelled","startupReason":"caller-abort","heldObjects":0,"heldBytes":0,"verifiedEnd":4},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a target moved inside the commit hook needs fresh coverage before release",
+      "options": {"startup":1.3,"commit":true,"reenter":[{"host":"commit","at":1,"act":"target","value":3.5}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"commit","accept":true},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"target":1.3},{"target":1.3},{"authorise":1},{"reserve":8},{"load":1,"request":1}],"calls":{"allowed":7,"next":2},"changed":{"queued":1,"active":1,"trackedObjects":2,"reservationBytes":8,"started":1,"verified":1,"heldObjects":2,"heldBytes":8,"verifiedStart":0,"verifiedEnd":2},"timers":[100,8000,12000]},
+        {"op":"respond","log":[{"verify":1,"bytes":4},{"verified":1,"bytes":4},{"target":1.3},{"authorise":0},{"authorise":1},{"target":1.3},{"reenter":"commit","at":1,"act":"target"},{"commit":true}],"calls":{"allowed":3,"next":2},"changed":{"active":0,"cacheObjects":1,"cacheBytes":4,"reservationBytes":4,"verified":2,"verifiedEnd":4},"timers":[100,12000]},
+        {"op":"commit","log":[{"target":3.5},{"target":3.5},{"authorise":2},{"reserve":8},{"load":2,"request":2}],"calls":{"allowed":6,"next":3},"changed":{"queued":0,"active":1,"trackedObjects":3,"reservationBytes":8,"started":2,"heldObjects":3,"heldBytes":12,"verifiedStart":2},"timers":[100,8000,12000]},
+        {"op":"advance","log":[{"target":3.5}],"calls":{"allowed":2,"next":2},"changed":{},"timers":[100,7900,11900]}
+      ]
+    },
+    {
+      "name": "a player abort during a reconsidered row's re-parse drops the stale plan",
+      "options": {"steady":true,"prefetch":{"1":[false,true]},"reenter":[{"host":"next","at":2,"act":"abort","player":0}]},
+      "ops": [{"op":"play","sn":0},{"op":"have","keys":[1]},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":false},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":1}],"calls":{"allowed":11,"next":1},"changed":{"queued":0,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":1,"declinedSourceObjects":1,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
+        {"op":"have","log":[{"reconsidered":1}],"calls":{"allowed":1,"next":0},"changed":{"queued":1,"declinedSourceObjects":0,"haveReconsidered":1},"timers":[8000]},
+        {"op":"respond","log":[{"verify":2,"bytes":4},{"verified":2,"bytes":4},{"reenter":"next","at":2,"act":"abort"},{"abort":0},{"player":0,"onAbort":0}],"calls":{"allowed":3,"next":1},"changed":{"queued":0,"active":0,"cacheObjects":1,"cacheBytes":4,"reservationBytes":0,"verified":1},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "a clear inside the commit hook cancels startup before the hook answers",
+      "options": {"startup":1.3,"commit":true,"reenter":[{"host":"commit","at":1,"act":"clear"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"commit","accept":true},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"target":1.3},{"target":1.3},{"authorise":1},{"reserve":8},{"load":1,"request":1}],"calls":{"allowed":7,"next":2},"changed":{"queued":1,"active":1,"trackedObjects":2,"reservationBytes":8,"started":1,"verified":1,"heldObjects":2,"heldBytes":8,"verifiedStart":0,"verifiedEnd":2},"timers":[100,8000,12000]},
+        {"op":"respond","log":[{"verify":1,"bytes":4},{"verified":1,"bytes":4},{"target":1.3},{"authorise":0},{"authorise":1},{"target":1.3},{"reenter":"commit","at":1,"act":"clear"},{"player":0,"onAbort":0},{"commit":true}],"calls":{"allowed":3,"next":2},"changed":{"queued":0,"active":0,"trackedObjects":0,"reservationBytes":0,"verified":2,"startupState":"cancelled","startupReason":"cleared","heldObjects":0,"heldBytes":0,"verifiedEnd":4},"timers":[]},
+        {"op":"commit","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
+      "name": "changed future geometry cancels startup as context-changed",
+      "options": {"startup":1.3,"reenter":[{"host":"next","at":2,"act":"geometry"}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"target":1.3},{"target":1.3},{"reenter":"next","at":2,"act":"geometry"},{"player":0,"onAbort":0}],"calls":{"allowed":4,"next":1},"changed":{"queued":0,"trackedObjects":0,"reservationBytes":0,"verified":1,"startupState":"cancelled","startupReason":"context-changed","heldObjects":0,"heldBytes":0,"verifiedStart":0,"verifiedEnd":2},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
       "name": "startup on a parent timeout shorter than the default deadline",
       "options": {"startup":1.3,"recovery":60000,"parentMs":4000},
       "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"advance","ms":4000}],

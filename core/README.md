@@ -98,7 +98,9 @@ startup policy, through `npm run proto:startup`.
 Change the JavaScript first, regenerate, then make Rust agree.
 [`vectors/warm-ahead-traces.json`](vectors/warm-ahead-traces.json) records
 scripted runs of the JavaScript warm-ahead engine with a fake loader, host and
-clock: the host calls and player callbacks of each step in order, the counted
+clock, including hosts that clear, stop, abort a player, start a load, change
+the target or geometry, or throw from inside one of their own calls. It records
+the host calls and player callbacks of each step in order, the counted
 `allowed()` and `next()` calls, the snapshot fields that changed and the
 pending timers. `npm run proto:warm` rewrites it deterministically and
 `npm run test:proto` replays every trace twice, once with the JavaScript
