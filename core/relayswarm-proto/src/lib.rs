@@ -4,6 +4,7 @@
 //! time. Outcomes match the JavaScript implementation; the vectors in
 //! `core/vectors/` are generated from it and checked by both test suites.
 
+pub mod budget;
 pub mod commitment;
 pub mod discovery;
 pub mod event;

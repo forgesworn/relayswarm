@@ -65,6 +65,13 @@ with the same double-precision arithmetic. `relayswarm_proto::discovery` (from
 `neighbour-discovery.mjs`) keeps demand, hints, holder misses and the single
 replacement window, with IDs where the JavaScript compares object identity.
 
+`relayswarm_proto::budget` (from `peer-budget.mjs`) is the arithmetic of the
+peer-first wait budget: the rounded percentile, the origin recovery reserve,
+the sustainable wait and the buffered and unattached budgets, on values the
+shell has read from its player. It follows JavaScript's `Math.max`,
+`Math.min` and `Math.round`, including NaN, infinities and signed zero. No
+shell calls it yet.
+
 The contracts are [`vectors/commitments.json`](vectors/commitments.json) and
 [`vectors/link-traces.json`](vectors/link-traces.json), the second recorded by
 driving the real `PeerLink` with a fake channel and clock. Both are
@@ -75,6 +82,10 @@ discovery are checked against seeded random and scripted operation sequences
 that `npm run proto:traces` regenerates deterministically under
 `core/target/js-traces/`; they are too large to commit. Without that file the
 Rust test skips locally; CI sets `RELAYSWARM_REQUIRE_JS_TRACES` so it cannot.
+[`vectors/peer-budget.json`](vectors/peer-budget.json) holds the budget's
+inputs and JavaScript outputs, from hand-picked edge cases and a seeded sweep;
+`npm run proto:budget` rewrites it byte for byte, and `npm run test:proto`
+fails if it differs from the script's current output.
 Change the JavaScript first, regenerate, then make Rust agree.
 
 Known difference: a JSON string containing an unpaired UTF-16 surrogate escape
