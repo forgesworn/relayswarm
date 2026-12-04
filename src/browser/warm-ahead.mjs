@@ -154,16 +154,16 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       const genuine = row.genuine();
       try { if (!genuine || !(reuseBudget(genuine.context) > 0)) return false; }
       catch { return false; }
-      if (ledger.closed || revision !== ledger.generation || latestId !== ledger.demandId || !live(row)) return false;
+      if (ledger.headroomStale(revision, latestId) || !live(row)) return false;
     }
-    return !ledger.closed && revision === ledger.generation && latestId === ledger.demandId;
+    return !ledger.headroomStale(revision, latestId);
   };
   const pump = () => {
     expireDeclined();
-    if (ledger.closed || ledger.active !== null || !allowed() || !ledger.queueLength || ledger.loadCount + ledger.promotedCount > 1 ||
+    if (ledger.pumpBusy() || !allowed() || ledger.pumpStarved() ||
         (!steady && startup.state !== 'buffering') || (startup.state === 'buffering' && (!startup.permit || !startup.verified || startup.checking))) return;
     const pumpRevision = ledger.generation, latestId = ledger.demandId;
-    if (!promotedHeadroom() || !allowed() || ledger.closed || ledger.active !== null || pumpRevision !== ledger.generation || latestId !== ledger.demandId || !ledger.queueLength) return;
+    if (!promotedHeadroom() || !allowed() || ledger.admissionStale(pumpRevision, latestId)) return;
     // 'authorise' admits a candidate whose size-aware decision follows its
     // fresh permit; true admits it outright under the existing rules.
     const admission = startup.state === 'buffering' ? prepareStartupAdmission() : true;
@@ -186,7 +186,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         current = planned ? parsedNext(planned.parent).find(future => samePosition(future, item))
           : latest && parsedNext(latest.own).find(future => samePosition(future, item));
       } catch {}
-      if (ledger.closed || ledger.active !== null || revision !== ledger.generation || reparseId !== ledger.demandId || reparseEpoch !== ledger.queueEpoch) return;
+      if (ledger.reparseStale(revision, reparseId, reparseEpoch)) return;
       if (!current || performance.now() >= deadline) { queueMicrotask(pump); return; }
       item = { ...current, deadline, ...(item.reconsidered ? { reconsidered: true, objectKey: item.objectKey } : {}) };
     }

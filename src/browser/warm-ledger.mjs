@@ -166,6 +166,19 @@ export function createWarmLedger(startupMaxBytes) {
     /** Promoted job IDs in promotion order; a live iterator, as the engine walks it across host calls. */
     promotedIds: () => promoted.values(),
 
+    // The pump's guards over ledger state. Its host calls (allowed(), the
+    // headroom budget) and the startup conditions stay between them in the shell.
+    /** Before the pump's first allowed(): closed, or a job is active. */
+    pumpBusy: () => closed || active !== null,
+    /** After it: nothing queued, or more than one genuine origin load or promoted job contends. */
+    pumpStarved: () => !queue.length || loads.size + promoted.size > 1,
+    /** After headroom and the second allowed(): anything that makes the admission captured at `revision` and `demand` stale. */
+    admissionStale: (revision, demand) => closed || active !== null || revision !== generation || demand !== demandId || !queue.length,
+    /** After a timed item's re-parse: the same without the queue length, and with the queue's identity. */
+    reparseStale: (revision, demand, epoch) => closed || active !== null || revision !== generation || demand !== demandId || epoch !== queueEpoch,
+    /** Promoted headroom, inside its loop and at its end: closed, a clear or a new demand. */
+    headroomStale: (revision, demand) => closed || revision !== generation || demand !== demandId,
+
     get startupReserved() { return startupReserved; },
     set startupReserved(bytes) { startupReserved = bytes; },
     reserved,

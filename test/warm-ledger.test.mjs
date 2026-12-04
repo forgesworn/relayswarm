@@ -283,3 +283,44 @@ test("pins count per permit key and release at zero", () => {
   ledger.unpin("p");
   assert.equal(ledger.pinned("p"), false);
 });
+
+test("each pump guard turns on with each of its own conditions alone, and with nothing else", () => {
+  // An open ledger with a demand, a queued item, no active job and no contention.
+  const current = () => {
+    const ledger = createWarmLedger(MAX_BYTES);
+    ledger.setDemand({}); ledger.replaceQueue(1);
+    return { ledger, revision: ledger.generation, demand: ledger.demandId, epoch: ledger.queueEpoch };
+  };
+  const conditions = {
+    closed: ({ ledger }) => ledger.close(),
+    active: ({ ledger }) => ledger.startJob("k"),
+    cleared: ({ ledger }) => ledger.advanceGeneration(),
+    "new demand": ({ ledger }) => ledger.setDemand({}),
+    "no demand": ({ ledger }) => ledger.clearDemand(),
+    "empty queue": ({ ledger }) => ledger.shiftQueue(),
+    "new queue": ({ ledger }) => ledger.replaceQueue(1),
+    "two loads": ({ ledger }) => { ledger.startLoad(1); ledger.startLoad(2); },
+    "a load and a promoted job": ({ ledger }) => { ledger.startLoad(1); ledger.promote(ledger.startJob("k")); },
+    "one load": ({ ledger }) => ledger.startLoad(1),
+    "one promoted job": ({ ledger }) => ledger.promote(ledger.startJob("k")),
+  };
+  const guards = {
+    pumpBusy: (s) => s.ledger.pumpBusy(),
+    pumpStarved: (s) => s.ledger.pumpStarved(),
+    admissionStale: (s) => s.ledger.admissionStale(s.revision, s.demand),
+    reparseStale: (s) => s.ledger.reparseStale(s.revision, s.demand, s.epoch),
+    headroomStale: (s) => s.ledger.headroomStale(s.revision, s.demand),
+  };
+  const fires = {};
+  for (const [guard, read] of Object.entries(guards)) {
+    assert.equal(read(current()), false, `${guard} with nothing`);
+    fires[guard] = Object.entries(conditions).filter(([, apply]) => { const s = current(); apply(s); return read(s); }).map(([name]) => name);
+  }
+  assert.deepEqual(fires, {
+    pumpBusy: ["closed", "active"],
+    pumpStarved: ["empty queue", "two loads", "a load and a promoted job"],
+    admissionStale: ["closed", "active", "cleared", "new demand", "no demand", "empty queue"],
+    reparseStale: ["closed", "active", "cleared", "new demand", "no demand", "new queue"],
+    headroomStale: ["closed", "cleared", "new demand", "no demand"],
+  });
+});
