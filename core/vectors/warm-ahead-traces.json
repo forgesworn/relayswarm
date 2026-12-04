@@ -475,6 +475,17 @@
       ]
     },
     {
+      "name": "a new demand inside the pump's admission check stops the stale admission",
+      "options": {"steady":true,"reenter":[{"host":"allowed","at":2,"act":"play","sn":4}]},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"load":0,"request":0},{"reenter":"allowed","at":2,"act":"play"},{"load":4,"request":1}],"calls":{"allowed":3,"next":2},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":0,"cacheObjects":0,"cacheBytes":0,"reservationBytes":0,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[]},
+        {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4},{"authorise":5},{"prefetch":5,"reconsidered":false,"decision":true},{"reserve":4},{"load":5,"request":2}],"calls":{"allowed":6,"next":0},"changed":{"queued":1,"active":1,"trackedObjects":1,"reservationBytes":4,"started":1},"timers":[8000]},
+        {"op":"respond","log":[{"player":1,"onSuccess":4,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+      ]
+    },
+    {
       "name": "a host that stops allowing during admission ends the job before supply",
       "options": {"steady":true,"reenter":[{"host":"allowed","at":3,"act":"disallow"}]},
       "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"respond","request":1},{"op":"advance","ms":100}],

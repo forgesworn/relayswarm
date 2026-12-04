@@ -101,6 +101,8 @@ export function warmTraceCases() {
       options: { steady: true, reenter: [{ host: "authorise", at: 1, act: "play", sn: 4 }] }, ops: [play(0), respond(0), respond(1), respond(2), advance(100)] },
     { name: "a player abort inside the reservation leaves the job running",
       options: { steady: true, reenter: [{ host: "reserve", at: 1, act: "abort", player: 0 }] }, ops: [play(0), respond(0), respond(1), advance(100)] },
+    { name: "a new demand inside the pump's admission check stops the stale admission",
+      options: { steady: true, reenter: [{ host: "allowed", at: 2, act: "play", sn: 4 }] }, ops: [play(0), respond(0), respond(1), advance(100)] },
     { name: "a host that stops allowing during admission ends the job before supply",
       options: { steady: true, reenter: [{ host: "allowed", at: 3, act: "disallow" }] }, ops: [play(0), respond(0), respond(1), advance(100)] },
     { name: "a next() that throws at demand plans nothing for that load",
