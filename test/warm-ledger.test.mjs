@@ -36,6 +36,48 @@ test("a job is owned and live until it finishes; a cancelled job is owned but no
   for (const unknown of [undefined, null, 0, 99]) assert.deepEqual([ledger.owns(unknown), ledger.live(unknown), ledger.finish(unknown)], [false, false, false]);
 });
 
+test("a job is current while it is not aborted, the ledger is open, its generation holds and it is live", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  let n = 0;
+  const fresh = () => ledger.startJob(`k${n++}`);
+  const a = fresh();
+  assert.deepEqual([ledger.closed, ledger.generation, ledger.revision(a), ledger.aborted(a), ledger.jobCurrent(a)], [false, 0, 0, false, true]);
+
+  // Aborted alone: a body that outgrew its permit aborts the job without cancelling it.
+  ledger.abort(a);
+  assert.deepEqual([ledger.live(a), ledger.aborted(a), ledger.jobCurrent(a)], [true, true, false]);
+
+  // Live alone: a cancelled job is not current even before it is aborted.
+  const b = fresh();
+  ledger.cancel(b);
+  assert.deepEqual([ledger.aborted(b), ledger.jobCurrent(b)], [false, false]);
+
+  // Generation alone: a clear makes earlier work stale; work started after it is current.
+  const c = fresh();
+  ledger.advanceGeneration();
+  const d = fresh();
+  assert.deepEqual([ledger.live(c), ledger.aborted(c), ledger.revision(c), ledger.revision(d), ledger.jobCurrent(c), ledger.jobCurrent(d)],
+    [true, false, 0, 1, false, true]);
+
+  // Closed alone: nothing is current once the ledger closes.
+  ledger.close();
+  assert.deepEqual([ledger.closed, ledger.live(d), ledger.aborted(d), ledger.jobCurrent(d)], [true, true, false, false]);
+});
+
+test("a job the ledger no longer holds reads as aborted and never current", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  // Cancelled and finished early, as cancelJob does when no validator is waiting.
+  const early = ledger.startJob("a");
+  ledger.cancel(early); ledger.abort(early); ledger.finish(early);
+  // Abort and the revision are forgotten with the row; a finished job is not current.
+  const done = ledger.startJob("b");
+  ledger.finish(done);
+  ledger.abort(done);
+  assert.deepEqual([ledger.aborted(early), ledger.jobCurrent(early), ledger.aborted(done), ledger.revision(done), ledger.jobCurrent(done)],
+    [true, false, true, undefined, false]);
+  assert.deepEqual([ledger.aborted(99), ledger.jobCurrent(99)], [true, false]);
+});
+
 test("validating is per job and forgotten once the job finishes", () => {
   const ledger = createWarmLedger(MAX_BYTES);
   const id = ledger.startJob("a");

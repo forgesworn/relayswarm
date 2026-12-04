@@ -45,10 +45,13 @@ const deferred = () => {
  * `steady`, `startup` (a target in seconds enables the startup buffer),
  * `recovery`, `commit` (a scripted startup commit hook), `fragments`,
  * `durations`, `sizes`, `hold` (`{ authorise, verify }`: those calls wait for
- * an op instead of answering at once), `prefetch` (per sn: true, false,
+ * an op instead of answering at once; the `authorise` op answers a permit,
+ * null with `refuse` or a rejection with `reject`, and the `verify` op answers
+ * the body's validity or a rejection with `reject`), `prefetch` (per sn: true, false,
  * "lease" or a list of those answered in turn), `corrupt` (sns whose bodies fail verification), `reserve` (false
  * refuses every reservation), `reuseBudget` (ms), `startupMaxBytes` and
- * `parentMs`. `trace.ops` are the steps; a response that arrives at least
+ * `parentMs`. `trace.ops` are the steps; a `progress` op reports `loaded`
+ * bytes for a request, and a response that arrives at least
  * 2 ms after its request carries measured source timing. Each step records the host calls and
  * player callbacks in order, the counted `allowed` and `next` calls, the
  * snapshot fields that changed and the pending timers' remaining delays.
@@ -56,10 +59,12 @@ const deferred = () => {
  * `reenter` lists host re-entries: `{ host, at, act }` acts inside the `at`th
  * call of that host function (allowed, next, authorise, verify, reserve,
  * prefetch, target, recovery, commit, onVerified, onReuse or reuseBudget),
- * before it answers. `act` is "clear", "stop", "abort" (`player`), "play"
+ * before it answers, or inside the fake loader's `loaderAbort` before it
+ * reports the abort. `act` is "clear", "stop", "abort" (`player`), "play"
  * (`sn`), "disallow", "target" (`value`), "geometry" (fragments from `from`,
- * default 1, then start `by` seconds later, default 0.5) or "throw" (the call
- * throws instead of answering).
+ * default 1, then start `by` seconds later, default 0.5), "mark" (reads
+ * `method`, default `work`, from `request`'s warm context) or "throw" (the
+ * call throws instead of answering).
  * A `startupPolicy` replaces the JavaScript startup arithmetic, as a host's
  * `coreWasm` does; the same trace must then record the same steps.
  */
@@ -100,6 +105,7 @@ async function record(clock, options, ops, startupPolicy) {
     abort() {
       const request = this.request;
       if (!request || request.done) return;
+      reenter("loaderAbort");
       request.done = true; this.stats.aborted = true;
       log.push({ abort: request.id });
       request.callbacks.onAbort?.(this.stats, null, null);
@@ -109,7 +115,7 @@ async function record(clock, options, ops, startupPolicy) {
 
   // Each host function counts its calls; a matching `reenter` rule acts inside one.
   const hostCalls = {};
-  const host = (name, answer) => (...args) => {
+  const reenter = (name) => {
     const at = hostCalls[name] = (hostCalls[name] ?? 0) + 1;
     for (const rule of options.reenter ?? []) {
       if (rule.host !== name || rule.at !== at) continue;
@@ -122,9 +128,18 @@ async function record(clock, options, ops, startupPolicy) {
       else if (rule.act === "disallow") state.allowed = false;
       else if (rule.act === "target") state.target = rule.value;
       else if (rule.act === "geometry") { state.shiftFrom = rule.from ?? 1; state.shift = rule.by ?? 0.5; }
+      else if (rule.act === "mark") logMark(rule.request, rule.method ?? "work");
       else throw new Error(`Unknown re-entry ${rule.act}`);
     }
-    return answer(...args);
+  };
+  const host = (name, answer) => (...args) => { reenter(name); return answer(...args); };
+  // The hooks hls-swarm reads from a warm context: work(), startupDependency() and abandon().
+  const logMark = (request, method) => {
+    const value = requests[request]?.ctx?.[WARM_AHEAD]?.[method]?.();
+    log.push({ mark: method, request, result: value === null || value === undefined ? null
+      : typeof value !== "object" ? value
+        : { genuine: Boolean(value.genuine), ...Object.fromEntries(["at", "enteredAt", "deadline", "reconsidered"]
+          .filter((key) => value[key] !== undefined).map((key) => [key, value[key]])) } });
   };
   const permit = (ctx) => ({ key: ctx.url, size: size(ctx.frag.sn), sha256: `sha-${ctx.frag.sn}`, current: () => true });
   const engine = createWarmAhead({
@@ -202,8 +217,9 @@ async function record(clock, options, ops, startupPolicy) {
     switch (op.op) {
       case "play": play(op.sn); break;
       case "respond": respond(op.request, op.outcome ?? "ok"); break;
-      case "authorise": settle(pendingAuth, op.sn, ({ ctx, wait }) => op.refuse ? wait.resolve(null) : wait.resolve(permit(ctx))); break;
-      case "verify": settle(pendingVerify, op.sn, ({ valid, wait }) => wait.resolve(valid)); break;
+      case "authorise": settle(pendingAuth, op.sn, ({ ctx, wait }) =>
+        op.reject ? wait.reject(new Error("authorise rejected")) : op.refuse ? wait.resolve(null) : wait.resolve(permit(ctx))); break;
+      case "verify": settle(pendingVerify, op.sn, ({ valid, wait }) => op.reject ? wait.reject(new Error("verify rejected")) : wait.resolve(valid)); break;
       case "commit": op.accept ? pendingCommit.resolve() : pendingCommit.reject(new Error("refused")); break;
       case "abort": players[op.player].abort(); break;
       case "target": state.target = op.value; break;
@@ -212,15 +228,8 @@ async function record(clock, options, ops, startupPolicy) {
       case "contains": log.push({ contains: op.time, result: engine.contains(op.time) }); break;
       case "clear": engine.clear(); break;
       case "budget": state.reuseBudget = op.value; break;
-      case "mark": {
-        // The hooks hls-swarm reads from a warm context: work(), startupDependency() and abandon().
-        const value = requests[op.request]?.ctx?.[WARM_AHEAD]?.[op.method]?.();
-        log.push({ mark: op.method, request: op.request, result: value === null || value === undefined ? null
-          : typeof value !== "object" ? value
-            : { genuine: Boolean(value.genuine), ...Object.fromEntries(["at", "enteredAt", "deadline", "reconsidered"]
-              .filter((key) => value[key] !== undefined).map((key) => [key, value[key]])) } });
-        break;
-      }
+      case "mark": logMark(op.request, op.method); break;
+      case "progress": { const request = requests[op.request]; request.callbacks.onProgress?.({ loaded: op.loaded }, request.ctx, null); break; }
       case "advance": {
         const until = clock.now + op.ms;
         for (let timer = clock.due(until); timer; timer = clock.due(until)) {
