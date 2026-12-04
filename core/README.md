@@ -96,6 +96,14 @@ fails if it differs from the script's current output.
 [`vectors/startup-policy.json`](vectors/startup-policy.json) does the same for the
 startup policy, through `npm run proto:startup`.
 Change the JavaScript first, regenerate, then make Rust agree.
+[`vectors/warm-ahead-traces.json`](vectors/warm-ahead-traces.json) records
+scripted runs of the JavaScript warm-ahead engine with a fake loader, host and
+clock: the host calls and player callbacks of each step in order, the counted
+`allowed()` and `next()` calls, the snapshot fields that changed and the
+pending timers. `npm run proto:warm` rewrites it deterministically and
+`npm run test:proto` replays every trace twice, once with the JavaScript
+startup policy and once with the core's; Rust does not replay these yet. They
+characterise the job lifecycle before any of it moves into the core.
 
 Known difference: a JSON string containing an unpaired UTF-16 surrogate escape
 fails to parse in Rust, so such an event is rejected and such a control
