@@ -73,6 +73,8 @@ src/browser/segment-commitment.mjs  experimental signed media commitment contrac
 src/browser/core-wasm.mjs      loader for the Rust core (relayswarm-core.wasm, committed): verifier, selection
 src/browser/core-peer-link.mjs PeerLink with its protocol in the Rust core
 src/browser/core-discovery.mjs NeighbourDiscovery with its state in the Rust core
+src/browser/peer-budget.mjs    pure peer wait budget arithmetic (the Rust core's reference)
+src/browser/core-budget.mjs    the peer wait budget computed by the Rust core
 src/browser/peer-link.mjs      browser WebRTC peer link
 src/hls-publisher.mjs          Node-only local HLS publisher and signed commitments
 demo/                         runnable publisher/player with consent and local receipts
@@ -81,7 +83,7 @@ src/native-dht-transport.mjs   NativeDhtTransport, HyperDHT wiring
 src/object-transfer.mjs        framing, hashing and object transfer primitives
 poc.mjs                        two-peer WebRTC proof of concept (CLI)
 native-poc.mjs                 two-peer native HyperDHT proof of concept (CLI)
-core/relayswarm-proto/         Rust port: commitments, peer-link protocol, selection, discovery (no I/O)
+core/relayswarm-proto/         Rust port: commitments, peer-link protocol, selection, discovery, budget (no I/O)
 core/vectors/                  JavaScript-generated vectors and link traces both suites check
 test/                          e2e and unit tests
 spikes/                        throwaway measurement code, see spikes/RESULTS.md
