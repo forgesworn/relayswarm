@@ -37,6 +37,24 @@ test("committed link traces still match the JavaScript PeerLink", async () => {
   for (const trace of traces.traces) assert.deepEqual(await runLinkTrace(trace), trace.expected, trace.name);
 });
 
+test("committed warm-ahead traces still match the JavaScript engine, also on the core's startup policy", async () => {
+  const { warmTraceCases } = await import("../scripts/generate-warm-traces.mjs");
+  const { runWarmTrace } = await import("./warm-ahead-traces.mjs");
+  const { loadCore } = await import("../src/browser/core-wasm.mjs");
+  const warm = JSON.parse(await readFile(new URL("../core/vectors/warm-ahead-traces.json", import.meta.url), "utf8"));
+  const core = (await loadCore(await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url)))).startupPolicy();
+  assert.equal(core.kind, "wasm");
+  assert.ok(warm.traces.length > 25);
+  // The committed file is the generator's current output: regenerate with
+  // `npm run proto:warm` after any change to warm-ahead's behaviour.
+  assert.deepEqual(warm.traces.map(({ name, options, ops }) => ({ name, options, ops })), warmTraceCases());
+  for (const trace of warm.traces) {
+    assert.deepEqual(await runWarmTrace(trace), trace.expected, trace.name);
+    assert.deepEqual(await runWarmTrace(trace, { startupPolicy: core }), trace.expected, `${trace.name} (core startup policy)`);
+  }
+  assert.equal(core.kind, "wasm");
+});
+
 test("committed peer budget vectors still match the JavaScript budget", async () => {
   const { budgetCases, encode, runBudgetCase } = await import("../scripts/generate-budget-vectors.mjs");
   const budget = JSON.parse(await readFile(new URL("../core/vectors/peer-budget.json", import.meta.url), "utf8"));

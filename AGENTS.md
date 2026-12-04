@@ -55,6 +55,7 @@ commitments.
 | `npm run proto:traces` | Write seeded selection/discovery sequences for the Rust tests (`core/target/`) |
 | `npm run proto:budget` | Regenerate `core/vectors/peer-budget.json` (deterministic) |
 | `npm run proto:startup` | Regenerate `core/vectors/startup-policy.json` (deterministic) |
+| `npm run proto:warm` | Regenerate `core/vectors/warm-ahead-traces.json` from scripted warm-ahead runs (deterministic) |
 | `cargo test` (in `core/`) | Rust core tests, including the shared vectors and traces |
 | `npm run core:wasm` | Rebuild `src/browser/relayswarm-core.wasm` from `core/` (paths remapped) |
 | `npm run check:docs` | Links, AI-index format and generated-context freshness |
@@ -87,7 +88,7 @@ src/object-transfer.mjs        framing, hashing and object transfer primitives
 poc.mjs                        two-peer WebRTC proof of concept (CLI)
 native-poc.mjs                 two-peer native HyperDHT proof of concept (CLI)
 core/relayswarm-proto/         Rust port: commitments, peer-link protocol, selection, discovery, budget, startup (no I/O)
-core/vectors/                  JavaScript-generated vectors and link traces both suites check
+core/vectors/                  JavaScript-generated vectors and link traces both suites check; warm-ahead traces (JavaScript only)
 test/                          e2e and unit tests
 spikes/                        throwaway measurement code, see spikes/RESULTS.md
 docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.md, FAQ.md
@@ -152,7 +153,9 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   `npm run proto:budget`, `npm run core:wasm` (the module's source stamp covers
   `budget.rs`), `npm run test:proto` and `cargo test`. A change to
   `startup-policy.mjs` needs the same change in `startup.rs`, `npm run proto:startup`,
-  `npm run core:wasm`, `npm run test:proto`, `npm run test:swarm:core` and `cargo test`.
+  `npm run proto:warm`, `npm run core:wasm`, `npm run test:proto`, `npm run test:swarm:core` and `cargo test`.
+  A change to `warm-ahead.mjs` that alters what its host or player sees in the
+  scripted traces needs `npm run proto:warm`, a reviewed trace diff and `npm run test:proto`.
   It must match the JavaScript verifier on every vector; change the JavaScript,
   regenerate the vectors, then make Rust agree. Its toolchain is pinned in
   `core/rust-toolchain.toml`; reuse `core/target/`.
