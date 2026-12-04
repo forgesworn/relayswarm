@@ -53,6 +53,7 @@ commitments.
 | `npm run test:proto` | Check committed shared vectors against the JavaScript verifier |
 | `npm run proto:vectors` | Regenerate `core/vectors/commitments.json` (new signatures each run) |
 | `npm run proto:traces` | Write seeded selection/discovery sequences for the Rust tests (`core/target/`) |
+| `npm run proto:budget` | Regenerate `core/vectors/peer-budget.json` (deterministic) |
 | `cargo test` (in `core/`) | Rust core tests, including the shared vectors and traces |
 | `npm run core:wasm` | Rebuild `src/browser/relayswarm-core.wasm` from `core/` (paths remapped) |
 | `npm run check:docs` | Links, AI-index format and generated-context freshness |
@@ -142,6 +143,9 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   `npm run test:proto` and `npm run test:swarm:core`; a change to
   `peer-selection.mjs` or `neighbour-discovery.mjs` needs the same change in
   `selection.rs` or `discovery.rs` and both commands.
+  A change to `peer-budget.mjs` needs the same change in `budget.rs`,
+  `npm run proto:budget`, `npm run core:wasm` (the module's source stamp covers
+  `budget.rs`), `npm run test:proto` and `cargo test`.
   It must match the JavaScript verifier on every vector; change the JavaScript,
   regenerate the vectors, then make Rust agree. Its toolchain is pinned in
   `core/rust-toolchain.toml`; reuse `core/target/`.

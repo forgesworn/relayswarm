@@ -36,3 +36,14 @@ test("committed link traces still match the JavaScript PeerLink", async () => {
   assert.ok(traces.traces.length > 40);
   for (const trace of traces.traces) assert.deepEqual(await runLinkTrace(trace), trace.expected, trace.name);
 });
+
+test("committed peer budget vectors still match the JavaScript budget", async () => {
+  const { budgetCases, encode, runBudgetCase } = await import("../scripts/generate-budget-vectors.mjs");
+  const budget = JSON.parse(await readFile(new URL("../core/vectors/peer-budget.json", import.meta.url), "utf8"));
+  const json = (value) => JSON.parse(JSON.stringify(value));
+  assert.ok(budget.cases.length > 400);
+  for (const entry of budget.cases) assert.deepEqual(json(encode(runBudgetCase(entry))), entry.expected, `${entry.fn} ${JSON.stringify(entry.input)}`);
+  // The committed file is the generator's current output: regenerate with
+  // `npm run proto:budget` after changing src/browser/peer-budget.mjs.
+  assert.deepEqual(json(budgetCases()), budget.cases);
+});
