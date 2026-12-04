@@ -369,12 +369,12 @@ decision is not cached as permission for later upload requests.
 ## Field-measured configuration
 
 The options below are documented, and default to off, one at a time. The latest
-field runs measured a single combination instead: the deployed
-[forgesworn.dev](https://forgesworn.dev) page. Its options are in
+field runs measured the deployed [forgesworn.dev](https://forgesworn.dev) page
+instead. Its options are in
 `site/media-public-swarm.mjs` in
 [forgesworn/forgesworn.dev](https://github.com/forgesworn/forgesworn.dev),
-unchanged since site commit `ea7f5fe`. It runs this repository's loader from
-commit `6e05101` in `peer-first` mode with `serve: true` and:
+unchanged since site commit `ea7f5fe`. It now runs this repository's loader
+from commit `6e05101` in `peer-first` mode with `serve: true` and:
 
 - `coreWasm`, `multiHolder` and `transferWorkerUrl`;
 - `zeroBudgetPeerRace`, `lateHaveRace` and `sustainablePeerWait`;
@@ -387,9 +387,15 @@ commit `6e05101` in `peer-first` mode with `serve: true` and:
 The page also sets its own limits and timings, such as `maxPeerWaitMs: 2500` and
 `originFallbackMs: 1200`. Those values are part of what was measured.
 
-Those runs were private two-viewer LAN runs on 31 October and 1 November 2026
-(see [status](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#current-position)), and their results are not
-published. They varied only `steadyPeerWindow`. They did not measure the
+Those runs were private two-viewer LAN runs (see
+[status](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#current-position)), and their results are not
+published:
+
+- on 31 October 2026, with `steadyPeerWindow` off, on loader source `9a7437d`;
+- on 1 November 2026, with this combination, on `6e05101`.
+
+The loader source changed as well as that option, so the two dates are not an
+isolated comparison of `steadyPeerWindow`. The runs did not measure the
 defaults, with every experimental option off, or any option on its own. None of
 them is public-network, NAT, TLS relay route or physical-device evidence.
 
