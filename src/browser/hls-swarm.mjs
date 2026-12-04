@@ -3086,6 +3086,9 @@ class HlsSwarm {
       const firstByte = this.peerSelection.firstByteMs();
       if (this.peerSelection.minimumMs(commitment.size) > room || (firstByte ?? 0) > room) {
         this.counters.peerSkippedLate += 1;
+        // The refusal itself charges nobody, but a holder already asked in
+        // this load that did not deliver is charged, as at the loop's end.
+        if (tried.size) this.#recordOutcome(demand);
         return null;
       }
       const fits = (peer, ms) => this.peerSelection.estimate(peer, commitment.size) === null || this.peerSelection.estimate(peer, commitment.size) * 1.25 + 25 <= ms;
