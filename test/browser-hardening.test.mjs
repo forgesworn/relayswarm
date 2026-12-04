@@ -3972,6 +3972,27 @@ async function staleHolderFixture(t, { maxPeers = 2, answering = false, sibling 
   // wait-aborted when the origin timer wins the race with the wait loop at the
   // same instant. Both are misses; a caller abort is a wait-aborted that is not.
   const outcomes = () => counters()["wait-expired"] + counters()["wait-aborted"];
+  // Failure-only evidence for the held-miss accounting: what each fail() call
+  // did, for the last 24 calls. A request that charges nobody is otherwise
+  // invisible once failUntil has retried past it.
+  const failLog = [];
+  const numbers = value => Object.fromEntries(Object.entries(value ?? {}).filter(([, v]) => typeof v === "number"));
+  const changed = (before, after) => Object.fromEntries(Object.entries(after).filter(([k, v]) => v !== (before[k] ?? 0)).map(([k, v]) => [k, v - (before[k] ?? 0)]));
+  const sample = () => {
+    const metrics = f.swarm.metrics();
+    return { requests: requests.length, sent: holderChannel.sent.length, counters: numbers(counters()), discovery: numbers(discovery()),
+      segments: numbers(metrics.segments), peers: numbers(metrics.peers), errors: metrics.errors?.total ?? null };
+  };
+  const note = (segment, before) => {
+    const after = sample();
+    failLog.push({ key: segment.key.slice(0, 8), connected: after.peers.connected, requests: after.requests - before.requests,
+      wants: holderChannel.sent.slice(before.sent).filter(frame => frame?.t === "want").map(frame => frame.k === segment.key ? "own" : String(frame.k).slice(0, 8)),
+      counters: changed(before.counters, after.counters), discovery: changed(before.discovery, after.discovery),
+      segments: changed(before.segments, after.segments), peers: changed(before.peers, after.peers), errors: after.errors - before.errors });
+    if (failLog.length > 24) failLog.shift();
+  };
+  const evidence = label => `${label}: ${JSON.stringify({ requests: requests.length, counters: counters(), discovery: discovery(), failLog,
+    rows: rows().slice(-24).map(row => [row.atMs, row.reason, row.projection?.stage ?? null, row.haveHolders, row.heldMissHolders]) })}`;
   const miss = async (via, count = 1) => {
     const target = outcomes() + count;
     for (let i = 0; i < 100 && outcomes() < target; i++) {
@@ -3983,10 +4004,12 @@ async function staleHolderFixture(t, { maxPeers = 2, answering = false, sibling 
   // it (its channel never answers); the load ends at origin. Its HAVE is then
   // cleared, as when its announced window moves on.
   const fail = async (via, { keepHave = false, level = 0 } = {}) => {
+    const before = sample();
     const segment = next(); via.announce(segment.key); await sleep(30); touch();
     holder.receive(haveFrame(segment.key));
     await load(segment.name, level); await sleep(5);
     if (!keepHave) holder.receive(haveFrame());
+    note(segment, before);
     return segment;
   };
   // Fail until the holder has taken `target` held misses. A slow runner can end
@@ -3994,8 +4017,7 @@ async function staleHolderFixture(t, { maxPeers = 2, answering = false, sibling 
   // correct; the bound keeps the loop finite and the message shows the path.
   const failUntil = async (via, target, options = {}) => {
     for (let i = 0; i < 12 && discovery().heldMiss < target; i++) await fail(via, options);
-    assert.equal(discovery().heldMiss, target, `held misses reached the target: ${JSON.stringify({ counters: counters(), discovery: discovery(),
-      rows: rows().map(row => [row.reason, row.projection?.stage ?? null, row.haveHolders, row.heldMissHolders]) })}`);
+    assert.equal(discovery().heldMiss, target, evidence("held misses reached the target"));
   };
   // The holder holds the key and delivers it: a verified peer segment.
   const deliver = async via => {
@@ -4012,7 +4034,7 @@ async function staleHolderFixture(t, { maxPeers = 2, answering = false, sibling 
     await load(segment.name); await sleep(30);
     return rows().filter(row => row.reason === "no-have-wait").at(-1);
   };
-  return { ...f, shift, holderKey, holderChannel: holder, siblingChannel: first, requests, commitments, candidate, next, load, rows, counters, outcomes, discovery, touch, label, miss, fail, failUntil, deliver, trigger };
+  return { ...f, shift, holderKey, holderChannel: holder, siblingChannel: first, requests, commitments, candidate, next, load, rows, counters, outcomes, discovery, touch, label, miss, fail, failUntil, deliver, trigger, evidence };
 }
 
 test("a linked holder that is never ahead stops suppressing discovery after four misses over ten seconds", async t => {
@@ -4054,7 +4076,7 @@ test("a holder that is ahead but never delivers goes stale and lets discovery st
     assert.deepEqual(f.rows().filter(row => row.heldMissHolders?.length).map(row => row.heldMissHolders), [[label], [label], [label]]);
     await f.failUntil(via, 4);
     assert.equal(f.discovery().heldMiss, 4);
-    assert.equal(f.requests.length, 4, "the holder was asked each time and never delivered");
+    assert.equal(f.requests.length, 4, f.evidence("the holder was asked each time and never delivered"));
     assert.equal(f.swarm.metrics().segments.peerFirstLoaded, 0);
     assert.equal(f.discovery().checks, 0); assert.equal(via.offers.length, 0);
     f.shift.ms += 10_001; f.touch();
@@ -4095,7 +4117,7 @@ test('an unasked commitment timeout does not satisfy the stale-holder decline th
     assert.deepEqual(f.rows().find(row => row.reason === 'have-at-entry' && row.atMs === forcedAtMs).heldMissHolders, []);
     assert.equal(f.discovery().checks, 0); assert.equal(via.offers.length, 0);
     await f.failUntil(via, 4);
-    assert.equal(f.discovery().heldMiss, 4); assert.equal(f.requests.length, 4);
+    assert.equal(f.discovery().heldMiss, 4); assert.equal(f.requests.length, 4, f.evidence("each request after the forced timeout was charged"));
     assert.equal(f.swarm.metrics().segments.peerFirstLoaded, 0);
     f.shift.ms += 10_001; f.touch();
     const segment = f.next(); via.announce(segment.key); await sleep(30);
@@ -4407,7 +4429,7 @@ test("an unasked authority timeout stays neutral before three real holder misses
     assert.equal(f.discovery().heldMiss, 0);
     assert.deepEqual(f.rows().find(row => row.reason === "have-at-entry" && row.atMs === forcedAtMs).heldMissHolders, []);
     await f.failUntil(via, 3);
-    assert.equal(f.requests.length, 3); assert.equal(f.discovery().heldMiss, 3);
+    assert.equal(f.requests.length, 3, f.evidence("each request after the late authority result was charged")); assert.equal(f.discovery().heldMiss, 3);
     assert.equal(f.swarm.metrics().segments.peerFirstLoaded, 0);
     f.shift.ms += 10_001; f.touch();
     assert.deepEqual((await f.trigger(via)).staleHolders, [], "only the three asked requests were charged");
