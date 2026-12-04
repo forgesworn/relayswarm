@@ -14,3 +14,4 @@ pub mod pieces;
 pub mod player_hint;
 pub mod scheduler;
 pub mod selection;
+pub mod startup;

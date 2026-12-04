@@ -47,3 +47,14 @@ test("committed peer budget vectors still match the JavaScript budget", async ()
   // `npm run proto:budget` after changing src/browser/peer-budget.mjs.
   assert.deepEqual(json(budgetCases()), budget.cases);
 });
+
+test("committed startup policy vectors still match the JavaScript startup policy", async () => {
+  const { encode, startupCases, runStartupCase } = await import("../scripts/generate-startup-vectors.mjs");
+  const startup = JSON.parse(await readFile(new URL("../core/vectors/startup-policy.json", import.meta.url), "utf8"));
+  const json = (value) => JSON.parse(JSON.stringify(value));
+  assert.ok(startup.cases.length > 1000);
+  for (const entry of startup.cases) assert.deepEqual(json(encode(runStartupCase(entry))), entry.expected, `${entry.fn} ${JSON.stringify(entry.input)}`);
+  // The committed file is the generator's current output: regenerate with
+  // `npm run proto:startup` after changing src/browser/startup-policy.mjs.
+  assert.deepEqual(json(startupCases()), startup.cases);
+});

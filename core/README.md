@@ -72,6 +72,13 @@ shell has read from its player. It follows JavaScript's `Math.max`,
 `Math.min` and `Math.round`, including NaN, infinities and signed zero. The
 browser loader uses it when a host passes `coreWasm`.
 
+`relayswarm_proto::startup` (from `startup-policy.mjs`) is the arithmetic of the
+warm-ahead startup reservoir: contiguous coverage of the room target, the
+headroom, hook-wait and late-window release tests, the rolling and ahead-window
+extensions, the fourth-slot extension rule, the candidate skip rule's tests and
+the projected service time. The shell reads the player, playlist and clock and
+passes the values in. No shell calls it yet.
+
 The contracts are [`vectors/commitments.json`](vectors/commitments.json) and
 [`vectors/link-traces.json`](vectors/link-traces.json), the second recorded by
 driving the real `PeerLink` with a fake channel and clock. Both are
@@ -86,6 +93,8 @@ Rust test skips locally; CI sets `RELAYSWARM_REQUIRE_JS_TRACES` so it cannot.
 inputs and JavaScript outputs, from hand-picked edge cases and a seeded sweep;
 `npm run proto:budget` rewrites it byte for byte, and `npm run test:proto`
 fails if it differs from the script's current output.
+[`vectors/startup-policy.json`](vectors/startup-policy.json) does the same for the
+startup policy, through `npm run proto:startup`.
 Change the JavaScript first, regenerate, then make Rust agree.
 
 Known difference: a JSON string containing an unpaired UTF-16 surrogate escape
