@@ -40,6 +40,7 @@ import { createCoreTransferWorker } from "./core-transfer-worker.mjs";
 import { fetchOriginRange, loadOriginRange } from "./origin-range.mjs";
 import { createWarmAhead, warmContext, WARM_AHEAD } from "./warm-ahead.mjs";
 import { createUploadPacer } from "./upload-pacing.mjs";
+import { bufferedPeerBudget, durationMsOf, originRecoveryReserveMs, percentile, sustainableWait, unattachedPeerBudget } from "./peer-budget.mjs";
 
 export const HLS_SWARM_METRICS_VERSION = 2;
 
@@ -201,12 +202,6 @@ function defaultSegmentKey(url) {
 
 function urlOrigin(url) {
   try { return new URL(url, globalThis.location?.href).origin; } catch { return String(url); }
-}
-
-function percentile(values, fraction) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  return Math.round(sorted[Math.min(sorted.length - 1, Math.floor(fraction * sorted.length))]);
 }
 
 function measuredQuantile(values, fraction) {
@@ -694,8 +689,7 @@ class HlsSwarm {
         this.warmAhead = createWarmAhead({ Loader: hls.config.fLoader,
           steady: this.options.warmAhead, startupTarget: this.options.startupBufferTarget, startupCommit: this.options.startupBufferCommit,
           startupMaxBytes: this.options.startupBufferMaxBytes,
-          startupRecovery: context => Math.max(this.options.originReserveMs,
-            (percentile(this.#originSamples(context), 0.9) || 0) * 1.25 + 100),
+          startupRecovery: context => originRecoveryReserveMs(this.options.originReserveMs, percentile(this.#originSamples(context), 0.9)),
           allowed: () => this.#servingAllowed() && hls.media?.paused !== true && !onCellular(),
           prefetch: (context, permit, reconsidered) => this.#ownsWarmSource(context, permit.key, reconsidered),
           // R5a lease yields, apart from warm-ahead's sourceYielded (which also
@@ -732,7 +726,7 @@ class HlsSwarm {
           reuseBudget: context => {
             try {
               const media = hls.media, time = media.currentTime;
-              const recovery = Math.max(this.options.originReserveMs, (percentile(this.#originSamples(context), 0.9) || 0) * 1.25 + 100);
+              const recovery = originRecoveryReserveMs(this.options.originReserveMs, percentile(this.#originSamples(context), 0.9));
               for (let i = 0; i < media.buffered.length; i++) {
                 const end = media.buffered.end(i);
                 if (Number.isFinite(end) && media.buffered.start(i) <= time && end > time)
@@ -2549,32 +2543,31 @@ class HlsSwarm {
       let durationMs = null;
       try {
         const part = context?.part, duration = part ? part.duration : context?.frag?.duration;
-        if (Number.isFinite(duration) && duration > 0 && Number.isFinite(duration * 1_000)) durationMs = duration * 1_000;
+        durationMs = durationMsOf(duration);
       } catch {}
-      const originP90 = percentile(this.#originSamples(context), 0.9);
-      const originRecoveryMs = originP90 === null ? null : originP90 * 1.25 + 100;
       // An assumed reserve cannot calibrate cold HTTP recovery. Missing
       // timing/geometry or no spare duration starts HTTP immediately; the
       // separate cached/late-HAVE peer race retains its parallel window.
-      sustainableMs = durationMs === null || originRecoveryMs === null ? 0 : Math.max(0, durationMs - originRecoveryMs);
-      Object.assign(geometry, { durationMs, originRecoveryMs, sustainableMs });
+      const sustainable = sustainableWait(durationMs, percentile(this.#originSamples(context), 0.9));
+      sustainableMs = sustainable.sustainableMs;
+      Object.assign(geometry, { durationMs, originRecoveryMs: sustainable.originRecoveryMs, sustainableMs });
     }
-    if (!media) { geometry.source = "no-media"; return Math.min(this.options.originFallbackMs, sustainableMs); }
+    if (!media) { geometry.source = "no-media"; return unattachedPeerBudget(this.options.originFallbackMs, sustainableMs); }
     try {
       for (let i = 0; i < media.buffered.length; i++) {
         if (media.buffered.start(i) <= media.currentTime && media.buffered.end(i) > media.currentTime) {
           // Leave measured origin recovery time and a reserve for appending.
           // A newly selected ABR rendition uses its fragment's actual playback
           // position, rather than borrowing an unrelated long buffer tail.
-          const originReserve = Math.max(this.options.originReserveMs, (percentile(this.#originSamples(context), 0.9) || 0) * 1.25 + 100);
+          const originReserve = originRecoveryReserveMs(this.options.originReserveMs, percentile(this.#originSamples(context), 0.9));
           // A later LL-HLS part has its own playback position. Using the
           // parent's start discards already buffered earlier parts and can
           // reduce every safe peer opportunity to a zero-length budget.
           let partStart, bufferedEnd, currentTime;
           const fragStart = (partStart = context?.part?.start) ?? context?.frag?.start;
           const playableEnd = Number.isFinite(fragStart) && fragStart > media.currentTime ? Math.min(bufferedEnd = media.buffered.end(i), fragStart) : (bufferedEnd = media.buffered.end(i));
-          const uncappedMs = Math.max(0, (playableEnd - (currentTime = media.currentTime)) * 1000 - originReserve);
-          const budgetMs = Math.min(this.options.originFallbackMs, uncappedMs, sustainableMs);
+          const { uncappedMs, budgetMs } = bufferedPeerBudget({ playableEnd, currentTime: currentTime = media.currentTime, originReserveMs: originReserve,
+            originFallbackMs: this.options.originFallbackMs, sustainableMs });
           // Capture the values already consumed by the formula, without
           // rereading mutable media/fragment getters or changing their order.
           try {
