@@ -8,7 +8,7 @@
 
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { bufferedPeerBudget, durationMsOf, originRecoveryReserveMs, percentile, sustainableWait, unattachedPeerBudget } from "../src/browser/peer-budget.mjs";
+import * as reference from "../src/browser/peer-budget.mjs";
 
 export const encode = (value) => {
   if (typeof value === "number" && !Number.isFinite(value)) return Number.isNaN(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity";
@@ -26,16 +26,16 @@ export const decode = (value) => {
   return value;
 };
 
-/** Run one case's function on its decoded input. */
-export function runBudgetCase({ fn, input }) {
+/** Run one case's function on its decoded input, with `budget` (the JavaScript by default). */
+export function runBudgetCase({ fn, input }, budget = reference) {
   const args = decode(input);
   switch (fn) {
-    case "percentile": return percentile(args.values, args.fraction);
-    case "originRecoveryReserveMs": return originRecoveryReserveMs(args.reserveMs, args.originP90);
-    case "durationMsOf": return durationMsOf(args.duration);
-    case "sustainableWait": return sustainableWait(args.durationMs, args.originP90);
-    case "bufferedPeerBudget": return bufferedPeerBudget(args);
-    case "unattachedPeerBudget": return unattachedPeerBudget(args.originFallbackMs, args.sustainableMs);
+    case "percentile": return budget.percentile(args.values, args.fraction);
+    case "originRecoveryReserveMs": return budget.originRecoveryReserveMs(args.reserveMs, args.originP90);
+    case "durationMsOf": return budget.durationMsOf(args.duration);
+    case "sustainableWait": return budget.sustainableWait(args.durationMs, args.originP90);
+    case "bufferedPeerBudget": return budget.bufferedPeerBudget(args);
+    case "unattachedPeerBudget": return budget.unattachedPeerBudget(args.originFallbackMs, args.sustainableMs);
     default: throw new Error(`Unknown budget function ${fn}`);
   }
 }
@@ -90,9 +90,9 @@ export function budgetCases() {
     const currentTime = Math.round(next() * 360_000) / 1000;
     const playableEnd = currentTime + Math.round((next() * 12 - 1) * 1000) / 1000;
     const originP90 = next() < 0.2 ? null : Math.round(next() * 4000);
-    const originReserveMs = originRecoveryReserveMs(2000, originP90);
-    const durationMs = next() < 0.1 ? null : durationMsOf(Math.round(next() * 8000) / 1000);
-    const { sustainableMs } = next() < 0.5 ? { sustainableMs: Infinity } : sustainableWait(durationMs, originP90);
+    const originReserveMs = reference.originRecoveryReserveMs(2000, originP90);
+    const durationMs = next() < 0.1 ? null : reference.durationMsOf(Math.round(next() * 8000) / 1000);
+    const { sustainableMs } = next() < 0.5 ? { sustainableMs: Infinity } : reference.sustainableWait(durationMs, originP90);
     add("bufferedPeerBudget", { playableEnd, currentTime, originReserveMs, originFallbackMs: 1200, sustainableMs });
   }
 

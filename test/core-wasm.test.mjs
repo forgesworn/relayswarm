@@ -325,3 +325,47 @@ test("a core that answers malformed discovery results retires on first use", asy
   assert.equal(discovery.kind, "js");
   assert.equal(failures.length, 1);
 });
+
+test("every peer budget vector computes identically through WebAssembly", async () => {
+  const { encode, runBudgetCase } = await import("../scripts/generate-budget-vectors.mjs");
+  const budget = JSON.parse(await readFile(new URL("../core/vectors/peer-budget.json", import.meta.url), "utf8"));
+  const failures = [], instance = await loadCore(bytes, { onFailure: (error) => failures.push(error) });
+  const wasm = instance.peerBudget();
+  assert.ok(wasm, "the module exports the peer budget");
+  assert.equal(wasm.kind, "wasm");
+  const json = (value) => JSON.parse(JSON.stringify(value));
+  for (const entry of budget.cases) {
+    assert.deepEqual(json(encode(runBudgetCase(entry, wasm))), entry.expected, `${entry.fn} ${JSON.stringify(entry.input)}`);
+  }
+  // A host value that cannot be a number throws as the JavaScript does, and is not a trap.
+  const geometry = { playableEnd: Symbol("end"), currentTime: 10, originReserveMs: 2000, originFallbackMs: 1200, sustainableMs: Infinity };
+  assert.throws(() => wasm.bufferedPeerBudget(geometry), TypeError);
+  assert.throws(() => runBudgetCase({ fn: "bufferedPeerBudget", input: geometry }), TypeError);
+  assert.deepEqual(failures, []);
+  assert.equal(wasm.kind, "wasm");
+  // A retired core computes with the JavaScript from then on.
+  instance.retire();
+  assert.equal(wasm.kind, "js");
+  for (const entry of budget.cases) assert.deepEqual(json(encode(runBudgetCase(entry, wasm))), entry.expected);
+});
+
+test("a module without the peer budget leaves the JavaScript budget in place", async () => {
+  assert.equal((await loadCore(stubCore([]))).peerBudget(), null);
+});
+
+test("a trap in the peer budget retires the core and the call returns the JavaScript result", async () => {
+  const { createCoreBudget } = await import("../src/browser/core-budget.mjs");
+  const reference = await import("../src/browser/peer-budget.mjs");
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const trapping = new Proxy({}, { get: (_, name) => name === "memory" ? memory : () => { throw new WebAssembly.RuntimeError("unreachable"); } });
+  let retired = false;
+  const failures = [], budget = createCoreBudget(trapping, () => retired, (error) => { failures.push(error); retired = true; });
+  const geometry = { playableEnd: 14.25, currentTime: 10, originReserveMs: 2000, originFallbackMs: 1200, sustainableMs: Infinity };
+  assert.equal(budget.kind, "wasm");
+  assert.deepEqual(budget.bufferedPeerBudget(geometry), reference.bufferedPeerBudget(geometry));
+  assert.equal(failures.length, 1);
+  assert.ok(failures[0] instanceof WebAssembly.RuntimeError);
+  assert.equal(budget.kind, "js");
+  assert.equal(budget.percentile([3, 1, 2], 0.9), 3);
+  assert.equal(failures.length, 1, "a retired core is not called again");
+});

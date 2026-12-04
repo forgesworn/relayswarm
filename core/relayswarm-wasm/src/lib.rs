@@ -10,7 +10,14 @@
 //! Peer selection (`rs_sel_*`) takes and returns plain numbers, so infinities
 //! and doubles cross unchanged. NaN stands for JavaScript `null`. Each
 //! instance holds one selection state, so each swarm instantiates its own.
+//!
+//! The peer wait budget (`rs_budget_*`) is stateless arithmetic on plain
+//! numbers. NaN is a value there, so an argument that may be JavaScript
+//! `null` comes with a flag (0 for `null`), and a result that may be `null`
+//! is either NaN where the value is never NaN, or a flag in the returned
+//! numbers.
 
+use relayswarm_proto::budget::{self, BufferedGeometry};
 use relayswarm_proto::commitment::{self, FragmentContext, Trust};
 use relayswarm_proto::selection::{LinkView, PeerSelection};
 use serde_json::{Map, Value};
@@ -271,6 +278,79 @@ pub extern "C" fn rs_sel_summary(link: u32) -> *const f64 {
         f64::from(value.consecutive_failures),
         value.last_selected as f64,
     ])
+}
+
+fn present(flag: u32, value: f64) -> Option<f64> {
+    (flag != 0).then_some(value)
+}
+
+fn flagged(value: Option<f64>) -> [f64; 2] {
+    value.map_or([0.0, 0.0], |value| [1.0, value])
+}
+
+/// `originRecoveryReserveMs(reserveMs, originP90)`.
+#[no_mangle]
+pub extern "C" fn rs_budget_reserve(reserve_ms: f64, has_p90: u32, p90: f64) -> f64 {
+    budget::origin_recovery_reserve_ms(reserve_ms, present(has_p90, p90))
+}
+
+/// `durationMsOf(duration)`, NaN for `null`. The caller flags a duration
+/// that is not a JavaScript number as absent.
+#[no_mangle]
+pub extern "C" fn rs_budget_duration(has_duration: u32, duration: f64) -> f64 {
+    or_nan(budget::duration_ms_of(present(has_duration, duration)))
+}
+
+/// `sustainableWait(durationMs, originP90)`: whether there is a recovery
+/// time, the recovery time and the sustainable wait, at the returned address
+/// until the next call that returns numbers.
+#[no_mangle]
+pub extern "C" fn rs_budget_sustainable(has_duration: u32, duration_ms: f64, has_p90: u32, p90: f64) -> *const f64 {
+    let (recovery, sustainable) = budget::sustainable_wait(present(has_duration, duration_ms), present(has_p90, p90));
+    let [has_recovery, recovery] = flagged(recovery);
+    numbers([has_recovery, recovery, sustainable, 0.0, 0.0, 0.0])
+}
+
+/// `bufferedPeerBudget(...)`: the uncapped and capped waits, at the returned
+/// address until the next call that returns numbers.
+#[no_mangle]
+pub extern "C" fn rs_budget_buffered(
+    playable_end: f64,
+    current_time: f64,
+    origin_reserve_ms: f64,
+    origin_fallback_ms: f64,
+    sustainable_ms: f64,
+) -> *const f64 {
+    let (uncapped, capped) = budget::buffered_peer_budget(&BufferedGeometry {
+        playable_end,
+        current_time,
+        origin_reserve_ms,
+        origin_fallback_ms,
+        sustainable_ms,
+    });
+    numbers([uncapped, capped, 0.0, 0.0, 0.0, 0.0])
+}
+
+/// `unattachedPeerBudget(originFallbackMs, sustainableMs)`.
+#[no_mangle]
+pub extern "C" fn rs_budget_unattached(origin_fallback_ms: f64, sustainable_ms: f64) -> f64 {
+    budget::unattached_peer_budget(origin_fallback_ms, sustainable_ms)
+}
+
+/// `percentile(values, fraction)` over `count` little-endian doubles at
+/// `values`: whether there is a sample and the result, at the returned
+/// address until the next call that returns numbers.
+///
+/// # Safety
+/// `values` must address `count * 8` initialised bytes from `rs_alloc`.
+#[no_mangle]
+pub unsafe extern "C" fn rs_budget_percentile(values: *const u8, count: usize, fraction: f64) -> *const f64 {
+    let samples: Vec<f64> = std::slice::from_raw_parts(values, count * 8)
+        .chunks_exact(8)
+        .map(|chunk| f64::from_le_bytes(chunk.try_into().expect("eight bytes")))
+        .collect();
+    let [has_value, value] = flagged(budget::percentile(&samples, fraction));
+    numbers([has_value, value, 0.0, 0.0, 0.0, 0.0])
 }
 
 // --- peer links -------------------------------------------------------------

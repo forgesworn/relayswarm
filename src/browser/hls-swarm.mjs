@@ -40,7 +40,8 @@ import { createCoreTransferWorker } from "./core-transfer-worker.mjs";
 import { fetchOriginRange, loadOriginRange } from "./origin-range.mjs";
 import { createWarmAhead, warmContext, WARM_AHEAD } from "./warm-ahead.mjs";
 import { createUploadPacer } from "./upload-pacing.mjs";
-import { bufferedPeerBudget, durationMsOf, originRecoveryReserveMs, percentile, sustainableWait, unattachedPeerBudget } from "./peer-budget.mjs";
+import * as peerBudget from "./peer-budget.mjs";
+import { percentile } from "./peer-budget.mjs";
 
 export const HLS_SWARM_METRICS_VERSION = 2;
 
@@ -466,6 +467,8 @@ class HlsSwarm {
     this.peerSelection = new PeerSelection();
     this.linkTimings = new WeakMap();
     this.core = null;
+    // The peer wait budget: peer-budget.mjs, or the core's once it is ready.
+    this.budget = peerBudget;
     this.coreVerifier = null;
     this.coreState = "off";
     this.transferWorker = null;
@@ -689,7 +692,7 @@ class HlsSwarm {
         this.warmAhead = createWarmAhead({ Loader: hls.config.fLoader,
           steady: this.options.warmAhead, startupTarget: this.options.startupBufferTarget, startupCommit: this.options.startupBufferCommit,
           startupMaxBytes: this.options.startupBufferMaxBytes,
-          startupRecovery: context => originRecoveryReserveMs(this.options.originReserveMs, percentile(this.#originSamples(context), 0.9)),
+          startupRecovery: context => this.budget.originRecoveryReserveMs(this.options.originReserveMs, this.budget.percentile(this.#originSamples(context), 0.9)),
           allowed: () => this.#servingAllowed() && hls.media?.paused !== true && !onCellular(),
           prefetch: (context, permit, reconsidered) => this.#ownsWarmSource(context, permit.key, reconsidered),
           // R5a lease yields, apart from warm-ahead's sourceYielded (which also
@@ -726,7 +729,7 @@ class HlsSwarm {
           reuseBudget: context => {
             try {
               const media = hls.media, time = media.currentTime;
-              const recovery = originRecoveryReserveMs(this.options.originReserveMs, percentile(this.#originSamples(context), 0.9));
+              const recovery = this.budget.originRecoveryReserveMs(this.options.originReserveMs, this.budget.percentile(this.#originSamples(context), 0.9));
               for (let i = 0; i < media.buffered.length; i++) {
                 const end = media.buffered.end(i);
                 if (Number.isFinite(end) && media.buffered.start(i) <= time && end > time)
@@ -1153,8 +1156,8 @@ class HlsSwarm {
         publishErrors: c.publishErrors,
       },
       errors: { total: c.errors, byStage: { ...this.errorsByStage } },
-      // Additive metrics-v2 field: which commitment verifier and peer selection run.
-      core: { state: this.coreState, verifier: this.coreVerifier ? "wasm" : "js", selection: this.peerSelection.kind ?? "js", discovery: this.discovery.kind ?? "js", links: { ...this.coreLinks }, fallbacks: this.coreFallbacks, decided: { ...this.coreDecided },
+      // Additive metrics-v2 field: which commitment verifier, peer selection, discovery and budget run.
+      core: { state: this.coreState, verifier: this.coreVerifier ? "wasm" : "js", selection: this.peerSelection.kind ?? "js", discovery: this.discovery.kind ?? "js", budget: this.budget.kind ?? "js", links: { ...this.coreLinks }, fallbacks: this.coreFallbacks, decided: { ...this.coreDecided },
         transferWorker: { ...(this.transferWorker?.snapshot() ?? {}), state: this.transferWorkerState, reason: this.transferWorkerReason },
         multiHolder: { enabled: this.#rangesEnabled(), ...this.multiHolder, originRangeOutcomes: { ...this.originRangeOutcomes },
           peerFlow: { ...this.peerFlow, modelEvaluations: { ...this.peerFlow.modelEvaluations },
@@ -2543,30 +2546,30 @@ class HlsSwarm {
       let durationMs = null;
       try {
         const part = context?.part, duration = part ? part.duration : context?.frag?.duration;
-        durationMs = durationMsOf(duration);
+        durationMs = this.budget.durationMsOf(duration);
       } catch {}
       // An assumed reserve cannot calibrate cold HTTP recovery. Missing
       // timing/geometry or no spare duration starts HTTP immediately; the
       // separate cached/late-HAVE peer race retains its parallel window.
-      const sustainable = sustainableWait(durationMs, percentile(this.#originSamples(context), 0.9));
+      const sustainable = this.budget.sustainableWait(durationMs, this.budget.percentile(this.#originSamples(context), 0.9));
       sustainableMs = sustainable.sustainableMs;
       Object.assign(geometry, { durationMs, originRecoveryMs: sustainable.originRecoveryMs, sustainableMs });
     }
-    if (!media) { geometry.source = "no-media"; return unattachedPeerBudget(this.options.originFallbackMs, sustainableMs); }
+    if (!media) { geometry.source = "no-media"; return this.budget.unattachedPeerBudget(this.options.originFallbackMs, sustainableMs); }
     try {
       for (let i = 0; i < media.buffered.length; i++) {
         if (media.buffered.start(i) <= media.currentTime && media.buffered.end(i) > media.currentTime) {
           // Leave measured origin recovery time and a reserve for appending.
           // A newly selected ABR rendition uses its fragment's actual playback
           // position, rather than borrowing an unrelated long buffer tail.
-          const originReserve = originRecoveryReserveMs(this.options.originReserveMs, percentile(this.#originSamples(context), 0.9));
+          const originReserve = this.budget.originRecoveryReserveMs(this.options.originReserveMs, this.budget.percentile(this.#originSamples(context), 0.9));
           // A later LL-HLS part has its own playback position. Using the
           // parent's start discards already buffered earlier parts and can
           // reduce every safe peer opportunity to a zero-length budget.
           let partStart, bufferedEnd, currentTime;
           const fragStart = (partStart = context?.part?.start) ?? context?.frag?.start;
           const playableEnd = Number.isFinite(fragStart) && fragStart > media.currentTime ? Math.min(bufferedEnd = media.buffered.end(i), fragStart) : (bufferedEnd = media.buffered.end(i));
-          const { uncappedMs, budgetMs } = bufferedPeerBudget({ playableEnd, currentTime: currentTime = media.currentTime, originReserveMs: originReserve,
+          const { uncappedMs, budgetMs } = this.budget.bufferedPeerBudget({ playableEnd, currentTime: currentTime = media.currentTime, originReserveMs: originReserve,
             originFallbackMs: this.options.originFallbackMs, sustainableMs });
           // Capture the values already consumed by the formula, without
           // rereading mutable media/fragment getters or changing their order.
@@ -4239,6 +4242,8 @@ class HlsSwarm {
       // Selection state is not transferred: the core takes over only before
       // the first choice, which is normally well after the module loads.
       if (this.peerSelection.order === 0) this.peerSelection = core.peerSelection();
+      // The budget holds no state, so the core takes it over at once.
+      this.budget = core.peerBudget() ?? this.budget;
       // Discovery likewise, while it holds no context, hint or window.
       const discovery = this.discovery;
       if (discovery.contexts.size === 0 && discovery.candidates.size === 0 && !discovery.window) {
