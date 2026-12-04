@@ -95,6 +95,8 @@ export function warmTraceCases() {
     { name: "the startup marks expose the reservoir to the peer path until release",
       options: { startup: 1.3 }, ops: [play(0), respond(0), { op: "mark", request: 1, method: "startupDependency" },
         { op: "mark", request: 1, method: "work" }, respond(1), { op: "mark", request: 1, method: "startupDependency" }] },
+    { name: "a load from another rendition during startup clears before the startup target is asked again",
+      options: { startup: 1.3 }, ops: [play(0), respond(0), { op: "play", sn: 1, level: 1 }, respond(1), advance(100)] },
     { name: "a caller abort cancels the startup reservoir",
       options: { startup: 1.3 }, ops: [play(0), { op: "abort", player: 0 }, respond(0), advance(100), play(1)] },
     { name: "a target that becomes unavailable cancels startup",

@@ -67,10 +67,12 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   if (!Number.isSafeInteger(startupMaxBytes) || startupMaxBytes < MAX_BYTES || startupMaxBytes > 32 * 1024 * 1024 ||
       startupMaxBytes !== MAX_BYTES && typeof startupTarget !== 'function') throw new RangeError('Invalid startup byte budget');
   if (typeof startupPolicy !== 'function') throw new TypeError('Invalid startup policy');
-  let scope = null, config, loaderConfig, loadId = 0;
+  let config, loaderConfig, loadId = 0, loaderCount = 0;
   // The ledger decides membership, bytes, jobs and pins. Beside it, in lockstep, `cache` holds each
   // cached fragment's payload by key and `rows` each job's runtime (loader, timer, promise) by ID.
-  const ledger = createWarmLedger(startupMaxBytes), cache = new Map(), rows = new Map(), demand = new Set(), reuseWaiters = new Set();
+  const ledger = createWarmLedger(startupMaxBytes), cache = new Map(), rows = new Map(), reuseWaiters = new Set();
+  // Wrapped loaders with an origin load in flight, by loader ID; the ledger keeps the IDs.
+  const loading = new Map();
   // The ledger keeps the queue's order and identity; each item, with any host
   // context it carries, stays here under its item ID while it is queued.
   const queueItems = new Map();
@@ -158,7 +160,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   };
   const pump = () => {
     expireDeclined();
-    if (ledger.closed || ledger.active !== null || !allowed() || !ledger.queueLength || demand.size + ledger.promotedCount > 1 ||
+    if (ledger.closed || ledger.active !== null || !allowed() || !ledger.queueLength || ledger.loadCount + ledger.promotedCount > 1 ||
         (!steady && startup.state !== 'buffering') || (startup.state === 'buffering' && (!startup.permit || !startup.verified || startup.checking))) return;
     const pumpRevision = ledger.generation, latestId = ledger.demandId;
     if (!promotedHeadroom() || !allowed() || ledger.closed || ledger.active !== null || pumpRevision !== ledger.generation || latestId !== ledger.demandId || !ledger.queueLength) return;
@@ -224,7 +226,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       const genuine = row.genuine();
       const planned = genuine ? samePosition(warmContext(genuine.context), workIdentity) : supply && parsed && ledger.demandId === latestId;
       return ledger.jobCurrent(row.id) &&
-        planned && scope === workIdentity.scope &&
+        planned && ledger.scope === workIdentity.scope &&
         item.context === workContext && workContext.frag === workFragment &&
         workContext.url === workIdentity.context.url && workFragment.url === workIdentity.context.frag.url &&
         samePosition(warmContext(workContext), workIdentity) && (performance.now() < deadline || genuine);
@@ -319,7 +321,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
                 workContext.url === workIdentity.context.url && workFragment.url === workIdentity.context.frag.url &&
                 samePosition(current, workIdentity);
               if (!identityCurrent || !ledger.jobCurrent(row.id) ||
-                  scope !== workIdentity.scope || !genuine && performance.now() >= deadline) return null;
+                  ledger.scope !== workIdentity.scope || !genuine && performance.now() >= deadline) return null;
               return { context: workContext, enteredAt: deadline - DEADLINE_MS, deadline, signal: controller.signal, genuine,
                 ...(row.reconsidered ? { reconsidered: true } : {}) };
             } catch { return null; }
@@ -369,7 +371,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         const result = { ...response, context: item.context, scope: item.scope, data, permit, peerBytes: warm.peerBytes, accept: warm.accept };
         cache.set(item.key, result); ledger.addCached(item.key, data.byteLength, permit.key); counters.verified++;
         counters.verifiedBytes += data.byteLength; counters.verifiedPeerBytes += warm.peerBytes;
-        if (startupCurrent() && live(row) && ledger.generation === ledger.revision(row.id) && item.scope === scope && startupFutureCurrent(item)) {
+        if (startupCurrent() && live(row) && ledger.generation === ledger.revision(row.id) && item.scope === ledger.scope && startupFutureCurrent(item)) {
           startup.planningServiceMs = response.serviceMs;
           // The latest verified future also decides the size-aware profile: a
           // sample without valid same-origin source timing retires it, so
@@ -387,10 +389,10 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     ledger.clearDemand(); expireDeclined(); declined.clear();
     const own = warmContext(context);
     if (!own || ledger.closed) return null;
-    if (scope !== own.scope) { if (scope !== null) clear(); scope = own.scope; }
+    if (ledger.scope !== own.scope) { if (ledger.scope !== null) clear(); ledger.scope = own.scope; }
     config = cfg; loaderConfig = policy;
     let upcoming = [];
-    try { upcoming = next(context).map(warmContext).filter(Boolean).filter(item => item.scope === scope).slice(0, 2); }
+    try { upcoming = next(context).map(warmContext).filter(Boolean).filter(item => item.scope === ledger.scope).slice(0, 2); }
     catch { /* Malformed future metadata cannot break the demanded load. */ }
     const keep = new Set([own.key, ...upcoming.map(item => item.key)]);
     for (const key of ledger.cacheKeys()) if (!keep.has(key)) drop(key);
@@ -418,7 +420,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   };
   const startupError = reason => ({ code: 0, text: 'RelaySwarm startup buffer unavailable', startupBufferReason: reason });
   const parsedNext = item => next(item.context).map(warmContext).filter(Boolean)
-    .filter(future => future.scope === scope && validInterval(future)).slice(0, 2);
+    .filter(future => future.scope === ledger.scope && validInterval(future)).slice(0, 2);
   const metadataOnly = item => {
     const { key, scope, context: { url, frag } } = warmContext(item.context);
     // warmContext preserves loader fields, including WARM_AHEAD closures. A
@@ -484,7 +486,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       // its slot/reservation until finishJob, even after its interval expires.
       if (item.context.frag.start + item.context.frag.duration > target || job !== undefined ||
           row && ledger.pinned(row.permit.key) ||
-          [...demand].some(loader => loader.pendingTerminal && warmContext(loader.context)?.key === item.key)) break;
+          ledger.loadIds().some(id => { const loader = loading.get(id); return loader.pendingTerminal && warmContext(loader.context)?.key === item.key; })) break;
       if (!row) { if (!startup.hopAvailable) return; startup.hopAvailable = false; }
       startup.cursor = item; startup.plan.shift();
       filterQueue(future => future.key !== item.key);
@@ -496,7 +498,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // still owns a slot even after its interval is behind the room target.
     let futureLimit = 2;
     if (startup.verified && startup.response && startup.plan.length === 2 && ledger.cacheSize === 2 &&
-        ledger.active === null && !ledger.jobCount && !demand.size && !ledger.promotedCount &&
+        ledger.active === null && !ledger.jobCount && !ledger.loadCount && !ledger.promotedCount &&
         startup.plan.every(item => ledger.cached(item.key) && !ledger.pinned(cache.get(item.key).permit.key))) {
       const covered = coverage(target);
       if (covered.end !== null && startup.plan.every(item => covered.rows.includes(cache.get(item.key))) &&
@@ -516,7 +518,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     // policy: free its first future once and wait for the new window start.
     const first = startup.plan[0];
     if (futureLimit === 2 && startup.verified && startup.response && startup.plan.length === 2 && ledger.cacheSize === 2 &&
-        ledger.active === null && !ledger.jobCount && !demand.size && !ledger.promotedCount && inside(first, target) &&
+        ledger.active === null && !ledger.jobCount && !ledger.loadCount && !ledger.promotedCount && inside(first, target) &&
         startup.plan.every(item => ledger.cached(item.key) && !ledger.pinned(cache.get(item.key).permit.key))) {
       const covered = coverage(target);
       if (covered.end !== null && startupPolicy().headroomShort(covered.end, target, recovery)) {
@@ -677,7 +679,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   };
   const coverage = (target, checkedRows = null) => {
     const first = startup.verified && startup.response ? [{ ...startup.own, permit: startup.permit }] : [];
-    const rows = (checkedRows ?? [...first, ...cache.values()]).filter(row => row.scope === scope && validInterval(row));
+    const rows = (checkedRows ?? [...first, ...cache.values()]).filter(row => row.scope === ledger.scope && validInterval(row));
     const { start, end, used } = startupPolicy().contiguousCoverage(rows.map(row => ({ start: row.context.frag.start, duration: row.context.frag.duration })), target);
     startup.verifiedStart = start; startup.verifiedEnd = end;
     return { start, end, rows: used.map(index => rows[index]) };
@@ -931,7 +933,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
   };
   const Wrapped = class WarmAheadLoader {
     static relayswarmShadow = true;
-    constructor(cfg) { this.config = cfg; this.inner = new Loader(cfg); this.stats = this.inner.stats; this.context = null; this.token = 0; }
+    constructor(cfg) { this.loaderId = ++loaderCount; this.config = cfg; this.inner = new Loader(cfg); this.stats = this.inner.stats; this.context = null; this.token = 0; }
     load(context, policy, callbacks) {
       this.abort(); this.context = context;
       const terminal = { id: ++loadId, context, callbacks: { ...callbacks }, settled: false };
@@ -1018,10 +1020,10 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       queueMicrotask(pump);
     }
     start(context, policy, callbacks, token) {
-      demand.add(this);
-      if (demand.size + ledger.promotedCount > 1 && ledger.active !== null) cancelJob(rows.get(ledger.active));
+      ledger.startLoad(this.loaderId); loading.set(this.loaderId, this);
+      if (ledger.loadCount + ledger.promotedCount > 1 && ledger.active !== null) cancelJob(rows.get(ledger.active));
       const terminal = this.pendingTerminal;
-      const end = () => { demand.delete(this); queueMicrotask(pump); };
+      const end = () => { ledger.endLoad(this.loaderId); loading.delete(this.loaderId); queueMicrotask(pump); };
       const wrapped = { ...callbacks };
       wrapped.onProgress = (...args) => {
         if (ledger.closed || token !== this.token || !terminal || terminal.settled || this.pendingTerminal !== terminal) return;
@@ -1087,7 +1089,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       const terminal = this.pendingTerminal;
       if (startup.owner === this && startup.terminal === terminal) endStartup('cancelled', 'caller-abort', !destroy && !ledger.closed);
       if (terminal && ledger.demand?.owner === terminal.id) ledger.clearDemand();
-      this.token++; this.originStarted = false; this.cancelReuse?.(); this.releasePending(); demand.delete(this);
+      this.token++; this.originStarted = false; this.cancelReuse?.(); this.releasePending(); ledger.endLoad(this.loaderId); loading.delete(this.loaderId);
       if (terminal) this.stats.aborted = true;
       if (destroy && terminal) { terminal.settled = true; this.pendingTerminal = null; }
       try { if (destroy) this.inner.destroy(); else this.inner.abort(); }
@@ -1114,12 +1116,12 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       if (ledger.closed || !allowed() || !Number.isFinite(time)) return false;
       const currentJobs = jobRows().map(row => [row.key, row]).filter(([, row]) => live(row));
       for (const row of [...currentJobs.map(([, row]) => row), ...cache.values()]) {
-        if (row.scope === scope && inside(row, time)) return true;
+        if (row.scope === ledger.scope && inside(row, time)) return true;
       }
       const latest = ledger.demand;
-      if (!latest || latest.own.scope !== scope || !inside(latest.own, time)) return false;
+      if (!latest || latest.own.scope !== ledger.scope || !inside(latest.own, time)) return false;
       try {
-        const upcoming = latest.rolling ?? next(latest.own.context).map(warmContext).filter(Boolean).filter(item => item.scope === scope).slice(0, 2);
+        const upcoming = latest.rolling ?? next(latest.own.context).map(warmContext).filter(Boolean).filter(item => item.scope === ledger.scope).slice(0, 2);
         const planned = new Map([latest.own, ...upcoming].map(item => [item.key, item]));
         if ((latest.rolling ? upcoming.some(item => !plannedCurrent(item)) :
           upcoming.length !== latest.upcoming.length || upcoming.some((item, i) => !samePosition(item, latest.upcoming[i]))) ||

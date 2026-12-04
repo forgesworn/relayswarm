@@ -50,7 +50,8 @@ const deferred = () => {
  * the body's validity or a rejection with `reject`), `prefetch` (per sn: true, false,
  * "lease" or a list of those answered in turn), `corrupt` (sns whose bodies fail verification), `reserve` (false
  * refuses every reservation), `reuseBudget` (ms), `startupMaxBytes` and
- * `parentMs`. `trace.ops` are the steps; a `progress` op reports `loaded`
+ * `parentMs`. `trace.ops` are the steps; a `play` op loads fragment `sn` at
+ * an optional `level` (0 by default; another level is another scope), a `progress` op reports `loaded`
  * bytes for a request, and a response that arrives at least
  * 2 ms after its request carries measured source timing. Each step records the host calls and
  * player callbacks in order, the counted `allowed` and `next` calls, the
@@ -61,7 +62,7 @@ const deferred = () => {
  * prefetch, target, recovery, commit, onVerified, onReuse or reuseBudget),
  * before it answers, or inside the fake loader's `loaderAbort` before it
  * reports the abort. `act` is "clear", "stop", "abort" (`player`), "play"
- * (`sn`), "disallow", "target" (`value`), "geometry" (fragments from `from`,
+ * (`sn`, optional `level`), "disallow", "target" (`value`), "geometry" (fragments from `from`,
  * default 1, then start `by` seconds later, default 0.5), "mark" (reads
  * `method`, default `work`, from `request`'s warm context) or "throw" (the
  * call throws instead of answering).
@@ -89,9 +90,11 @@ async function record(clock, options, ops, startupPolicy) {
     shiftFrom: Infinity, shift: 0 };
   const fragments = options.fragments ?? 8;
   const size = (sn) => options.sizes?.[sn] ?? BODY;
-  const context = (sn) => ({ url: `${ORIGIN}s${sn}.m4s`, responseType: "arraybuffer",
-    frag: { sn, cc: 0, level: 0, type: "main", start: sn * 2 + (sn >= state.shiftFrom ? state.shift : 0), duration: options.durations?.[sn] ?? 2,
-      url: `${ORIGIN}s${sn}.m4s`, baseurl: `${ORIGIN}index.m3u8` } });
+  // Level 0 keeps the original URLs; another level is another rendition and scope.
+  const fragmentUrl = (sn, level) => `${ORIGIN}${level ? `l${level}/` : ""}s${sn}.m4s`;
+  const context = (sn, level = 0) => ({ url: fragmentUrl(sn, level), responseType: "arraybuffer",
+    frag: { sn, cc: 0, level, type: "main", start: sn * 2 + (sn >= state.shiftFrom ? state.shift : 0), duration: options.durations?.[sn] ?? 2,
+      url: fragmentUrl(sn, level), baseurl: `${ORIGIN}index.m3u8` } });
   const pendingAuth = [], pendingVerify = [], requests = [], players = [], answered = {};
   let pendingCommit = null;
 
@@ -100,7 +103,7 @@ async function record(clock, options, ops, startupPolicy) {
     load(ctx, _policy, callbacks) {
       const request = { id: requests.length, sn: ctx.frag.sn, ctx, callbacks, loader: this, done: false, loadedAt: clock.now };
       requests.push(request); this.request = request;
-      log.push({ load: request.sn, request: request.id });
+      log.push({ load: request.sn, ...(ctx.frag.level ? { level: ctx.frag.level } : {}), request: request.id });
     }
     abort() {
       const request = this.request;
@@ -124,7 +127,7 @@ async function record(clock, options, ops, startupPolicy) {
       if (rule.act === "clear") engine.clear();
       else if (rule.act === "stop") engine.stop();
       else if (rule.act === "abort") players[rule.player].abort();
-      else if (rule.act === "play") play(rule.sn);
+      else if (rule.act === "play") play(rule.sn, rule.level);
       else if (rule.act === "disallow") state.allowed = false;
       else if (rule.act === "target") state.target = rule.value;
       else if (rule.act === "geometry") { state.shiftFrom = rule.from ?? 1; state.shift = rule.by ?? 0.5; }
@@ -151,7 +154,7 @@ async function record(clock, options, ops, startupPolicy) {
     allowed: host("allowed", () => { counts.allowed++; return state.allowed; }),
     next: host("next", (ctx) => {
       counts.next++;
-      return [ctx.frag.sn + 1, ctx.frag.sn + 2].filter((sn) => sn < fragments).map(context);
+      return [ctx.frag.sn + 1, ctx.frag.sn + 2].filter((sn) => sn < fragments).map((sn) => context(sn, ctx.frag.level));
     }),
     authorise: host("authorise", (ctx) => {
       log.push({ authorise: ctx.frag.sn });
@@ -182,8 +185,8 @@ async function record(clock, options, ops, startupPolicy) {
     reuseBudget: host("reuseBudget", () => state.reuseBudget),
   });
 
-  const play = (sn) => {
-    const loader = new engine.Loader({ progressive: false }), ctx = context(sn), id = players.length;
+  const play = (sn, level = 0) => {
+    const loader = new engine.Loader({ progressive: false }), ctx = context(sn, level), id = players.length;
     players.push(loader);
     const report = (name) => (...args) => log.push({ player: id, [name]: sn, ...(name === "onSuccess" ? { bytes: args[0]?.data?.byteLength } : {}) });
     loader.load(ctx, { loadPolicy: { maxLoadTimeMs: options.parentMs ?? 12_000 } },
@@ -215,7 +218,7 @@ async function record(clock, options, ops, startupPolicy) {
     const start = log.length;
     const before = { ...counts };
     switch (op.op) {
-      case "play": play(op.sn); break;
+      case "play": play(op.sn, op.level); break;
       case "respond": respond(op.request, op.outcome ?? "ok"); break;
       case "authorise": settle(pendingAuth, op.sn, ({ ctx, wait }) =>
         op.reject ? wait.reject(new Error("authorise rejected")) : op.refuse ? wait.resolve(null) : wait.resolve(permit(ctx))); break;

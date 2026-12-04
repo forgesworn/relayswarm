@@ -449,6 +449,18 @@
       ]
     },
     {
+      "name": "a load from another rendition during startup clears before the startup target is asked again",
+      "options": {"startup":1.3},
+      "ops": [{"op":"play","sn":0},{"op":"respond","request":0},{"op":"play","sn":1,"level":1},{"op":"respond","request":1},{"op":"advance","ms":100}],
+      "expected": [
+        {"op":"play","log":[{"target":1.3},{"reserve":25165824},{"load":0,"request":0},{"authorise":0},{"reserve":4}],"calls":{"allowed":4,"next":1},"changed":{"queued":2,"active":0,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":0,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"buffering","startupReason":null,"heldObjects":1,"heldBytes":4,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[100,12000]},
+        {"op":"respond","log":[{"verify":0,"bytes":4},{"target":1.3},{"target":1.3},{"authorise":1},{"reserve":8},{"load":1,"request":1}],"calls":{"allowed":7,"next":2},"changed":{"queued":1,"active":1,"trackedObjects":2,"reservationBytes":8,"started":1,"verified":1,"heldObjects":2,"heldBytes":8,"verifiedStart":0,"verifiedEnd":2},"timers":[100,8000,12000]},
+        {"op":"play","log":[{"abort":1},{"player":0,"onAbort":0},{"player":1,"onAbort":1}],"calls":{"allowed":1,"next":1},"changed":{"queued":2,"active":0,"trackedObjects":0,"reservationBytes":0,"cancelled":1,"startupState":"cancelled","startupReason":"cleared","heldObjects":0,"heldBytes":0},"timers":[]},
+        {"op":"respond","log":[{"stale":1}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
+      ]
+    },
+    {
       "name": "a caller abort cancels the startup reservoir",
       "options": {"startup":1.3},
       "ops": [{"op":"play","sn":0},{"op":"abort","player":0},{"op":"respond","request":0},{"op":"advance","ms":100},{"op":"play","sn":1}],

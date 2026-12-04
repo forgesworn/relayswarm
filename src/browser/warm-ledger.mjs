@@ -42,6 +42,9 @@ export function createWarmLedger(startupMaxBytes) {
   // leaves holes as the engine's array did.
   const queue = [];
   let queueEpoch = 0, nextItemId = 1;
+  // The current rendition's scope, and the wrapped loaders with an origin load in flight, in start order.
+  let scope = null;
+  const loads = new Set();
 
   const owns = (id) => rows.has(id) && jobs.get(rows.get(id).key) === id;
   const futureReserved = () => [...jobs.values()].reduce((sum, id) => sum + rows.get(id).reserved, 0);
@@ -68,6 +71,15 @@ export function createWarmLedger(startupMaxBytes) {
     clearDemand() { demand = null; demandId = null; },
     /** Attaches the startup plan to the current demand; the demand keeps its identity. */
     setRolling(plan) { demand.rolling = plan; },
+
+    get scope() { return scope; },
+    set scope(value) { scope = value; },
+    /** A wrapped loader's origin load starts; a loader already loading stays once. */
+    startLoad(id) { loads.add(id); },
+    endLoad(id) { loads.delete(id); },
+    get loadCount() { return loads.size; },
+    /** Loader IDs with an origin load in flight, in start order, as a copy. */
+    loadIds: () => [...loads],
 
     get queueLength() { return queue.length; },
     get queueHead() { return queue[0]; },
