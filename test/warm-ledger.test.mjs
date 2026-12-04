@@ -1,0 +1,148 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DEADLINE_MS, MAX_BYTES, MAX_OBJECTS, MAX_STARTUP_OBJECTS, STARTUP_DEADLINE_MS, createWarmLedger, startupDeadline,
+  validPermitSize } from "../src/browser/warm-ledger.mjs";
+
+test("the warm-ahead limits keep their values", () => {
+  assert.deepEqual([MAX_BYTES, MAX_OBJECTS, MAX_STARTUP_OBJECTS, DEADLINE_MS, STARTUP_DEADLINE_MS],
+    [24 * 1024 * 1024, 3, 4, 8_000, 12_000]);
+});
+
+test("a permit size is a safe integer from one byte to the future cap", () => {
+  for (const size of [1, 4, MAX_BYTES]) assert.equal(validPermitSize(size), true, String(size));
+  for (const size of [0, -1, MAX_BYTES + 1, 1.5, NaN, Infinity, "4", null, undefined, 2 ** 53])
+    assert.equal(validPermitSize(size), false, String(size));
+});
+
+test("the startup deadline is twelve seconds or a shorter positive finite parent deadline", () => {
+  assert.equal(startupDeadline(1_000, 4_000), 5_000);
+  assert.equal(startupDeadline(1_000, 20_000), 13_000);
+  for (const parent of [undefined, null, 0, -5, NaN, Infinity, "4000"]) assert.equal(startupDeadline(1_000, parent), 13_000, String(parent));
+});
+
+test("a job is owned and live until it finishes; a cancelled job is owned but not live", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const id = ledger.startJob("a");
+  assert.equal(ledger.active, id);
+  assert.equal(ledger.jobFor("a"), id);
+  assert.deepEqual([ledger.owns(id), ledger.live(id)], [true, true]);
+  assert.equal(ledger.cancel(id), true);
+  assert.deepEqual([ledger.owns(id), ledger.live(id)], [true, false]);
+  assert.equal(ledger.cancel(id), false, "a cancelled job is not cancelled twice");
+  assert.equal(ledger.finish(id), true);
+  assert.deepEqual([ledger.owns(id), ledger.live(id), ledger.active, ledger.jobFor("a"), ledger.jobCount], [false, false, null, undefined, 0]);
+  assert.equal(ledger.finish(id), false, "a finished job is not finished twice");
+  assert.equal(ledger.cancel(id), false);
+  for (const unknown of [undefined, null, 0, 99]) assert.deepEqual([ledger.owns(unknown), ledger.live(unknown), ledger.finish(unknown)], [false, false, false]);
+});
+
+test("validating is per job and forgotten once the job finishes", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const id = ledger.startJob("a");
+  assert.equal(ledger.validating(id), false);
+  ledger.setValidating(id, true);
+  assert.equal(ledger.validating(id), true);
+  ledger.cancel(id);
+  assert.equal(ledger.validating(id), true, "cancellation keeps the validator's hold");
+  ledger.setValidating(id, false);
+  ledger.finish(id);
+  ledger.setValidating(id, true);
+  assert.equal(ledger.validating(id), false);
+});
+
+test("promotion empties the active slot; finishing a promoted job leaves the promoted set", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const first = ledger.startJob("a");
+  ledger.promote(first);
+  assert.deepEqual([ledger.active, ledger.isPromoted(first), ledger.promotedCount, [...ledger.promotedIds()]], [null, true, 1, [first]]);
+  const second = ledger.startJob("b");
+  assert.equal(ledger.active, second);
+  assert.deepEqual(ledger.jobIds(), [first, second]);
+  ledger.promote(first);
+  assert.equal(ledger.active, second, "promoting a job that is not active leaves the active slot");
+  ledger.finish(first);
+  assert.deepEqual([ledger.isPromoted(first), ledger.promotedCount, ledger.active], [false, 0, second]);
+  ledger.finish(second);
+  assert.equal(ledger.active, null);
+});
+
+test("reservations count only owned jobs and the startup reservoir", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const a = ledger.startJob("a"), b = ledger.startJob("b");
+  ledger.setReserved(a, 10); ledger.setReserved(b, 5); ledger.startupReserved = 100;
+  assert.equal(ledger.reserved(), 115);
+  ledger.cancel(a);
+  assert.equal(ledger.reserved(), 115, "a cancelled job keeps its reservation until it finishes");
+  ledger.finish(a);
+  assert.equal(ledger.reserved(), 105);
+  ledger.setReserved(a, 1_000);
+  assert.equal(ledger.reserved(), 105, "a finished job cannot reserve");
+});
+
+test("the cache counts bytes, evicts oldest first and drops only what it holds", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  ledger.addCached("a", 4, "pa"); ledger.addCached("b", 6, "pb");
+  assert.deepEqual([ledger.cacheBytes, ledger.cacheSize, ledger.cached("a"), ledger.oldestCached()], [10, 2, true, "a"]);
+  assert.equal(ledger.dropCached("z", 4), false);
+  assert.equal(ledger.cacheBytes, 10);
+  // The engine passes the body's length when it drops; the ledger subtracts exactly that.
+  assert.equal(ledger.dropCached("a", 3), true);
+  assert.deepEqual([ledger.cacheBytes, ledger.oldestCached()], [7, "b"]);
+  ledger.addCached("c", 1, "pc");
+  const walked = [];
+  for (const key of ledger.cacheKeys()) { walked.push(key); ledger.dropCached(key, key === "b" ? 6 : 1); }
+  // One byte remains: "a" was dropped with 3 of its recorded 4.
+  assert.deepEqual([walked, ledger.cacheBytes, ledger.cacheSize, ledger.oldestCached()], [["b", "c"], 1, 0, undefined]);
+});
+
+test("bytes fit up to and including both caps", () => {
+  const steady = createWarmLedger(MAX_BYTES);
+  assert.equal(steady.bytesFit(MAX_BYTES, false), true);
+  assert.equal(steady.bytesFit(MAX_BYTES + 1, false), false);
+  steady.addCached("a", 10, "pa");
+  assert.equal(steady.bytesFit(MAX_BYTES - 10, false), true);
+  assert.equal(steady.bytesFit(MAX_BYTES - 9, false), false);
+
+  const startup = createWarmLedger(MAX_BYTES + 100);
+  startup.startupReserved = 150;
+  assert.deepEqual([startup.byteLimit(true), startup.byteLimit(false)], [MAX_BYTES + 100, MAX_BYTES]);
+  // Startup: the reservoir counts against its own allowance, never the future cap.
+  assert.equal(startup.bytesFit(MAX_BYTES - 50, true), true);
+  assert.equal(startup.bytesFit(MAX_BYTES - 49, true), false);
+  assert.equal(startup.bytesFit(MAX_BYTES - 150, false), true);
+  assert.equal(startup.bytesFit(MAX_BYTES - 149, false), false);
+  const job = startup.startJob("j");
+  startup.setReserved(job, 60);
+  // Future bytes stay within the future cap even inside a larger startup allowance.
+  assert.equal(startup.bytesFit(MAX_BYTES - 60, true), false);
+  assert.equal(startup.bytesFit(MAX_BYTES - 110, true), true);
+  assert.equal(startup.bytesFit(MAX_BYTES - 109, true), false);
+});
+
+test("the object limit and the tracked count follow startup", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  assert.deepEqual([ledger.objectLimit(true), ledger.objectLimit(false)], [MAX_STARTUP_OBJECTS, MAX_OBJECTS]);
+  assert.equal(ledger.tracked(null), 0);
+  ledger.addCached("a", 1, "pa");
+  ledger.startJob("b");
+  ledger.startJob("a");
+  assert.equal(ledger.tracked(null), 2, "a key both cached and with a job counts once");
+  assert.equal(ledger.tracked("own"), 3);
+  assert.equal(ledger.tracked("b"), 2);
+});
+
+test("pins count per permit key and release at zero", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  assert.equal(ledger.pinned("p"), false);
+  ledger.pin("p"); ledger.pin("p");
+  ledger.unpin("p");
+  assert.equal(ledger.pinned("p"), true);
+  ledger.unpin("p");
+  assert.equal(ledger.pinned("p"), false);
+  ledger.unpin("p");
+  assert.equal(ledger.pinned("p"), false, "an extra release never leaves a pin");
+  ledger.pin("p");
+  assert.equal(ledger.pinned("p"), true, "a released key pins again from zero");
+  ledger.unpin("p");
+  assert.equal(ledger.pinned("p"), false);
+});

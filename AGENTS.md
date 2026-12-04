@@ -79,6 +79,7 @@ src/browser/peer-budget.mjs    pure peer wait budget arithmetic (the Rust core's
 src/browser/core-budget.mjs    the peer wait budget computed by the Rust core
 src/browser/core-startup.mjs   the warm-ahead startup policy computed by the Rust core
 src/browser/startup-policy.mjs warm-ahead startup reservoir arithmetic (pure; the Rust core's reference)
+src/browser/warm-ledger.mjs    warm-ahead job and cache ledger: membership, bytes, active/promoted jobs, pins, limits (pure)
 src/browser/peer-link.mjs      browser WebRTC peer link
 src/hls-publisher.mjs          Node-only local HLS publisher and signed commitments
 demo/                         runnable publisher/player with consent and local receipts
@@ -154,8 +155,9 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   `budget.rs`), `npm run test:proto` and `cargo test`. A change to
   `startup-policy.mjs` needs the same change in `startup.rs`, `npm run proto:startup`,
   `npm run proto:warm`, `npm run core:wasm`, `npm run test:proto`, `npm run test:swarm:core` and `cargo test`.
-  A change to `warm-ahead.mjs` that alters what its host or player sees in the
-  scripted traces needs `npm run proto:warm`, a reviewed trace diff and `npm run test:proto`.
+  A change to `warm-ahead.mjs` or `warm-ledger.mjs` that alters what its host or player sees in the
+  scripted traces needs `npm run proto:warm`, a reviewed trace diff and `npm run test:proto`;
+  the ledger's invariants are in `test/warm-ledger.test.mjs`.
   It must match the JavaScript verifier on every vector; change the JavaScript,
   regenerate the vectors, then make Rust agree. Its toolchain is pinned in
   `core/rust-toolchain.toml`; reuse `core/target/`.
