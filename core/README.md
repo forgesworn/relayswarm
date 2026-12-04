@@ -211,6 +211,11 @@ attempt on the holder the latest `choose` or `hinted` returned, as the
 WebAssembly bridge does; a call that finds no holder clears it, and each
 result begins at most once. `default_transfer_settings()` and `link_limits()`
 return the core's values.
+The peer wait budget is six plain functions (`budget_percentile`,
+`origin_recovery_reserve_ms`, `duration_ms_of`, `sustainable_wait`,
+`buffered_peer_budget` and `unattached_peer_budget`); through the C ABI
+their doubles cross as text, so NaN and infinities survive, and
+`cargo test` replays every budget vector through it.
 
 `cargo test` runs the shared vectors and every recorded link trace through
 the facade, and replays a scripted transfer and a piece range exchange through
@@ -220,9 +225,9 @@ library, compile the handwritten facades with a small program and check every
 vector, every link trace, one transfer and a piece range exchanged between two
 links, that a full send buffer holds the range's data until a drain, that the
 channel's open and reliable flags change what the link sends and how an abort
-ends, and every seeded selection and discovery sequence that
+ends, every seeded selection and discovery sequence that
 `npm run proto:traces` records from the JavaScript (the script records them
-first if they are missing); CI runs both on Linux. The Kotlin check compiles
+first if they are missing) and every peer budget vector; CI runs both on Linux. The Kotlin check compiles
 the thin JNI shim with the host C compiler and JDK.
 
 `npm run build:ffi:apple` packages the facade for Apple platforms as the

@@ -588,3 +588,19 @@ fun playerHint(supply: PlayerSupply): PlayerCommand {
     val hint = objectValue(value["hint"]).let { PlayerSupplyHint(stringValue(it["rendition"]), u32(it["eligible_holders"]), doubleOrNull(it["projected_ms"])) }
     return PlayerCommand.PlayerHint(hint)
 }
+
+// The peer wait budget (peer-budget.mjs): values read from the player in,
+// milliseconds out. Positions and durations are seconds. NaN and infinities
+// follow JavaScript.
+data class SustainableWait(val originRecoveryMs: Double?, val sustainableMs: Double)
+data class BufferedBudget(val uncappedMs: Double, val budgetMs: Double)
+fun budgetPercentile(values: List<Double>, fraction: Double): Double? = call("budget_percentile", mapOf("values" to values, "fraction" to fraction))?.let(::doubleValue)
+fun originRecoveryReserveMs(reserveMs: Double, originP90: Double?): Double = doubleValue(call("origin_recovery_reserve_ms", mapOf("reserve_ms" to reserveMs, "origin_p90" to originP90)))
+fun durationMsOf(duration: Double?): Double? = call("duration_ms_of", mapOf("duration" to duration))?.let(::doubleValue)
+fun sustainableWait(durationMs: Double?, originP90: Double?): SustainableWait =
+    objectValue(call("sustainable_wait", mapOf("duration_ms" to durationMs, "origin_p90" to originP90))).let { SustainableWait(doubleOrNull(it["origin_recovery_ms"]), doubleValue(it["sustainable_ms"])) }
+fun bufferedPeerBudget(playableEnd: Double, currentTime: Double, originReserveMs: Double, originFallbackMs: Double, sustainableMs: Double): BufferedBudget =
+    objectValue(call("buffered_peer_budget", mapOf("playable_end" to playableEnd, "current_time" to currentTime, "origin_reserve_ms" to originReserveMs,
+        "origin_fallback_ms" to originFallbackMs, "sustainable_ms" to sustainableMs))).let { BufferedBudget(doubleValue(it["uncapped_ms"]), doubleValue(it["budget_ms"])) }
+fun unattachedPeerBudget(originFallbackMs: Double, sustainableMs: Double): Double =
+    doubleValue(call("unattached_peer_budget", mapOf("origin_fallback_ms" to originFallbackMs, "sustainable_ms" to sustainableMs)))

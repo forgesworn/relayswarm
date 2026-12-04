@@ -3,8 +3,9 @@
 // with a small program and check its answers: every shared commitment vector,
 // one transfer from a holder and origin, a piece range exchanged between two
 // peer links, the link's channel-state calls, every recorded peer link trace,
-// and the seeded peer selection and neighbour discovery sequences that
-// `npm run proto:traces` records from the JavaScript. Swift needs swiftc;
+// the seeded peer selection and neighbour discovery sequences that
+// `npm run proto:traces` records from the JavaScript, and every peer wait
+// budget vector. Swift needs swiftc;
 // Kotlin needs a C compiler, kotlinc and a JDK.
 //
 //   node scripts/ffi-smoke.mjs swift|kotlin
@@ -51,6 +52,7 @@ const traceBytes = ({ len, seed }) => Uint8Array.from({ length: len }, (_, index
 
 const vectors = JSON.parse(readFileSync(join(core, "vectors/commitments.json"), "utf8"));
 const traces = JSON.parse(readFileSync(join(core, "vectors/link-traces.json"), "utf8")).traces;
+const budgets = JSON.parse(readFileSync(join(core, "vectors/peer-budget.json"), "utf8")).cases;
 const EPOCH = 1_792_000_000_000;
 
 // Recorded from the JavaScript into core/target, so they are regenerated here
@@ -168,6 +170,11 @@ function input() {
     for (const op of sequence.ops) lines.push(discoveryStep(op, (now += op.op === "advance" ? op.ms : 0)));
     lines.push("discovered");
   }
+  // Doubles as JavaScript prints them, which Swift and Kotlin parse, NaN and
+  // infinities included; "-" is null, or an empty list.
+  const budgetField = (value) => value === null ? "-" : Array.isArray(value) ? (value.length ? value.join(",") : "-") : String(value);
+  for (const { fn, input: args } of budgets) lines.push(`budget ${fn} ${Object.values(args).map(budgetField).join(" ")}`);
+  lines.push("budgeted");
   return `${lines.join("\n")}\n`;
 }
 
@@ -290,12 +297,34 @@ function checkSelection(results) {
   return selections.reduce((sum, sequence) => sum + sequence.ops.length, 0);
 }
 
+// The budget vectors' encoding: "NaN", "Infinity" and "-Infinity" stand for
+// themselves. Numbers compare by value, so -0 equals 0, as JSON writes it.
+const budgetNumber = (value) => value === "NaN" ? NaN : value === "Infinity" ? Infinity : value === "-Infinity" ? -Infinity : value;
+function sameBudget(got, expected) {
+  if (got === null || expected === null) return got === expected;
+  if (typeof expected === "object") {
+    return typeof got === "object" && Object.keys(got).length === Object.keys(expected).length
+      && Object.keys(expected).every((key) => key in got && sameBudget(got[key], expected[key]));
+  }
+  const a = budgetNumber(got), b = budgetNumber(expected);
+  return typeof a === "number" && (a === b || (Number.isNaN(a) && Number.isNaN(b)));
+}
+
+function checkBudget(outputs) {
+  assert.equal(outputs.length, budgets.length, "one result per budget vector");
+  const differences = budgets.flatMap((entry, index) => sameBudget(outputs[index], entry.expected) ? []
+    : [`${entry.fn} ${JSON.stringify(entry.input)}\n  expected ${JSON.stringify(entry.expected)}\n  got      ${JSON.stringify(outputs[index])}`]);
+  assert.deepEqual(differences, [], `peer budget differs through ${language}:\n${differences.join("\n")}`);
+  return budgets.length;
+}
+
 function check(output) {
   const results = output.trim().split("\n").map((line) => JSON.parse(line));
   const [first, second, third] = results;
   const links = results.slice(3, 3 + traces.length);
   const selected = checkSelection(results.slice(3 + traces.length, 3 + traces.length + selections.length));
-  const discovered = checkDiscovery(results.slice(3 + traces.length + selections.length));
+  const discovered = checkDiscovery(results.slice(3 + traces.length + selections.length, -1));
+  const budgeted = checkBudget(results.at(-1).budget);
   assert.equal(first.vectors.length, vectors.cases.length);
   const differ = vectors.cases.filter((entry, index) => JSON.stringify(first.vectors[index]) !== JSON.stringify(entry.expected));
   for (const entry of differ) console.error(entry.name, JSON.stringify(first.vectors[vectors.cases.indexOf(entry)]), JSON.stringify(entry.expected));
@@ -327,6 +356,7 @@ function check(output) {
   assert.deepEqual(differences, [], `link traces differ through ${language}:\n${differences.join("\n")}`);
   const steps = traces.reduce((sum, trace) => sum + trace.steps.length, 0);
   console.log(`${label}: ${vectors.cases.length} vectors match; ${traces.length} link traces (${steps} steps) match; transfer ${second.log.join(", ")}; range of ${wanted.length} bytes; ${selections.length} selection sequences (${selected} steps) and ${discoveries.length} discovery sequences (${discovered} steps) match`);
+  console.log(`${label}: ${budgeted} peer budget vectors match`);
 }
 
 // --- build and run -----------------------------------------------------------

@@ -1342,3 +1342,72 @@ pub fn player_hint(supply: PlayerSupply) -> PlayerCommand {
         },
     }
 }
+
+/// The peer wait budget's measured origin recovery time (`None` without a
+/// measurement) and the sustainable peer wait.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SustainableWait {
+    pub origin_recovery_ms: Option<f64>,
+    pub sustainable_ms: f64,
+}
+
+/// The peer wait budget at a buffered playback position: the time ahead less
+/// the origin reserve, and that capped by the fallback and sustainable wait.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BufferedBudget {
+    pub uncapped_ms: f64,
+    pub budget_ms: f64,
+}
+
+// The peer wait budget arithmetic of `peer-budget.mjs`, from
+// `relayswarm_proto::budget`: the shell reads its player and passes the
+// values in. Positions and durations are seconds; everything else is
+// milliseconds. NaN and infinities follow JavaScript.
+
+/// The rounded sample at `fraction` of `values`, or `None` when empty.
+pub fn budget_percentile(values: Vec<f64>, fraction: f64) -> Option<f64> {
+    relayswarm_proto::budget::percentile(&values, fraction)
+}
+
+/// The configured reserve, or the measured p90 origin time with a 25% and
+/// 100 ms margin when that is longer.
+pub fn origin_recovery_reserve_ms(reserve_ms: f64, origin_p90: Option<f64>) -> f64 {
+    relayswarm_proto::budget::origin_recovery_reserve_ms(reserve_ms, origin_p90)
+}
+
+/// A fragment or part duration in milliseconds, or `None` when unusable.
+pub fn duration_ms_of(duration: Option<f64>) -> Option<f64> {
+    relayswarm_proto::budget::duration_ms_of(duration)
+}
+
+/// The sustainable peer wait: the duration less the measured origin recovery.
+pub fn sustainable_wait(duration_ms: Option<f64>, origin_p90: Option<f64>) -> SustainableWait {
+    let (origin_recovery_ms, sustainable_ms) = relayswarm_proto::budget::sustainable_wait(duration_ms, origin_p90);
+    SustainableWait {
+        origin_recovery_ms,
+        sustainable_ms,
+    }
+}
+
+/// The peer wait budget when playback holds a buffered range.
+pub fn buffered_peer_budget(
+    playable_end: f64,
+    current_time: f64,
+    origin_reserve_ms: f64,
+    origin_fallback_ms: f64,
+    sustainable_ms: f64,
+) -> BufferedBudget {
+    let (uncapped_ms, budget_ms) = relayswarm_proto::budget::buffered_peer_budget(&relayswarm_proto::budget::BufferedGeometry {
+        playable_end,
+        current_time,
+        origin_reserve_ms,
+        origin_fallback_ms,
+        sustainable_ms,
+    });
+    BufferedBudget { uncapped_ms, budget_ms }
+}
+
+/// The peer wait budget with no media element.
+pub fn unattached_peer_budget(origin_fallback_ms: f64, sustainable_ms: f64) -> f64 {
+    relayswarm_proto::budget::unattached_peer_budget(origin_fallback_ms, sustainable_ms)
+}

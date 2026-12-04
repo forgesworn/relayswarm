@@ -126,6 +126,27 @@ fun range(field: List<String>) {
 }
 
 fun double(field: String): Double? = if (field == "-") null else field.toDouble()
+// The budget vectors' encoding: NaN and infinities as text, none as null.
+fun budgetNumber(value: Double?): Any? = when {
+    value == null -> null
+    value.isNaN() -> "NaN"
+    value.isInfinite() -> if (value > 0) "Infinity" else "-Infinity"
+    else -> value
+}
+fun budget(field: List<String>): Any? {
+    val n = { index: Int -> double(field[index])!! }
+    return when (field[1]) {
+        "percentile" -> budgetNumber(budgetPercentile(if (field[2] == "-") emptyList() else field[2].split(",").map { it.toDouble() }, n(3)))
+        "originRecoveryReserveMs" -> budgetNumber(originRecoveryReserveMs(n(2), double(field[3])))
+        "durationMsOf" -> budgetNumber(durationMsOf(double(field[2])))
+        "sustainableWait" -> sustainableWait(double(field[2]), double(field[3])).let {
+            mapOf("originRecoveryMs" to budgetNumber(it.originRecoveryMs), "sustainableMs" to budgetNumber(it.sustainableMs)) }
+        "bufferedPeerBudget" -> bufferedPeerBudget(n(2), n(3), n(4), n(5), n(6)).let {
+            mapOf("uncappedMs" to budgetNumber(it.uncappedMs), "budgetMs" to budgetNumber(it.budgetMs)) }
+        "unattachedPeerBudget" -> budgetNumber(unattachedPeerBudget(n(2), n(3)))
+        else -> error("unknown budget function ${field[1]}")
+    }
+}
 fun hexList(field: String): List<String> = if (field == "-") emptyList() else field.split(",")
 
 fun apiChecks() {
@@ -295,6 +316,7 @@ fun main() {
     val steps = mutableListOf<Any?>()
     var selection: SelectionRun? = null
     var discovery: DiscoveryRun? = null
+    val budgets = mutableListOf<Any?>()
     for (line in generateSequence(::readLine)) {
         if (line.isEmpty()) continue
         val field = line.split(" ")
@@ -319,6 +341,8 @@ fun main() {
                 selection.selection.close()
                 selection = null
             }
+            "budget" -> budgets.add(budget(field))
+            "budgeted" -> println(json(mapOf("budget" to budgets)))
             "at" -> at = field[1].toLong()
             "case" -> {
                 val event = text(field[2])!!
