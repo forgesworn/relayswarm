@@ -79,7 +79,7 @@ src/browser/peer-budget.mjs    pure peer wait budget arithmetic (the Rust core's
 src/browser/core-budget.mjs    the peer wait budget computed by the Rust core
 src/browser/core-startup.mjs   the warm-ahead startup policy computed by the Rust core
 src/browser/startup-policy.mjs warm-ahead startup reservoir arithmetic (pure; the Rust core's reference)
-src/browser/warm-ledger.mjs    warm-ahead job and cache ledger: membership, bytes, active/promoted jobs, pins, limits, generation, job currency, the latest demand, the queue's order and identity, the rendition scope and in-flight origin loads (pure)
+src/browser/warm-ledger.mjs    warm-ahead job and cache ledger: membership, bytes, active/promoted jobs, pins, limits, generation, job currency, the latest demand, the queue's order and identity, the rendition scope, in-flight origin loads and the pump's guards over them (pure)
 src/browser/peer-link.mjs      browser WebRTC peer link
 src/hls-publisher.mjs          Node-only local HLS publisher and signed commitments
 demo/                         runnable publisher/player with consent and local receipts
