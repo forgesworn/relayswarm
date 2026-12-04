@@ -155,6 +155,24 @@ test("an index write past the end leaves holes, as an array does", () => {
   assert.deepEqual([removed, ledger.queueLength, ids[0], 1 in ids, ids[2]], [undefined, 3, a, false, id]);
 });
 
+test("origin loads count each loader once, in start order, until it ends", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  ledger.startLoad(3); ledger.startLoad(1); ledger.startLoad(3);
+  const ids = ledger.loadIds(); ids.push(9);
+  assert.deepEqual([ledger.loadCount, ledger.loadIds()], [2, [3, 1]]);
+  ledger.endLoad(3); ledger.endLoad(7);
+  assert.deepEqual([ledger.loadCount, ledger.loadIds()], [1, [1]]);
+  ledger.startLoad(3);
+  assert.deepEqual(ledger.loadIds(), [1, 3]);
+});
+
+test("the scope starts empty and holds what is set", () => {
+  const ledger = createWarmLedger(MAX_BYTES);
+  const before = ledger.scope;
+  ledger.scope = "a";
+  assert.deepEqual([before, ledger.scope], [null, "a"]);
+});
+
 test("validating is per job and forgotten once the job finishes", () => {
   const ledger = createWarmLedger(MAX_BYTES);
   const id = ledger.startJob("a");
