@@ -30,17 +30,28 @@ export function createWarmLedger(startupMaxBytes) {
   // cancellation walks jobs in the order they started.
   const cache = new Map(); // fragment key -> { bytes, permitKey }
   const jobs = new Map(); // fragment key -> job ID
-  const rows = new Map(); // job ID -> { key, reserved, cancelled, validating }
+  const rows = new Map(); // job ID -> { key, reserved, cancelled, validating, aborted, revision }
   const promoted = new Set(); // job IDs, in promotion order
   const pins = new Map(); // permit key -> count
-  let nextId = 1, active = null, cacheBytes = 0, startupReserved = 0;
+  let nextId = 1, active = null, cacheBytes = 0, startupReserved = 0, closed = false, generation = 0;
 
   const owns = (id) => rows.has(id) && jobs.get(rows.get(id).key) === id;
   const futureReserved = () => [...jobs.values()].reduce((sum, id) => sum + rows.get(id).reserved, 0);
   const reserved = () => startupReserved + futureReserved();
+  const live = (id) => owns(id) && !rows.get(id).cancelled;
+  // A job the ledger no longer holds either finished after its run, when
+  // nothing asks, or was cancelled first, and cancelling aborts it.
+  const aborted = (id) => rows.get(id)?.aborted ?? true;
   const byteLimit = (buffering) => buffering ? startupMaxBytes : MAX_BYTES;
 
   return {
+    get closed() { return closed; },
+    /** Closes the engine for good. No job is current afterwards. */
+    close() { closed = true; },
+    get generation() { return generation; },
+    /** A clear: work started before it stops being current. */
+    advanceGeneration() { generation++; },
+
     get cacheBytes() { return cacheBytes; },
     get cacheSize() { return cache.size; },
     cached: (key) => cache.has(key),
@@ -62,12 +73,19 @@ export function createWarmLedger(startupMaxBytes) {
     /** Starts a job for `key` and makes it the active one; returns its ID. */
     startJob(key) {
       const id = nextId++;
-      jobs.set(key, id); rows.set(id, { key, reserved: 0, cancelled: false, validating: false });
+      jobs.set(key, id); rows.set(id, { key, reserved: 0, cancelled: false, validating: false, aborted: false, revision: generation });
       active = id;
       return id;
     },
     owns,
-    live: (id) => owns(id) && !rows.get(id).cancelled,
+    live,
+    /** The generation the job started in. */
+    revision: (id) => rows.get(id)?.revision,
+    /** Marks the job's work aborted: it was cancelled, or its body outgrew its permit. */
+    abort(id) { const row = rows.get(id); if (row) row.aborted = true; },
+    aborted,
+    /** Whether the job's work may go on: not aborted, not closed, started in this generation and still live. */
+    jobCurrent: (id) => !aborted(id) && !closed && rows.get(id)?.revision === generation && live(id),
     /** Ends an owned job: it leaves the active slot, the promoted set and its reservation. False if not owned. */
     finish(id) {
       if (!owns(id)) return false;

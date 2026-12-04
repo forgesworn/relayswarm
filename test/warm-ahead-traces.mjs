@@ -45,7 +45,9 @@ const deferred = () => {
  * `steady`, `startup` (a target in seconds enables the startup buffer),
  * `recovery`, `commit` (a scripted startup commit hook), `fragments`,
  * `durations`, `sizes`, `hold` (`{ authorise, verify }`: those calls wait for
- * an op instead of answering at once), `prefetch` (per sn: true, false,
+ * an op instead of answering at once; the `authorise` op answers a permit,
+ * null with `refuse` or a rejection with `reject`, and the `verify` op answers
+ * the body's validity or a rejection with `reject`), `prefetch` (per sn: true, false,
  * "lease" or a list of those answered in turn), `corrupt` (sns whose bodies fail verification), `reserve` (false
  * refuses every reservation), `reuseBudget` (ms), `startupMaxBytes` and
  * `parentMs`. `trace.ops` are the steps; a response that arrives at least
@@ -202,8 +204,9 @@ async function record(clock, options, ops, startupPolicy) {
     switch (op.op) {
       case "play": play(op.sn); break;
       case "respond": respond(op.request, op.outcome ?? "ok"); break;
-      case "authorise": settle(pendingAuth, op.sn, ({ ctx, wait }) => op.refuse ? wait.resolve(null) : wait.resolve(permit(ctx))); break;
-      case "verify": settle(pendingVerify, op.sn, ({ valid, wait }) => wait.resolve(valid)); break;
+      case "authorise": settle(pendingAuth, op.sn, ({ ctx, wait }) =>
+        op.reject ? wait.reject(new Error("authorise rejected")) : op.refuse ? wait.resolve(null) : wait.resolve(permit(ctx))); break;
+      case "verify": settle(pendingVerify, op.sn, ({ valid, wait }) => op.reject ? wait.reject(new Error("verify rejected")) : wait.resolve(valid)); break;
       case "commit": op.accept ? pendingCommit.resolve() : pendingCommit.reject(new Error("refused")); break;
       case "abort": players[op.player].abort(); break;
       case "target": state.target = op.value; break;
