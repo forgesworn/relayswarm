@@ -54,6 +54,7 @@ commitments.
 | `npm run proto:vectors` | Regenerate `core/vectors/commitments.json` (new signatures each run) |
 | `npm run proto:traces` | Write seeded selection/discovery sequences for the Rust tests (`core/target/`) |
 | `npm run proto:budget` | Regenerate `core/vectors/peer-budget.json` (deterministic) |
+| `npm run proto:startup` | Regenerate `core/vectors/startup-policy.json` (deterministic) |
 | `cargo test` (in `core/`) | Rust core tests, including the shared vectors and traces |
 | `npm run core:wasm` | Rebuild `src/browser/relayswarm-core.wasm` from `core/` (paths remapped) |
 | `npm run check:docs` | Links, AI-index format and generated-context freshness |
@@ -75,7 +76,7 @@ src/browser/core-peer-link.mjs PeerLink with its protocol in the Rust core
 src/browser/core-discovery.mjs NeighbourDiscovery with its state in the Rust core
 src/browser/peer-budget.mjs    pure peer wait budget arithmetic (the Rust core's reference)
 src/browser/core-budget.mjs    the peer wait budget computed by the Rust core
-src/browser/startup-policy.mjs warm-ahead startup reservoir arithmetic (pure)
+src/browser/startup-policy.mjs warm-ahead startup reservoir arithmetic (pure; the Rust core's reference)
 src/browser/peer-link.mjs      browser WebRTC peer link
 src/hls-publisher.mjs          Node-only local HLS publisher and signed commitments
 demo/                         runnable publisher/player with consent and local receipts
@@ -84,7 +85,7 @@ src/native-dht-transport.mjs   NativeDhtTransport, HyperDHT wiring
 src/object-transfer.mjs        framing, hashing and object transfer primitives
 poc.mjs                        two-peer WebRTC proof of concept (CLI)
 native-poc.mjs                 two-peer native HyperDHT proof of concept (CLI)
-core/relayswarm-proto/         Rust port: commitments, peer-link protocol, selection, discovery, budget (no I/O)
+core/relayswarm-proto/         Rust port: commitments, peer-link protocol, selection, discovery, budget, startup (no I/O)
 core/vectors/                  JavaScript-generated vectors and link traces both suites check
 test/                          e2e and unit tests
 spikes/                        throwaway measurement code, see spikes/RESULTS.md
@@ -148,7 +149,9 @@ docs/                          NATIVE-TRANSPORT.md, THREAT-MODEL.md, LANDSCAPE.m
   `selection.rs` or `discovery.rs` and both commands.
   A change to `peer-budget.mjs` needs the same change in `budget.rs`,
   `npm run proto:budget`, `npm run core:wasm` (the module's source stamp covers
-  `budget.rs`), `npm run test:proto` and `cargo test`.
+  `budget.rs`), `npm run test:proto` and `cargo test`. A change to
+  `startup-policy.mjs` needs the same change in `startup.rs`, `npm run proto:startup`,
+  `npm run core:wasm`, `npm run test:proto` and `cargo test`.
   It must match the JavaScript verifier on every vector; change the JavaScript,
   regenerate the vectors, then make Rust agree. Its toolchain is pinned in
   `core/rust-toolchain.toml`; reuse `core/target/`.
