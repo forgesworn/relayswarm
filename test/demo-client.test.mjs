@@ -545,6 +545,81 @@ test("operator mode cannot defeat viewer origin kill or grant upload consent", a
   assert.equal(p.fixture.swarms.at(-1).options.mode, "off");
 });
 
+async function holdInitialAdmission(p) {
+  let ticket, release;
+  p.fixture.session.admission = { issuer: "issuer", epoch: "start", challengeEndpoint: "/challenge", ticketEndpoint: "/ticket", verifyEndpoint: "/verify" };
+  p.fixture.fetch = async (url, init) => {
+    if (url === "/session.json") return p.fixture.session;
+    if (url === "/delivery-policy.json") return p.fixture.policy;
+    const result = { ...p.fixture.session.admission, swarmId: p.fixture.session.swarmId, challenge: "challenge", ticket: "initial-ticket", expiresAt: Math.ceil(p.context.Date.now() / 1000) + 300 };
+    if (url === "/ticket" && !ticket) {
+      ticket = init;
+      return new Promise(resolve => { release = () => resolve(result); });
+    }
+    return result;
+  };
+  await p.poll(); p.element("mode").value = "peer-first";
+  return {
+    async held() { for (let i = 0; i < 40 && !release; i++) await Promise.resolve(); assert.ok(release, "expected the initial admission ticket request"); return ticket; },
+    release() { release?.(); },
+  };
+}
+
+test("Start plays synchronously from origin before waiting for the allowance and admission", async () => {
+  const p = await page(); const admission = await holdInitialAdmission(p);
+  try {
+    let releaseAllowance;
+    p.context.navigator.locks.request = (_name, _options, callback) => new Promise(resolve => { releaseAllowance = () => resolve(callback()); });
+    p.element("upload").checked = true;
+    const starting = p.submit();
+    assert.equal(p.fixture.playCalls, 1, "the submit handler must call play before its first await");
+    assert.equal(p.fixture.sourceLoads, 1); assert.equal(p.fixture.requests.filter(({ url }) => url === "/challenge").length, 0);
+    assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "off");
+    p.jumpWithoutTimers(210); p.videoEvent("playing");
+    assert.equal(p.context.window.relaySwarmDemo.report().player.startupMs, 210);
+    releaseAllowance(); await admission.held();
+    assert.equal(await p.poll(), true, "policy stays fresh independently of the held initial ticket");
+    assert.equal(p.fixture.requests.filter(({ url }) => url === "/ticket").length, 1);
+    assert.equal(p.context.window.relaySwarmDemo.report().current.upload, false);
+    admission.release(); await starting;
+    assert.equal(p.fixture.playCalls, 1); assert.equal(p.fixture.sourceLoads, 1);
+    assert.equal(p.fixture.swarms.at(-1).options.ticket, "initial-ticket");
+    assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "peer-first");
+    assert.equal(p.context.window.relaySwarmDemo.report().current.upload, true);
+  } finally { admission.release(); p.close(); }
+});
+
+test("late initial admission cannot defeat origin controls or grant edited upload consent", async (t) => {
+  for (const action of ["viewer origin kill", "operator off", "upload edit"]) await t.test(action, async () => {
+    const p = await page(); const admission = await holdInitialAdmission(p);
+    try {
+      p.element("upload").checked = action !== "upload edit";
+      const starting = p.submit(); const ticket = await admission.held();
+      if (action === "viewer origin kill") {
+        assert.equal(p.element("kill").disabled, false);
+        p.element("kill").click();
+      } else if (action === "operator off") {
+        p.fixture.policy = { ...p.fixture.policy, mode: "off", revision: 1 }; await p.poll();
+        p.fixture.policy = { ...p.fixture.policy, mode: "peer-first", revision: 2 }; await p.poll();
+      } else {
+        p.element("upload").checked = true; p.element("upload").change();
+      }
+      assert.equal(ticket.signal.aborted, true);
+      assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "off");
+      assert.ok(p.fixture.swarms.every(({ options }) => options.mode === "off" && !options.serve));
+      assert.equal(p.element("start").disabled, false);
+      if (action !== "upload edit") assert.equal(p.element("upload").checked, false);
+      if (action === "upload edit") {
+        await p.submit(); assert.equal(p.context.window.relaySwarmDemo.report().current.upload, true);
+      }
+      const current = p.fixture.swarms.at(-1);
+      admission.release(); await starting;
+      assert.equal(p.fixture.swarms.at(-1), current, "a stale completion cannot replace the current delivery configuration");
+      assert.equal(p.fixture.playCalls, 1); assert.equal(p.fixture.sourceLoads, 1);
+    } finally { admission.release(); p.close(); }
+  });
+});
+
 test("field-run URL options reach the loader and the receipt keeps the latest eight session traces", async () => {
   const plain = await page();
   plain.element("mode").value = "peer-first"; await plain.submit();
@@ -629,7 +704,8 @@ test("ICE policy change fences an Apply awaiting its old admission ticket", asyn
     const applying = p.submit(); for (let i = 0; i < 20 && !finishTicket; i++) await Promise.resolve(); assert.ok(finishTicket);
     p.fixture.session.iceTransportPolicy = "relay"; await p.poll();
     hold = false; finishTicket(); await applying;
-    assert.equal(p.fixture.sourceLoads, 0); assert.equal(p.element("upload").checked, false);
+    assert.equal(p.fixture.sourceLoads, 1); assert.equal(p.fixture.playCalls, 1); assert.equal(p.element("upload").checked, false);
+    assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "off");
     await p.submit();
     assert.equal(p.fixture.swarms.at(-1).options.iceTransportPolicy, "relay");
     assert.equal(p.fixture.swarms.at(-1).options.serve, false);
@@ -968,7 +1044,8 @@ test("Apply awaiting a ticket cannot undo a newer hide/resume rejoin barrier", a
   await p.poll(); p.element("mode").value = "peer-first"; p.element("upload").checked = true;
   const applying = p.submit(); for (let i = 0; i < 20 && !finishTicket; i++) await Promise.resolve(); assert.ok(finishTicket);
   p.visibility("hidden"); p.visibility("visible"); hold = false; finishTicket(); await applying; await p.poll();
-  assert.equal(p.fixture.sourceLoads, 0); assert.equal(p.context.window.relaySwarmDemo.report().current, null); assert.equal(p.element("upload").checked, false);
+  assert.equal(p.fixture.sourceLoads, 1); assert.equal(p.fixture.playCalls, 1);
+  assert.equal(p.context.window.relaySwarmDemo.report().current, null); assert.equal(p.element("upload").checked, false);
   await p.submit(); assert.equal(p.fixture.sourceLoads, 1); assert.equal(p.fixture.swarms.at(-1).options.mode, "peer-first"); assert.equal(p.fixture.swarms.at(-1).options.serve, false);
 });
 
@@ -1535,9 +1612,9 @@ test("TURN projection change during initial acquisition fences late completion a
     p.fixture.turnResponse = () => new Promise(resolve => { release = resolve; });
     const applying = p.submit(); await settleTurn(); assert.equal(typeof release, "function");
     p.fixture.session.turnCredentials = { ...turnDescriptor, urlProjection: "tls-tcp" }; await p.poll(); await applying;
-    assert.equal(p.element("upload").checked, false); assert.equal(p.fixture.sourceLoads, 0);
+    assert.equal(p.element("upload").checked, false); assert.equal(p.fixture.sourceLoads, 1); assert.equal(p.fixture.playCalls, 1);
     release(new Response("{}", { headers: { "content-type": "application/json" } })); await settleTurn();
-    assert.equal(p.context.window.relaySwarmDemo.report().current, null); assert.equal(p.turnCalls.length, 1);
+    assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "off"); assert.equal(p.turnCalls.length, 1);
     p.fixture.turnResponse = null; await p.submit(); assert.equal(p.turnCalls.length, 2);
     assert.equal(p.fixture.swarms.at(-1).options.serve, false);
   } finally { p.close(); }
