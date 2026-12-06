@@ -65,6 +65,7 @@ try {
   assert.ok(before.report.player.fragments.some(fragment => fragment.source === "origin"));
   assert.ok(!before.report.controlTimings.records.some(row => row.route === "admissionTicket" && row.outcome === "ok"));
   const mastersBefore = masters;
+  assert.equal(mastersBefore, 1);
   released.resolve();
   await page.waitForFunction(({ mediaTime, presentedFrames }) => {
     const { frame } = window.originStartupWitness, { current } = window.relaySwarmDemo.report();
