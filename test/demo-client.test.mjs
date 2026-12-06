@@ -21,7 +21,7 @@ import { createOperatorControls } from "../demo/operator.mjs";
 
 const bundle = await build({ entryPoints: ["demo/client.mjs"], bundle: true, write: false, format: "esm", plugins: [{ name: "fixture", setup(builder) {
   builder.onResolve({ filter: /^(hls\.js|\.\.\/src\/browser\/hls-swarm\.mjs)$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
-  builder.onLoad({ filter: /.*/, namespace: "fixture" }, (args) => ({ contents: args.path === "hls.js" ? `export default class Hls { static version='fixture'; static Events={MANIFEST_PARSED:'manifest',FRAG_LOADED:'fragment',LEVEL_SWITCHED:'level',LEVEL_UPDATED:'update',ERROR:globalThis.fixture.hlsErrorEvent}; static DefaultConfig=globalThis.fixture.hlsDefaults; static isSupported(){return !globalThis.fixture.nativeHls;} constructor(config){this.config={...Hls.DefaultConfig,...config};this.callbacks=new Map();this.levels=[];this.id=globalThis.fixture.players.length;globalThis.fixture.players.push(this);} on(name,callback){this.callbacks.set(name,callback);} emit(name,data){this.callbacks.get(name==='error'?Hls.Events.ERROR:name)?.('',data);} loadSource(){globalThis.fixture.sourceLoads++;globalThis.fixture.playerOperations.push(['load-source',this.id]);} attachMedia(){} destroy(){this.destroyImpl?.();this.destroyed=true;globalThis.fixture.playerOperations.push(['destroy',this.id]);} stopLoad(){globalThis.fixture.playerOperations.push(['stop',this.id]);} startLoad(){globalThis.fixture.playerOperations.push(['start',this.id]);} recoverMediaError(){globalThis.fixture.playerOperations.push(['recover',this.id]);} }` : `export function createHlsSwarm(options){ const record={options, uploaded:0, tickets:[], lifecycle:new AbortController()}; globalThis.fixture.swarms.push(record); return { stop(){record.stopped=true;record.lifecycle.abort();}, updateTicket(ticket){if(record.stopped||globalThis.fixture.rejectTicketUpdates||globalThis.fixture.disabledSwarm)return false; options.ticket=ticket; record.tickets.push(ticket); return true;}, attach(hls){if(globalThis.fixture.disabledSwarm)return;hls.config.fLoader=options.mode==='off'?undefined:'swarm';}, trace(){return {v:1,capacity:options.traceRequests,dropped:0,rows:[{k:'load',load:globalThis.fixture.swarms.indexOf(record)}]};}, metrics(){return {mode:globalThis.fixture.disabledSwarm?'off':options.mode, disabledReason:globalThis.fixture.disabledSwarm?'no-webrtc':null, serving:!globalThis.fixture.disabledSwarm&&options.serve, bytes:{uploaded:record.uploaded,peerFirst:0},segments:{peerFirstLoaded:0},peers:{connected:0}};} }; }` }));
+  builder.onLoad({ filter: /.*/, namespace: "fixture" }, (args) => ({ contents: args.path === "hls.js" ? `export default class Hls { static version='fixture'; static Events={MANIFEST_PARSED:'manifest',FRAG_LOADED:'fragment',LEVEL_SWITCHED:'level',LEVEL_UPDATED:'update',ERROR:globalThis.fixture.hlsErrorEvent}; static DefaultConfig=globalThis.fixture.hlsDefaults; static isSupported(){return !globalThis.fixture.nativeHls;} constructor(config){this.config={...Hls.DefaultConfig,...config};this.callbacks=new Map();this.levels=[];this.id=globalThis.fixture.players.length;globalThis.fixture.players.push(this);} on(name,callback){this.callbacks.set(name,callback);} emit(name,data){this.callbacks.get(name==='error'?Hls.Events.ERROR:name)?.('',data);} loadSource(){globalThis.fixture.sourceLoads++;globalThis.fixture.playerOperations.push(['load-source',this.id]);} attachMedia(){globalThis.fixture.attachMedia?.(this);} destroy(){this.destroyImpl?.();this.destroyed=true;globalThis.fixture.playerOperations.push(['destroy',this.id]);} stopLoad(){globalThis.fixture.playerOperations.push(['stop',this.id]);} startLoad(){globalThis.fixture.playerOperations.push(['start',this.id]);} recoverMediaError(){globalThis.fixture.playerOperations.push(['recover',this.id]);} }` : `export function createHlsSwarm(options){ const record={options, uploaded:0, tickets:[], lifecycle:new AbortController()}; globalThis.fixture.swarms.push(record); return { stop(){record.stopped=true;record.lifecycle.abort();}, updateTicket(ticket){if(record.stopped||globalThis.fixture.rejectTicketUpdates||globalThis.fixture.disabledSwarm)return false; options.ticket=ticket; record.tickets.push(ticket); return true;}, attach(hls){if(globalThis.fixture.disabledSwarm)return;hls.config.fLoader=options.mode==='off'?undefined:'swarm';}, trace(){return {v:1,capacity:options.traceRequests,dropped:0,rows:[{k:'load',load:globalThis.fixture.swarms.indexOf(record)}]};}, metrics(){return {mode:globalThis.fixture.disabledSwarm?'off':options.mode, disabledReason:globalThis.fixture.disabledSwarm?'no-webrtc':null, serving:!globalThis.fixture.disabledSwarm&&options.serve, bytes:{uploaded:record.uploaded,peerFirst:0},segments:{peerFirstLoaded:0},peers:{connected:0}};} }; }` }));
 } }] });
 async function page(storage = new Map(), { realClock = false, fetchImpl, nativeHls = false, initialTurnCredentials, inlinePolicySession = false, hlsDefaults = ActualHls.DefaultConfig, search = "" } = {}) {
   const elements = new Map(), intervals = [], timers = new Map(), windowEvents = new Map(), documentEvents = new Map();
@@ -35,6 +35,7 @@ async function page(storage = new Map(), { realClock = false, fetchImpl, nativeH
   const videoEvents = new Map();
   const video = { paused: true, currentTime: 0, readyState: 0, error: null,
     addEventListener(name, callback) { videoEvents.set(name, callback); },
+    removeAttribute(name) { delete this[name]; },
     play() { fixture.playCalls++; video.paused = false; return fixture.playImpl ? fixture.playImpl() : Promise.resolve(); },
     pause() { fixture.pauseCalls++; video.paused = true; }, load() { fixture.nativeLoads++; video.error = null; video.readyState = 0; },
     canPlayType: () => nativeHls };
@@ -586,6 +587,48 @@ test("Start plays synchronously from origin before waiting for the allowance and
     assert.equal(p.fixture.swarms.at(-1).options.ticket, "initial-ticket");
     assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "peer-first");
     assert.equal(p.context.window.relaySwarmDemo.report().current.upload, true);
+  } finally { admission.release(); p.close(); }
+});
+
+test("a failed first mount retires the partial player and leaves Start available", async () => {
+  const p = await page(); const admission = await holdInitialAdmission(p);
+  try {
+    p.fixture.attachMedia = () => { p.video.src = "blob:test"; throw new Error("fixture attach failure"); };
+    await p.submit();
+    const failedPlayer = p.fixture.players[0];
+    assert.equal(failedPlayer.destroyed, true);
+    assert.equal(p.video.src, undefined); assert.equal(p.context.window.relaySwarmDemo.report().current, null);
+    assert.equal(p.fixture.swarms[0].stopped, true);
+    assert.equal(p.fixture.playCalls, 0);
+    assert.equal(p.fixture.requests.filter(({ url }) => url === "/challenge").length, 0);
+    assert.equal(p.element("start").disabled, false); assert.equal(p.element("kill").disabled, true);
+    assert.match(p.element("status").textContent, /Playback could not be started/u);
+    failedPlayer.emit("error", { fatal: true, details: "stale" });
+    assert.equal(p.context.window.relaySwarmDemo.report().player.fatalErrors, 0);
+
+    p.fixture.attachMedia = undefined;
+    const retry = p.submit();
+    assert.equal(p.fixture.playCalls, 1);
+    await admission.held(); admission.release(); await retry;
+    assert.equal(p.fixture.players.length, 2);
+    assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "peer-first");
+    assert.equal(p.element("start").textContent, "Apply settings");
+  } finally { admission.release(); p.close(); }
+});
+
+test("a rejected first play keeps its prompt through peer activation until playback starts", async () => {
+  const p = await page(); const admission = await holdInitialAdmission(p);
+  try {
+    p.fixture.playImpl = () => Promise.reject(new Error("fixture play rejection"));
+    const starting = p.submit();
+    await admission.held();
+    assert.equal(p.element("status").textContent, "Press play on the video to begin.");
+    admission.release(); await starting;
+    assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "peer-first");
+    assert.equal(p.element("status").textContent, "Press play on the video to begin.");
+    p.videoEvent("playing");
+    assert.match(p.element("status").textContent, /Verified peer-first/u);
+    assert.equal(p.fixture.playCalls, 1);
   } finally { admission.release(); p.close(); }
 });
 
