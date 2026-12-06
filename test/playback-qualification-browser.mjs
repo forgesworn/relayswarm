@@ -44,15 +44,15 @@ const observationMs = integer("observation-ms", 4000, 30000);
 const firstReadDelayMs = integer("first-read-delay-ms", 1, 9000);
 const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
 const startupTimeoutMs = integer("startup-timeout-ms", 5000, 90000);
-assert.ok(["on", "off"].includes(values["warm-ahead"]), "Invalid --warm-ahead (expected on or off).");
-const warmAhead = values["warm-ahead"] === "on";
+assert.ok(["on", "off", "both"].includes(values["warm-ahead"]), "Invalid --warm-ahead (expected on, off or both).");
+const warmAheadProfiles = values["warm-ahead"] === "both" ? [true, false] : [values["warm-ahead"] === "on"];
 assert.ok(startupTimeoutMs > firstReadDelayMs, "Startup timeout must exceed the injected delay.");
 assert.ok(values.regime?.every(id => REGIMES.some(regime => regime.id === id)) ?? true, "Unknown playback regime.");
 const regimes = REGIMES.filter(regime => !values.regime || values.regime.includes(regime.id));
-const plan = { profile: "loopback", repeats, regimes, warmAhead, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
+const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
-const receipt = {
+const receiptBase = {
   v: 1,
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
@@ -63,9 +63,6 @@ const receipt = {
     accounting: "CDP HTTP media response-body bytes include bytes observed on unfinished requests; excludes transport overhead and TURN",
     mediaTiming: "rendered-frame callback timestamps; 4K share uses observed media time",
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
-  plan,
-  trials: [],
-  failures: [],
 };
 
 function installFrameProbe(sustained4kMs) {
@@ -195,7 +192,7 @@ async function measureHttp(context, page, base) {
   };
 }
 
-async function prepareViewer(browser, viewer, mode, base, injectDelay, signal) {
+async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, warmAhead) {
   const { role } = viewer;
   viewer.context = await browser.newContext();
   viewer.page = await viewer.context.newPage();
@@ -268,7 +265,7 @@ async function captureViewer(viewer) {
     pageErrors: viewer.pageErrors ?? [] };
 }
 
-function validateViewer(result, mode) {
+function validateViewer(result, mode, warmAhead) {
   const peer = mode !== "origin-only";
   assert.ok(result.supportsFrameCallback && result.firstFrame, result.role + " did not produce a rendered frame");
   assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");
@@ -293,7 +290,7 @@ function validateViewer(result, mode) {
   assert.equal(result.nativeErrors.length, 0, result.role + " had native media errors");
 }
 
-async function observeViewer(viewer, mode) {
+async function observeViewer(viewer, mode, warmAhead) {
   await viewer.page.waitForFunction(() => window.playbackQualification?.snapshot().firstFrame ||
     document.querySelector("video").error, undefined, { polling: 50, timeout: startupTimeoutMs });
   await viewer.page.waitForFunction(ms => {
@@ -301,7 +298,7 @@ async function observeViewer(viewer, mode) {
     return probe?.elapsedSinceFirstFrameMs >= ms || document.querySelector("video").error;
   }, observationMs, { polling: 100, timeout: observationMs + 1000 });
   viewer.result = await captureViewer(viewer);
-  validateViewer(viewer.result, mode);
+  validateViewer(viewer.result, mode, warmAhead);
 }
 
 async function closeViewer(viewer, failures) {
@@ -331,7 +328,7 @@ async function closeViewer(viewer, failures) {
   }
 }
 
-async function runTrial(browser, fixture, regime, mode, trial, signal) {
+async function runTrial(browser, fixture, regime, mode, trial, signal, warmAhead) {
   const row = { trial, regime: regime.id, mode, viewers: [], failures: [] };
   const viewers = regime.roles.map(role => ({ role }));
   const operations = [];
@@ -339,11 +336,11 @@ async function runTrial(browser, fixture, regime, mode, trial, signal) {
   try {
     server = await startDemoServer({ mediaDir: fixture.directory, manifest: fixture.manifest, playbackQualification: true,
       iceServers: [], pieceCommitments: true });
-    const setup = await Promise.allSettled(viewers.map(viewer => prepareViewer(browser, viewer, mode, server.base, regime.id === "delayed-first-read", signal)));
+    const setup = await Promise.allSettled(viewers.map(viewer => prepareViewer(browser, viewer, mode, server.base, regime.id === "delayed-first-read", signal, warmAhead)));
     for (const result of setup) if (result.status === "rejected") row.failures.push("Viewer setup: " + result.reason.message);
     if (!row.failures.length) {
       const observed = viewer => {
-        operations.push(observeViewer(viewer, mode).catch(error => row.failures.push(viewer.role + ": " + error.message)));
+        operations.push(observeViewer(viewer, mode, warmAhead).catch(error => row.failures.push(viewer.role + ": " + error.message)));
       };
       const start = async viewer => { await viewer.page.locator("#start").click(); observed(viewer); };
       if (regime.id === "ahead-seeder") {
@@ -383,12 +380,17 @@ async function runTrial(browser, fixture, regime, mode, trial, signal) {
 }
 
 const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualification",
-  receipt.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
-const output = join(runDirectory, "playback-qualification.json");
-const serialise = () => JSON.stringify(receipt, null, 2) + "\n";
-async function save() {
+  receiptBase.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
+const runs = warmAheadProfiles.map(warmAhead => {
+  const name = warmAhead ? "warm-ahead-on" : "warm-ahead-off";
+  const directory = warmAheadProfiles.length > 1 ? join(runDirectory, name) : runDirectory;
+  return { name, directory, output: join(directory, "playback-qualification.json"),
+    receipt: { ...receiptBase, environment: { ...receiptBase.environment }, plan: { ...plan, warmAhead }, trials: [], failures: [] } };
+});
+const serialise = receipt => JSON.stringify(receipt, null, 2) + "\n";
+async function save({ output, receipt }) {
   const staging = output + ".staging";
-  await writeFile(staging, serialise());
+  await writeFile(staging, serialise(receipt));
   await rename(staging, output);
 }
 
@@ -398,13 +400,15 @@ const stop = () => {
   abort.abort();
   browser?.close().catch(() => {});
 };
-await mkdir(runDirectory, { recursive: true });
-await writeFile(output, serialise(), { flag: "wx" });
+for (const { directory, output, receipt } of runs) {
+  await mkdir(directory, { recursive: true });
+  await writeFile(output, serialise(receipt), { flag: "wx" });
+}
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
 try {
   fixture = await createPlaybackQualificationFixture({ durationSeconds: 48, signal: abort.signal });
-  receipt.media = fixture.media;
+  for (const { receipt } of runs) receipt.media = fixture.media;
   abort.signal.throwIfAborted();
   browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
     "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns",
@@ -412,35 +416,46 @@ try {
     "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
   ] });
-  receipt.environment.browserVersion = browser.version();
+  for (const { receipt } of runs) receipt.environment.browserVersion = browser.version();
   for (let trial = 1; trial <= repeats; trial++) {
     for (const [index, regime] of regimes.entries()) {
       // Balance order across repetitions and regimes to reduce warm-host bias.
       const offset = (trial - 1 + index) % MODES.length;
+      const paired = (trial + index) % 2 ? runs : runs.toReversed();
       for (const mode of [...MODES.slice(offset), ...MODES.slice(0, offset)]) {
-        abort.signal.throwIfAborted();
-        const row = await runTrial(browser, fixture, regime, mode, trial, abort.signal);
-        receipt.trials.push(row);
-        await save();
-        console.error("[playback-qualification]", trial, regime.id, mode, row.failures.join(" | ") || "measured");
+        for (const run of paired) {
+          abort.signal.throwIfAborted();
+          const row = await runTrial(browser, fixture, regime, mode, trial, abort.signal, run.receipt.plan.warmAhead);
+          run.receipt.trials.push(row);
+          await save(run);
+          console.error("[playback-qualification]", run.name, trial, regime.id, mode, row.failures.join(" | ") || "measured");
+        }
       }
     }
   }
   const healthyRegimes = new Set(regimes.filter(regime => regime.healthyStart).map(regime => regime.id));
-  if (healthyRegimes.size && !receipt.trials.some(row => row.mode === "origin-only" && !row.failures.length &&
-      healthyRegimes.has(row.regime) && row.viewers.some(viewer => Number.isFinite(viewer.timeTo4kMs)))) {
-    receipt.failures.push("The healthy origin-only control never rendered a 3840×2160 frame.");
+  for (const { receipt } of runs) {
+    if (healthyRegimes.size && !receipt.trials.some(row => row.mode === "origin-only" && !row.failures.length &&
+        healthyRegimes.has(row.regime) && row.viewers.some(viewer => Number.isFinite(viewer.timeTo4kMs)))) {
+      receipt.failures.push("The healthy origin-only control never rendered a 3840×2160 frame.");
+    }
   }
 } catch (error) {
-  receipt.failures.push(error.message);
+  for (const { receipt } of runs) receipt.failures.push(error.message);
 } finally {
-  await browser?.close().catch(error => receipt.failures.push("Browser close: " + error.message));
-  await fixture?.close().catch(error => receipt.failures.push("Media close: " + error.message));
+  const closeFailed = (resource, error) => {
+    for (const { receipt } of runs) receipt.failures.push(resource + " close: " + error.message);
+  };
+  await browser?.close().catch(error => closeFailed("Browser", error));
+  await fixture?.close().catch(error => closeFailed("Media", error));
   process.removeListener("SIGTERM", stop);
   process.removeListener("SIGINT", stop);
-  receipt.finishedAt = new Date().toISOString();
-  receipt.summary = summarizePlaybackQualification(receipt);
-  await save();
+  const finishedAt = new Date().toISOString();
+  for (const run of runs) {
+    run.receipt.finishedAt = finishedAt;
+    run.receipt.summary = summarizePlaybackQualification(run.receipt);
+    await save(run);
+  }
 }
-console.log(JSON.stringify({ receipt: output, execution: receipt.summary.execution }, null, 2));
-process.exitCode = receipt.summary.execution.ok ? 0 : 1;
+for (const { output, receipt } of runs) console.log(JSON.stringify({ receipt: output, execution: receipt.summary.execution }, null, 2));
+process.exitCode = runs.every(({ receipt }) => receipt.summary.execution.ok) ? 0 : 1;

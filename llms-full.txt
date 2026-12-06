@@ -8822,7 +8822,7 @@ run the smoke used in CI or collect more samples on one reference machine.
 ```sh
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000
 npm run test:playback:qualification -- --repeats 20
-npm run test:playback:qualification -- --repeats 20 --warm-ahead off
+npm run test:playback:qualification -- --repeats 20 --warm-ahead both
 npm run test:playback:runtime -- --attempts 3
 ```
 
@@ -8835,8 +8835,10 @@ time to sustained 4K, stalls, dropped frames and verified peer media accepted by
 the player. Chrome records media body bytes received from HTTP, including
 observed partial bodies. The receipt distinguishes failed and incomplete
 requests from completed ones, counts overlap at known byte offsets, and records
-bytes without a known offset separately. Compare runs with warm-ahead on and off to measure speculative origin
-work with other options held fixed. VOD live latency and transport-level wire
+bytes without a known offset separately. Use `--warm-ahead both` to interleave
+the on and off profiles against one encoding, with a separate receipt for each
+profile and the same asset hash. This measures speculative origin work with
+other options held fixed. VOD live latency and transport-level wire
 bytes are unavailable in this fixture.
 
 The initial healthy-cohort targets are p95 first frame within 2,000 ms and a
