@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
-import { summarizePlaybackQualification } from "./playback-qualification-report.mjs";
+import { hasUsableVideoVisibility, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
 
 const MODES = ["origin-only", "peer-first-steady-off", "peer-first-steady-on"];
 const REGIMES = [
@@ -21,9 +21,11 @@ const REGIMES = [
 ];
 const SUSTAINED_4K_MS = 2000;
 const SIMULTANEOUS_START_MS = 250;
+const VIEWPORT = { width: 1280, height: 1440 };
 const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+  headed: { type: "boolean", default: false },
   repeats: { type: "string", default: "3" },
   "warm-ahead": { type: "string", default: "on" },
   regime: { type: "string", multiple: true },
@@ -48,7 +50,9 @@ assert.ok(["on", "off", "both"].includes(values["warm-ahead"]), "Invalid --warm-
 const warmAheadProfiles = values["warm-ahead"] === "both" ? [true, false] : [values["warm-ahead"] === "on"];
 assert.ok(startupTimeoutMs > firstReadDelayMs, "Startup timeout must exceed the injected delay.");
 assert.ok(values.regime?.every(id => REGIMES.some(regime => regime.id === id)) ?? true, "Unknown playback regime.");
-const regimes = REGIMES.filter(regime => !values.regime || values.regime.includes(regime.id));
+const requestedRegimes = values.regime ?? (values.headed ? ["cold"] : null);
+const regimes = REGIMES.filter(regime => !requestedRegimes || requestedRegimes.includes(regime.id));
+assert.ok(!values.headed || regimes.every(regime => regime.roles.length === 1), "Headed Chrome is a single-viewer control. Select cold or delayed-first-read.");
 const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
@@ -57,20 +61,36 @@ const receiptBase = {
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
   source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
-  environment: { platform: platform(), kernel: release(), arch: arch(), browser: "headless Chromium",
+  environment: { platform: platform(), kernel: release(), arch: arch(), browser: `${values.headed ? "headed" : "headless"} Chromium`, viewport: VIEWPORT,
     topology: "single host, loopback origin and Nostr relay, no configured TURN",
     isolation: "new demo server, browser context and media cache per mode; same fixture and browser across modes",
     accounting: "CDP HTTP media response-body bytes include bytes observed on unfinished requests; excludes transport overhead and TURN",
-    mediaTiming: "rendered-frame callback timestamps; 4K share uses observed media time",
+    mediaTiming: "frame submission callback timestamps; 4K share uses observed media time",
+    videoVisibility: "Video viewport intersection and document visibility sampled at Start and capture; frame drops are Chromium pipeline counters.",
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
 function installFrameProbe(sustained4kMs) {
+  function viewportIntersection(rect, { width, height }) {
+    const overlapWidth = Math.max(0, Math.min(width, rect.right) - Math.max(0, rect.left));
+    const overlapHeight = Math.max(0, Math.min(height, rect.bottom) - Math.max(0, rect.top));
+    return rect.width > 0 && rect.height > 0 ? overlapWidth * overlapHeight / (rect.width * rect.height) : 0;
+  }
+  function sampleVisibility(video, startControl) {
+    const viewport = { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight };
+    const rect = video.getBoundingClientRect();
+    return { documentState: document.visibilityState, documentHasFocus: document.hasFocus(), viewport, scrollY: window.scrollY,
+      videoRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      videoCssVisible: getComputedStyle(video).visibility === "visible", videoIntersection: viewportIntersection(rect, viewport),
+      ...(startControl ? { startIntersection: viewportIntersection(startControl.getBoundingClientRect(), viewport) } : {}) };
+  }
   window.addEventListener("click", event => {
-    if (!event.target.closest?.("#start") || window.playbackQualification) return;
+    const startControl = event.target.closest?.("#start");
+    if (!startControl || window.playbackQualification) return;
     const video = document.querySelector("video");
     const start = performance.now();
     const startEpochMs = performance.timeOrigin + start;
+    const visibilityAtClick = sampleVisibility(video, startControl);
     let firstFrame = null, timeTo4kMs = null, timeToSustained4kMs = null;
     let previousMediaTime = null, previous4k = false, fourKRunMs = 0, fourKMediaMs = 0, elapsedMediaMs = 0;
     let waitingSince = null, stalledMs = 0, stalls = 0, presentedFrames = 0;
@@ -91,6 +111,7 @@ function installFrameProbe(sustained4kMs) {
           currentTime: video.currentTime,
           fourKMediaMs, elapsedMediaMs, liveLatencyMs: null, supportsFrameCallback: typeof video.requestVideoFrameCallback === "function" };
       },
+      visibility: () => ({ atClick: visibilityAtClick, atCapture: sampleVisibility(video) }),
     };
     const frame = (now, metadata) => {
       const { width, height, mediaTime } = metadata;
@@ -194,7 +215,7 @@ async function measureHttp(context, page, base) {
 
 async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, warmAhead) {
   const { role } = viewer;
-  viewer.context = await browser.newContext();
+  viewer.context = await browser.newContext({ viewport: VIEWPORT });
   viewer.page = await viewer.context.newPage();
   const { context, page } = viewer;
   page.setDefaultTimeout(startupTimeoutMs);
@@ -250,7 +271,8 @@ async function captureViewer(viewer) {
       ? player.fragments.filter(fragment => fragment.mediaType === "main").reduce((sum, fragment) => sum + fragment.size, 0)
       : null;
     return {
-      ...(window.playbackQualification?.snapshot() ?? {}), engine: player.engine, fatalErrors: player.fatalErrors,
+      ...(window.playbackQualification?.snapshot() ?? {}), visibility: window.playbackQualification?.visibility(),
+      engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
       consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
       mode: metrics?.mode ?? null, disabledReason: metrics?.disabledReason ?? null,
@@ -268,6 +290,7 @@ async function captureViewer(viewer) {
 function validateViewer(result, mode, warmAhead) {
   const peer = mode !== "origin-only";
   assert.ok(result.supportsFrameCallback && result.firstFrame, result.role + " did not produce a rendered frame");
+  if (values.headed) assert.ok(hasUsableVideoVisibility(result.visibility), result.role + " did not keep the video fully in the viewport at both visibility samples");
   assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
@@ -410,7 +433,7 @@ try {
   fixture = await createPlaybackQualificationFixture({ durationSeconds: 48, signal: abort.signal });
   for (const { receipt } of runs) receipt.media = fixture.media;
   abort.signal.throwIfAborted();
-  browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
+  browser = await chromium.launch({ executablePath: values.chrome, headless: !values.headed, args: [
     "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns",
     "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
     "--disable-background-timer-throttling", "--disable-renderer-backgrounding",

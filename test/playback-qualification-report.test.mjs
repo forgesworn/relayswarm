@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { PLAYBACK_MODES, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
 
 const [origin, steadyOff, steadyOn] = PLAYBACK_MODES;
+const visibleVideo = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
 
 function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthyStart: true, sharingRoles: [] }]) {
   const trials = [];
@@ -12,6 +13,7 @@ function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthySta
         trials.push({ trial, regime, mode, failures: [], viewers: roles.map(role => ({
           role, firstFrameMs: 300 + trial * 10, elapsedMediaMs: 5000, fourKMediaMs: 4000, timeTo4kMs: 1000,
           stalledMs: 0, droppedFrames: 1, presentedFrames: 120, totalVideoFrames: 125, fatalErrors: 0, liveLatencyMs: null,
+          visibility: { atClick: { ...visibleVideo }, atCapture: { ...visibleVideo } },
           verifiedPeerBytes: mode === origin ? 0 : 50, consumedMediaBytes: 1000,
           originBodyBytes: 1100, originIncompleteBytes: 100, originOverlappingBodyBytes: 50,
           originRequests: 4, originIncompleteRequests: 1, originFailedRequests: 0, firstOriginRequestMs: 100, firstOriginResponseMs: 200,
@@ -34,6 +36,33 @@ test("summarises nearest-rank timing and coverage without turning loopback into 
   assert.deepEqual(cohort.startup[steadyOn].added, { status: "pass", statistic: "p95", limit: 100, observed: 73, withinTarget: true, samples: 20, expected: 20 });
   assert.equal(cohort.quality[steadyOff].liveLatencyMs.status, "not-applicable");
   assert.equal(cohort.sharing[steadyOn].status, "not-applicable");
+});
+
+test("requires visible in-viewport video at both samples on both sides of a drop-rate pair", () => {
+  const record = receipt(20);
+  record.trials.find(({ trial, mode }) => trial === 1 && mode === origin).viewers[0].visibility.atClick.videoIntersection = 0.8;
+  record.trials.find(({ trial, mode }) => trial === 2 && mode === steadyOn).viewers[0].visibility.atCapture.documentState = "hidden";
+  record.trials.find(({ trial, mode }) => trial === 3 && mode === steadyOn).viewers[0].visibility.atCapture.videoCssVisible = false;
+  for (const { mode, viewers } of record.trials) if (mode === steadyOff) delete viewers[0].visibility;
+
+  const { execution, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, true);
+  assert.deepEqual(cohort.againstOrigin[steadyOn].rawDroppedFrameShare, { n: 20, min: 0, p50: 0, p95: 0, max: 0 });
+  assert.equal(cohort.metrics[steadyOff].rawDroppedFrameShare.p95, 1 / 125);
+  assert.deepEqual(cohort.quality[steadyOn].droppedFrameShare,
+    { status: "incomplete", statistic: "p95", limit: 0, observed: 0, withinTarget: true, samples: 17, expected: 20 });
+  assert.deepEqual(cohort.quality[steadyOff].droppedFrameShare,
+    { status: "incomplete", statistic: "p95", limit: 0, observed: null, withinTarget: null, samples: 0, expected: 20 });
+  assert.equal(cohort.startup[steadyOn].added.status, "pass");
+});
+
+test("visible video drop-rate comparisons keep the zero-increase limit", () => {
+  const record = receipt(20);
+  for (const { mode, viewers } of record.trials) if (mode === steadyOn) viewers[0].droppedFrames++;
+  const { cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.equal(cohort.quality[steadyOff].droppedFrameShare.status, "pass");
+  assert.equal(cohort.quality[steadyOn].droppedFrameShare.status, "fail");
+  assert.equal(cohort.quality[steadyOn].droppedFrameShare.observed, 1 / 125);
 });
 
 test("pairs matched trials independently of row order and keeps small samples unqualified", () => {
