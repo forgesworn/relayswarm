@@ -38,14 +38,15 @@ npm run test:playback:runtime -- --attempts 3
 ```
 
 Use `--chrome PATH` for a non-default browser path. The browser command writes
-receipts under `artifacts/playback-qualification/` and exits non-zero on failed
-playback execution. It keeps the failing arms. Receipts identify the source,
+receipts under `artifacts/playback-qualification/` and keeps the failing arms.
+Each viewer must render a frame within the startup deadline and render at least
+90% of the observation window in media time. Receipts identify the source,
 encoded asset and browser, and report start-to-first-rendered-frame, time to 4K,
 time to sustained 4K, stalls, dropped frames and verified peer media accepted by
 the player. Chrome records media body bytes received from HTTP, including
 observed partial bodies. The receipt distinguishes failed and incomplete
-requests from completed ones, and counts overlapping bytes across repeated
-reads. Compare runs with warm-ahead on and off to measure speculative origin
+requests from completed ones, counts overlap at known byte offsets, and records
+bytes without a known offset separately. Compare runs with warm-ahead on and off to measure speculative origin
 work with other options held fixed. VOD live latency and transport-level wire
 bytes are unavailable in this fixture.
 
@@ -61,8 +62,9 @@ The runtime command writes to `artifacts/playback-runtime-qualification/`. It
 runs the real-clock six-MiB cases with committed WASM serially and requires each
 unforced case to invoke the first HTTP range loader within 25 ms and assemble
 the object from verified peer bytes and exact 206 bodies. Two controls force a
-held Worker allocation or a busy callback and check whole-source recovery on
-the original parent and first-byte budgets. Run it while the reference machine
+held Worker allocation or a busy callback. Recovery must pass the reduced
+first-byte budget to the source loader and finish within the original parent
+deadline. Run it while the reference machine
 is otherwise idle, preserve each attempt, and report a missed bound even when
 fallback succeeds. These timings end at the loader call in a Node fixture.
 

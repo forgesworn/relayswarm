@@ -19,7 +19,7 @@ function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthySta
       }
     }
   }
-  return { plan: { profile: "loopback", repeats, regimes }, trials, failures: [] };
+  return { plan: { profile: "loopback", repeats, observationMs: 5000, startupTimeoutMs: 25_000, regimes }, trials, failures: [] };
 }
 
 test("summarises nearest-rank timing and coverage without turning loopback into product acceptance", () => {
@@ -97,6 +97,17 @@ test("an empty run, failed attempt, retry, or absent role cannot qualify a cohor
   }
   assert.equal(cohort.againstOrigin[steadyOn].firstFrameMs.n, 0);
   assert.equal(cohort.startup[steadyOn].added.status, "incomplete");
+});
+
+test("late first frames and playback that freezes after startup fail execution", () => {
+  const record = receipt(1);
+  record.trials[0].viewers[0].firstFrameMs = 25_001;
+  Object.assign(record.trials[1].viewers[0], { elapsedMediaMs: 67, fourKMediaMs: 0 });
+  const { execution } = summarizePlaybackQualification(record);
+  assert.equal(execution.completeAttempts, 1);
+  assert.equal(execution.ok, false);
+  assert.ok(execution.issues.some(issue => issue.includes("first-frame deadline")));
+  assert.ok(execution.issues.some(issue => issue.includes("insufficient rendered media progress")));
 });
 
 test("a plan can tighten timing but cannot elevate the topology or loosen the initial targets", () => {

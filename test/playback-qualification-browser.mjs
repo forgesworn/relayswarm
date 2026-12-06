@@ -160,7 +160,7 @@ async function measureHttp(context, page, base) {
   return startEpochMs => {
     const rangesByPath = new Map();
     let firstOriginRequestMs = null, firstOriginResponseMs = null;
-    let originBodyBytes = 0, originIncompleteBytes = 0, originIncompleteRequests = 0, originFailedRequests = 0;
+    let originBodyBytes = 0, originIncompleteBytes = 0, originUnlocatedBodyBytes = 0, originIncompleteRequests = 0, originFailedRequests = 0;
     for (const load of loads.values()) {
       if (startEpochMs !== undefined) {
         firstOriginRequestMs ??= load.requestEpochMs - startEpochMs;
@@ -173,6 +173,7 @@ async function measureHttp(context, page, base) {
         if (!rangesByPath.has(load.path)) rangesByPath.set(load.path, []);
         rangesByPath.get(load.path).push({ start: load.byteOffset, end: load.byteOffset + load.bodyBytes });
       }
+      if (load.byteOffset === null) originUnlocatedBodyBytes += load.bodyBytes;
       originBodyBytes += load.bodyBytes;
       if (!load.complete) {
         originIncompleteRequests++;
@@ -189,7 +190,7 @@ async function measureHttp(context, page, base) {
         coveredTo = Math.max(coveredTo, end);
       }
     }
-    return { originBodyBytes, originIncompleteBytes, originOverlappingBodyBytes, originRequests: loads.size,
+    return { originBodyBytes, originIncompleteBytes, originOverlappingBodyBytes, originUnlocatedBodyBytes, originRequests: loads.size,
       originIncompleteRequests, originFailedRequests, firstOriginRequestMs, firstOriginResponseMs };
   };
 }
@@ -270,6 +271,7 @@ async function captureViewer(viewer) {
 function validateViewer(result, mode) {
   const peer = mode !== "origin-only";
   assert.ok(result.supportsFrameCallback && result.firstFrame, result.role + " did not produce a rendered frame");
+  assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
   assert.equal(result.warmAheadEnabled, peer && warmAhead, result.role + " warm-ahead mode did not match");
@@ -292,10 +294,12 @@ function validateViewer(result, mode) {
 }
 
 async function observeViewer(viewer, mode) {
+  await viewer.page.waitForFunction(() => window.playbackQualification?.snapshot().firstFrame ||
+    document.querySelector("video").error, undefined, { polling: 50, timeout: startupTimeoutMs });
   await viewer.page.waitForFunction(ms => {
     const probe = window.playbackQualification?.snapshot();
     return probe?.elapsedSinceFirstFrameMs >= ms || document.querySelector("video").error;
-  }, observationMs, { polling: 100, timeout: startupTimeoutMs + observationMs });
+  }, observationMs, { polling: 100, timeout: observationMs + 1000 });
   viewer.result = await captureViewer(viewer);
   validateViewer(viewer.result, mode);
 }

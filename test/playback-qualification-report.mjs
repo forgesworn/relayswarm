@@ -8,12 +8,13 @@ const [ORIGIN, STEADY_OFF, STEADY_ON] = PLAYBACK_MODES;
 const DEFAULT_STARTUP_TARGETS = Object.freeze({ firstFrameP95Ms: 2000, maxAddedFirstFrameP95Ms: 100 });
 const MIN_TAIL_SAMPLES = 20;
 const MIN_PEER_SHARE = 0.05;
+const MIN_MEDIA_PROGRESS_SHARE = 0.9;
 const MEDIA_FIELDS = [
   "firstFrameMs", "timeTo4kMs", "timeToSustained4kMs", "stalls", "stalledMs", "droppedFrames", "presentedFrames", "totalVideoFrames",
   "fatalErrors", "fourKMediaMs", "elapsedMediaMs", "liveLatencyMs",
 ];
 const DELIVERY_FIELDS = [
-  "verifiedPeerBytes", "consumedMediaBytes", "uploadedBytes", "originBodyBytes", "originIncompleteBytes", "originOverlappingBodyBytes",
+  "verifiedPeerBytes", "consumedMediaBytes", "uploadedBytes", "originBodyBytes", "originIncompleteBytes", "originOverlappingBodyBytes", "originUnlocatedBodyBytes",
   "originRequests", "originIncompleteRequests", "originFailedRequests", "firstOriginRequestMs", "firstOriginResponseMs",
 ];
 const METRICS = [...MEDIA_FIELDS, ...DELIVERY_FIELDS, "fourKShare", "droppedFrameShare", "verifiedPeerShare"];
@@ -24,7 +25,9 @@ const uniqueNames = values => Array.isArray(values) && values.every(value => typ
 const key = (...parts) => JSON.stringify(parts);
 
 function validatePlan(plan) {
-  if (plan?.profile !== "loopback" || !Number.isSafeInteger(plan.repeats) || plan.repeats < 1 || !Array.isArray(plan.regimes) || !plan.regimes.length) {
+  if (plan?.profile !== "loopback" || !Number.isSafeInteger(plan.repeats) || plan.repeats < 1 ||
+      !Number.isSafeInteger(plan.observationMs) || plan.observationMs <= 0 ||
+      !Number.isSafeInteger(plan.startupTimeoutMs) || plan.startupTimeoutMs <= 0 || !Array.isArray(plan.regimes) || !plan.regimes.length) {
     throw new TypeError("Expected a loopback plan with positive repeats and at least one regime");
   }
   if (!uniqueNames(plan.regimes.map(regime => regime?.id))) throw new TypeError("Expected unique regime IDs");
@@ -169,9 +172,13 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
           }
           const values = valuesOf(viewer);
           attemptSamples.set(role, values);
-          if (REQUIRED.some(name => values[name] === null) || values.elapsedMediaMs <= 0 || values.presentedFrames <= 0 ||
+          if (REQUIRED.some(name => values[name] === null) || values.presentedFrames <= 0 ||
               values.fourKShare === null || values.droppedFrameShare === null || values.fatalErrors > 0) {
             issues.push(`${id}: incomplete playback or fatal error for ${role}`);
+          }
+          if (values.firstFrameMs !== null && values.firstFrameMs > plan.startupTimeoutMs) issues.push(`${id}: first-frame deadline missed by ${role}`);
+          if (values.elapsedMediaMs !== null && values.elapsedMediaMs < plan.observationMs * MIN_MEDIA_PROGRESS_SHARE) {
+            issues.push(`${id}: insufficient rendered media progress for ${role}`);
           }
           if (mode === ORIGIN && values.verifiedPeerBytes > 0) issues.push(`${id}: origin-only viewer ${role} consumed peer media`);
         }
@@ -190,7 +197,8 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
 
   return {
     profile: plan.profile,
-    thresholds: { ...targets, minimumRepetitions: MIN_TAIL_SAMPLES, minVerifiedPeerShare: MIN_PEER_SHARE },
+    thresholds: { ...targets, minimumRepetitions: MIN_TAIL_SAMPLES, minVerifiedPeerShare: MIN_PEER_SHARE,
+      minObservedMediaProgressShare: MIN_MEDIA_PROGRESS_SHARE },
     execution: { ok: issues.length === 0, expectedAttempts: plan.repeats * plan.regimes.length * PLAYBACK_MODES.length, completeAttempts, issues },
     acceptance: { product: "not-assessed", servingCost: "not-assessed", reason: "Loopback playback and payload measurements do not measure physical devices, public paths, wire egress or cost." },
     cohorts,
