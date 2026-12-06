@@ -327,7 +327,7 @@ byId("settings").addEventListener("submit", async (event) => {
       try { Promise.resolve(video.play()).catch(playRejected); }
       catch { playRejected(); }
     }
-    await uploadBudget.setLimit(submitted.allowance);
+    await uploadBudget.setLimit(submitted.allowance, { signal: applying.controller.signal });
     if (!applyIsCurrent()) return;
     if (tryPeers && peerApplyIsCurrent()) {
       credential = await obtainAdmission(submittedSession, priorCredential, applying.controller.signal);

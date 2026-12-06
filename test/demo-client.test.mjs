@@ -589,6 +589,42 @@ test("Start plays synchronously from origin before waiting for the allowance and
   } finally { admission.release(); p.close(); }
 });
 
+test("cancelled Start cannot persist a queued allowance or start admission", async () => {
+  const storage = new Map(), p = await page(storage);
+  const admission = await holdInitialAdmission(p);
+  const queued = [];
+  try {
+    p.context.navigator.locks.request = (_name, { signal }, callback) => new Promise(resolve => {
+      queued.push({ signal, finish: () => resolve(callback()) });
+    });
+    p.element("allowance").value = "1000000000";
+    p.element("upload").checked = true;
+    const starting = p.submit();
+    assert.equal(queued.length, 1);
+    p.element("allowance").value = "10000000";
+    p.element("allowance").change();
+    assert.equal(queued[0].signal?.aborted, true);
+    // Even if a queued callback runs after cancellation, it has lost authority.
+    queued[0].finish(); await starting;
+    assert.equal(storage.size, 0);
+    assert.equal(p.fixture.requests.filter(({ url }) => url === "/challenge").length, 0);
+    const before = p.context.window.relaySwarmDemo.report();
+    assert.equal(before.current.mode, "off");
+    assert.equal(before.uploadBudget.available, true);
+    assert.equal(before.uploadBudget.revision, 0);
+
+    const applying = p.submit();
+    assert.equal(queued.length, 2); assert.equal(queued[1].signal?.aborted, false);
+    queued[1].finish(); await admission.held(); admission.release(); await applying;
+    const after = p.context.window.relaySwarmDemo.report();
+    assert.equal(after.uploadBudget.limit, 10000000);
+    assert.equal(after.uploadBudget.revision, 1);
+    assert.equal(p.fixture.requests.filter(({ url }) => url === "/challenge").length, 1);
+    assert.equal(after.current.upload, true);
+    assert.equal(p.fixture.playCalls, 1); assert.equal(p.fixture.sourceLoads, 1);
+  } finally { admission.release(); p.close(); }
+});
+
 test("late initial admission cannot defeat origin controls or grant edited upload consent", async (t) => {
   for (const action of ["viewer origin kill", "operator off", "upload edit"]) await t.test(action, async () => {
     const p = await page(); const admission = await holdInitialAdmission(p);
