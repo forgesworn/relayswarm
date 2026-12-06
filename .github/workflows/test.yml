@@ -77,6 +77,28 @@ jobs:
             artifacts/sparse-aac-recovery-browser/*.json
             artifacts/live-restart-browser/**/*.json
 
+  hls-4k-qualification-smoke:
+    if: ${{ !inputs.core_packages }}
+    name: Paired 4K playback smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:playback:qualification:report
+      - run: scripts/ci-install-ffmpeg.sh
+      - run: npx playwright-core install --with-deps chrome
+      - run: npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: hls-4k-playback-qualification
+          path: artifacts/playback-qualification/**/*.json
+
   swift-interop:
     if: ${{ !inputs.core_packages }}
     name: current Swift SDK and browser interoperability

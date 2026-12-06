@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add paired 4K playback qualification for origin-only and two experimental
+  peer configurations on the same HLS asset, and a reference-machine check
+  for the real-clock mixed-transfer setup and HTTP recovery bounds.
+
 - Reconsider a skipped warm future once on an exact HAVE, within its original
   deadline and existing admission limits. Keep at most two metadata-only
   descriptors. If mixed admission declines while the retry is still purely

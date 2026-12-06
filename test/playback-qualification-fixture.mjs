@@ -1,0 +1,70 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const segmentSeconds = 2;
+const frameRate = 30;
+const renditions = [
+  { name: "hd", width: 1280, height: 720, bitrate: 3000000, bandwidth: 3400000 },
+  { name: "uhd", width: 3840, height: 2160, bitrate: 25000000, bandwidth: 27000000 },
+];
+
+function encode({ name, width, height, bitrate }, durationSeconds) {
+  const keyInterval = String(frameRate * segmentSeconds);
+  return ["-hide_banner", "-loglevel", "error",
+    "-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=${frameRate}`,
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+    "-t", String(durationSeconds), "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-b:v", String(bitrate), "-minrate", String(bitrate), "-maxrate", String(bitrate), "-bufsize", String(bitrate * 2),
+    "-x264-params", "nal-hrd=cbr:force-cfr=1", "-g", keyInterval, "-sc_threshold", "0",
+    "-c:a", "aac", "-b:a", "96000", "-f", "hls", "-hls_time", String(segmentSeconds),
+    "-hls_playlist_type", "vod", "-hls_flags", "independent_segments",
+    "-hls_segment_filename", `${name}/segment-%05d.ts`, `${name}/index.m3u8`];
+}
+
+export async function createPlaybackQualificationFixture({ durationSeconds = 48, signal } = {}) {
+  if (!Number.isSafeInteger(durationSeconds) || durationSeconds < 24 || durationSeconds > 120 || durationSeconds % segmentSeconds) {
+    throw new RangeError("Playback fixture duration must be an even number of seconds from 24 to 120.");
+  }
+  const directory = await mkdtemp(join(tmpdir(), "relayswarm-playback-qualification-"));
+  const close = () => rm(directory, { recursive: true, force: true });
+  const manifest = "master.m3u8";
+  try {
+    const { stdout } = await run("ffmpeg", ["-version"], { signal, timeout: 5000 });
+    const sha256 = createHash("sha256");
+    const master = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS", ...renditions.flatMap(({ name, width, height, bandwidth }) => [
+      `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${width}x${height},FRAME-RATE=${frameRate}`,
+      `${name}/index.m3u8`,
+    ])].join("\n") + "\n";
+    await writeFile(join(directory, manifest), master);
+    sha256.update(master);
+    const encodedRenditions = [];
+    for (const rendition of renditions) {
+      const { name } = rendition;
+      await mkdir(join(directory, name));
+      await run("ffmpeg", encode(rendition, durationSeconds), { cwd: directory, signal, timeout: 180000 });
+      const playlist = await readFile(join(directory, name, "index.m3u8"), "utf8");
+      const segments = playlist.split("\n").filter(line => /^segment-\d{5}\.ts$/u.test(line));
+      if (segments.length !== durationSeconds / segmentSeconds) throw new Error(`Unexpected ${name} segment count ${segments.length}.`);
+      sha256.update(playlist);
+      const sizes = [];
+      for (const segment of segments) {
+        const path = join(directory, name, segment);
+        sizes.push((await stat(path)).size);
+        for await (const bytes of createReadStream(path, { signal })) sha256.update(bytes);
+      }
+      encodedRenditions.push({ ...rendition, segments: segments.length, minSegmentBytes: Math.min(...sizes), maxSegmentBytes: Math.max(...sizes) });
+    }
+    const media = { kind: "vod", durationSeconds, segmentSeconds, frameRate, renditions: encodedRenditions,
+      sha256: sha256.digest("hex"), encoder: stdout.split("\n", 1)[0] };
+    return { directory, manifest, media, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

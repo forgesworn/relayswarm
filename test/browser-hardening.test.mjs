@@ -10552,12 +10552,18 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     if (forceScopeExpiry) callbackPause.armed = true;
     const calls = { success: 0, error: 0, abort: 0, timeout: 0 };
     if (logical) demandAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
-    const response = new Promise((resolve, reject) => new f.hls.config.fLoader(f.hlsConfig).load(ctx, f.loaderConfig, {
-      onSuccess: value => { calls.success++; resolve(new Uint8Array(value.data)); },
-      onError: () => { calls.error++; reject(new Error('fixture source error')); },
-      onAbort: () => { calls.abort++; reject(new Error('fixture source abort')); },
-      onTimeout: () => { calls.timeout++; reject(new Error('fixture source timeout')); },
-    }));
+    const demandLoader = new f.hls.config.fLoader(f.hlsConfig);
+    let beforeDemandLoadAtMs;
+    const response = new Promise((resolve, reject) => {
+      const callbacks = {
+        onSuccess: value => { calls.success++; resolve(new Uint8Array(value.data)); },
+        onError: () => { calls.error++; reject(new Error('fixture source error')); },
+        onAbort: () => { calls.abort++; reject(new Error('fixture source abort')); },
+        onTimeout: () => { calls.timeout++; reject(new Error('fixture source timeout')); },
+      };
+      beforeDemandLoadAtMs = performance.now();
+      demandLoader.load(ctx, f.loaderConfig, callbacks);
+    });
     if (forceSetupExpiry) {
       try { await until(() => bridge.workers[0].newRequests?.length > 0); }
       catch (error) {
@@ -10696,8 +10702,9 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       assert.deepEqual(calls, { success: 1, error: 0, abort: 0, timeout: 0 });
       console.log(JSON.stringify({ fixture: 'buffered-mixed-206', outcome: pendingAtTimer ? 'observed-timer-yield' : lateReply ? 'proven-exact-late-rpc' : 'proven-setup-scope', knownFlow, worker,
         setupBudgetMs: 25, enteredAtMs: enteredAt, timer, proofTimeMs: proofTime,
-        setupRpc: pendingAtTimer || lateReply || null, scopeProof, callbackPause: forceScopeExpiry ? callbackPause : null,
-        sourceInvokedAtMs: fallback.invokedAtMs,
+        setupRpc: pendingAtTimer || lateReply || null, scopeProof, heldAllocation: forceSetupExpiry, callbackPause: forceScopeExpiry ? callbackPause : null,
+        sourceInvokedAtMs: fallback.invokedAtMs, sourceCompletedAtMs: fallback.completedAtMs,
+        parentBudgetMs: f.loaderConfig.loadPolicy.maxLoadTimeMs, firstByteBudgetMs: f.loaderConfig.loadPolicy.maxTimeToFirstByteMs,
         remainingLoadMs: fallback.maxLoadTimeMs, remainingTtfbMs: fallback.maxTimeToFirstByteMs,
         wholeDemandGets: 1, originRangeAttempts: attemptedOriginRanges, physicalRangeGets: 0, clientRangeLoads: 0,
         demandPeerRequests: 0, acceptedDemandPeerBytes: 0 }));
@@ -10752,7 +10759,9 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       const calls = f.swarm.trace().rows.filter(row => row.k === 'xfer' && row.load === start.load);
       assert.equal(replay(replayCore, calls), null, 'exclusive ownership survives trace reconstruction');
     } finally { replayCore.retire(); }
-    console.log(JSON.stringify({ fixture: 'buffered-mixed-206', knownFlow, worker, actualClient206BodyBytes: clientBodyBytes, serverSubmitted206Bytes: source, objectBytes: size, acceptedPeerBytes: peer,
+    console.log(JSON.stringify({ fixture: 'buffered-mixed-206', outcome: 'assembled-206', clock: logical ? 'logical' : 'real', knownFlow, worker,
+      beforeDemandLoadAtMs, sourceInvokedAtMs: Math.min(...clientRanges.map(row => row.invokedAtMs)),
+      actualClient206BodyBytes: clientBodyBytes, serverSubmitted206Bytes: source, objectBytes: size, acceptedPeerBytes: peer,
       freshOriginBytes: verifiedOrigin, actualComplete206BodyBytes: source,
       actual206Bodies: ranged.map(({ sent, status, complete }) => ({ bytes: sent, status, complete })),
       priorWholeSourceBytes: requests[0].sent, additionalWholeGets: requests.filter(row => !row.range).length - 1,

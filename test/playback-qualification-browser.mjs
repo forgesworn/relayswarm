@@ -1,0 +1,442 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import { arch, platform, release } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { chromium } from "playwright-core";
+import { startDemoServer } from "../demo/server.mjs";
+import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
+import { summarizePlaybackQualification } from "./playback-qualification-report.mjs";
+
+const MODES = ["origin-only", "peer-first-steady-off", "peer-first-steady-on"];
+const REGIMES = [
+  { id: "cold", roles: ["viewer"], healthyStart: true, sharingRoles: [] },
+  { id: "delayed-first-read", roles: ["viewer"], healthyStart: false, sharingRoles: [] },
+  { id: "simultaneous", roles: ["leader", "joiner"], healthyStart: true, sharingRoles: ["leader", "joiner"] },
+  { id: "ahead-seeder", roles: ["leader", "joiner"], healthyStart: true, sharingRoles: ["leader", "joiner"] },
+];
+const SUSTAINED_4K_MS = 2000;
+const SIMULTANEOUS_START_MS = 250;
+const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
+const { values } = parseArgs({ options: {
+  chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+  repeats: { type: "string", default: "3" },
+  "warm-ahead": { type: "string", default: "on" },
+  regime: { type: "string", multiple: true },
+  "observation-ms": { type: "string", default: "10000" },
+  "first-read-delay-ms": { type: "string", default: "6000" },
+  "seeder-lead-ms": { type: "string", default: "3500" },
+  "startup-timeout-ms": { type: "string", default: "25000" },
+  resultsDir: { type: "string" },
+} });
+function integer(name, min, max) {
+  const value = Number(values[name]);
+  assert.ok(Number.isSafeInteger(value) && value >= min && value <= max, "Invalid --" + name);
+  return value;
+}
+
+const repeats = integer("repeats", 1, 100);
+const observationMs = integer("observation-ms", 4000, 30000);
+const firstReadDelayMs = integer("first-read-delay-ms", 1, 9000);
+const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
+const startupTimeoutMs = integer("startup-timeout-ms", 5000, 90000);
+assert.ok(["on", "off"].includes(values["warm-ahead"]), "Invalid --warm-ahead (expected on or off).");
+const warmAhead = values["warm-ahead"] === "on";
+assert.ok(startupTimeoutMs > firstReadDelayMs, "Startup timeout must exceed the injected delay.");
+assert.ok(values.regime?.every(id => REGIMES.some(regime => regime.id === id)) ?? true, "Unknown playback regime.");
+const regimes = REGIMES.filter(regime => !values.regime || values.regime.includes(regime.id));
+const plan = { profile: "loopback", repeats, regimes, warmAhead, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+const receipt = {
+  v: 1,
+  kind: "relayswarm-playback-qualification",
+  startedAt: new Date().toISOString(),
+  source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
+  environment: { platform: platform(), kernel: release(), arch: arch(), browser: "headless Chromium",
+    topology: "single host, loopback origin and Nostr relay, no configured TURN",
+    isolation: "new demo server, browser context and media cache per mode; same fixture and browser across modes",
+    accounting: "CDP HTTP media response-body bytes include bytes observed on unfinished requests; excludes transport overhead and TURN",
+    mediaTiming: "rendered-frame callback timestamps; 4K share uses observed media time",
+    playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
+  plan,
+  trials: [],
+  failures: [],
+};
+
+function installFrameProbe(sustained4kMs) {
+  window.addEventListener("click", event => {
+    if (!event.target.closest?.("#start") || window.playbackQualification) return;
+    const video = document.querySelector("video");
+    const start = performance.now();
+    const startEpochMs = performance.timeOrigin + start;
+    let firstFrame = null, timeTo4kMs = null, timeToSustained4kMs = null;
+    let previousMediaTime = null, previous4k = false, fourKRunMs = 0, fourKMediaMs = 0, elapsedMediaMs = 0;
+    let waitingSince = null, stalledMs = 0, stalls = 0, presentedFrames = 0;
+    video.addEventListener("waiting", () => {
+      if (firstFrame && !video.seeking && !video.paused && waitingSince === null) {
+        waitingSince = performance.now();
+        stalls++;
+      }
+    });
+    window.playbackQualification = {
+      snapshot() {
+        const current = performance.now();
+        const quality = video.getVideoPlaybackQuality();
+        return { startEpochMs, firstFrame, firstFrameMs: firstFrame?.atMs ?? null, timeTo4kMs, timeToSustained4kMs,
+          elapsedSinceFirstFrameMs: firstFrame ? current - start - firstFrame.atMs : null,
+          stalledMs: stalledMs + (waitingSince === null ? 0 : current - waitingSince),
+          stalls, presentedFrames, droppedFrames: quality.droppedVideoFrames, totalVideoFrames: quality.totalVideoFrames,
+          currentTime: video.currentTime,
+          fourKMediaMs, elapsedMediaMs, liveLatencyMs: null, supportsFrameCallback: typeof video.requestVideoFrameCallback === "function" };
+      },
+    };
+    const frame = (now, metadata) => {
+      const { width, height, mediaTime } = metadata;
+      if (!firstFrame) firstFrame = { atMs: now - start, width, height, mediaTime };
+      if (waitingSince !== null) {
+        stalledMs += Math.max(0, now - waitingSince);
+        waitingSince = null;
+      }
+      presentedFrames = metadata.presentedFrames;
+      const is4k = width >= 3840 && height >= 2160;
+      const intervalMs = previousMediaTime === null ? 0 : Math.max(0, (mediaTime - previousMediaTime) * 1000);
+      elapsedMediaMs += intervalMs;
+      if (is4k) {
+        timeTo4kMs ??= now - start;
+        if (previous4k) {
+          fourKMediaMs += intervalMs;
+          fourKRunMs += intervalMs;
+          if (fourKRunMs >= sustained4kMs) timeToSustained4kMs ??= now - start;
+        }
+      } else fourKRunMs = 0;
+      previousMediaTime = mediaTime;
+      previous4k = is4k;
+      video.requestVideoFrameCallback(frame);
+    };
+    video.requestVideoFrameCallback?.(frame);
+  }, { capture: true });
+}
+
+async function measureHttp(context, page, base) {
+  const client = await context.newCDPSession(page);
+  const loads = new Map();
+  const origin = new URL(base).origin;
+  client.on("Network.requestWillBeSent", ({ requestId, request, timestamp, wallTime }) => {
+    if (request.url.startsWith(origin + "/media/") && MEDIA_BODY.test(request.url)) {
+      loads.set(requestId, { path: new URL(request.url).pathname, timestamp, requestEpochMs: wallTime * 1000,
+        responseEpochMs: null, byteOffset: null, bodyBytes: 0, complete: false, failed: false });
+    }
+  });
+  client.on("Network.responseReceived", ({ requestId, response, timestamp }) => {
+    const load = loads.get(requestId);
+    if (!load) return;
+    load.responseEpochMs = load.requestEpochMs + (timestamp - load.timestamp) * 1000;
+    if (response.status === 200) load.byteOffset = 0;
+    if (response.status === 206) {
+      const range = response.headers["Content-Range"] ?? response.headers["content-range"];
+      const start = /^bytes (\d+)-/u.exec(range)?.[1];
+      if (start !== undefined) load.byteOffset = Number(start);
+    }
+  });
+  client.on("Network.dataReceived", ({ requestId, dataLength }) => {
+    const load = loads.get(requestId);
+    if (load) load.bodyBytes += dataLength;
+  });
+  client.on("Network.loadingFinished", ({ requestId }) => {
+    const load = loads.get(requestId);
+    if (load) load.complete = true;
+  });
+  client.on("Network.loadingFailed", ({ requestId }) => {
+    const load = loads.get(requestId);
+    if (load) load.failed = true;
+  });
+  await client.send("Network.enable");
+  await client.send("Network.setCacheDisabled", { cacheDisabled: true });
+  return startEpochMs => {
+    const rangesByPath = new Map();
+    let firstOriginRequestMs = null, firstOriginResponseMs = null;
+    let originBodyBytes = 0, originIncompleteBytes = 0, originIncompleteRequests = 0, originFailedRequests = 0;
+    for (const load of loads.values()) {
+      if (startEpochMs !== undefined) {
+        firstOriginRequestMs ??= load.requestEpochMs - startEpochMs;
+        if (load.responseEpochMs !== null) {
+          const elapsedMs = load.responseEpochMs - startEpochMs;
+          firstOriginResponseMs = Math.min(firstOriginResponseMs ?? elapsedMs, elapsedMs);
+        }
+      }
+      if (load.byteOffset !== null && load.bodyBytes > 0) {
+        if (!rangesByPath.has(load.path)) rangesByPath.set(load.path, []);
+        rangesByPath.get(load.path).push({ start: load.byteOffset, end: load.byteOffset + load.bodyBytes });
+      }
+      originBodyBytes += load.bodyBytes;
+      if (!load.complete) {
+        originIncompleteRequests++;
+        originIncompleteBytes += load.bodyBytes;
+      }
+      if (load.failed) originFailedRequests++;
+    }
+    let originOverlappingBodyBytes = 0;
+    for (const ranges of rangesByPath.values()) {
+      ranges.sort((left, right) => left.start - right.start);
+      let coveredTo = 0;
+      for (const { start, end } of ranges) {
+        originOverlappingBodyBytes += Math.max(0, Math.min(coveredTo, end) - start);
+        coveredTo = Math.max(coveredTo, end);
+      }
+    }
+    return { originBodyBytes, originIncompleteBytes, originOverlappingBodyBytes, originRequests: loads.size,
+      originIncompleteRequests, originFailedRequests, firstOriginRequestMs, firstOriginResponseMs };
+  };
+}
+
+async function prepareViewer(browser, viewer, mode, base, injectDelay, signal) {
+  const { role } = viewer;
+  viewer.context = await browser.newContext();
+  viewer.page = await viewer.context.newPage();
+  const { context, page } = viewer;
+  page.setDefaultTimeout(startupTimeoutMs);
+  viewer.pageErrors = [];
+  page.on("pageerror", error => {
+    if (viewer.pageErrors.length < 8) viewer.pageErrors.push(error.message);
+  });
+  viewer.http = await measureHttp(context, page, base);
+  if (injectDelay) {
+    viewer.injection = { requestedMs: firstReadDelayMs, appliedMs: null, forwarded: false };
+    await page.route(MEDIA_BODY, async route => {
+      const start = performance.now();
+      try {
+        await delay(firstReadDelayMs, undefined, { signal });
+        viewer.injection.appliedMs = performance.now() - start;
+        await route.continue();
+        viewer.injection.forwarded = true;
+      } catch (error) {
+        // A cancelled provisional origin request can disappear during the hold.
+        viewer.injection.error = error.message;
+      }
+    }, { times: 1 });
+  }
+  await page.addInitScript(installFrameProbe, SUSTAINED_4K_MS);
+  const url = new URL(base);
+  url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
+  url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
+  await page.goto(url.href);
+  await page.waitForFunction(() => window.relaySwarmDemo?.ready());
+  // Expose loopback ICE candidates using fake Chromium media. The demo does not request a real microphone.
+  await page.evaluate(async () => {
+    const media = await navigator.mediaDevices.getUserMedia({ audio: true });
+    for (const track of media.getTracks()) track.stop();
+  });
+  assert.equal(await page.locator("#upload").isChecked(), false, role + " began with upload consent");
+  await page.locator("#mode").selectOption(mode === "origin-only" ? "off" : "peer-first");
+  if (mode !== "origin-only") {
+    await page.locator("#allowance").selectOption("1000000000");
+    await page.locator("#limit").selectOption("1250000");
+    await page.locator("#upload").check();
+  }
+}
+
+async function captureViewer(viewer) {
+  const playback = await viewer.page.evaluate(() => {
+    const report = window.relaySwarmDemo?.report();
+    if (!report) return null;
+    const { player, current, totals } = report;
+    const metrics = current?.metrics;
+    // Accept only complete main-media callbacks led by hls.js. Beyond the retained
+    // window we cannot supply a full denominator.
+    const consumedMediaBytes = player.fragments.length === player.fragmentsLoaded
+      ? player.fragments.filter(fragment => fragment.mediaType === "main").reduce((sum, fragment) => sum + fragment.size, 0)
+      : null;
+    return {
+      ...(window.playbackQualification?.snapshot() ?? {}), engine: player.engine, fatalErrors: player.fatalErrors,
+      errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
+      consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
+      mode: metrics?.mode ?? null, disabledReason: metrics?.disabledReason ?? null,
+      serving: metrics?.serving ?? false, connected: metrics?.peers.connected ?? null,
+      heldBytes: metrics?.bytes.held ?? null, steadyPeerWindow: current?.steadyPeerWindow === true,
+      steadyCounters: metrics?.steadyPeerWindow ?? null, core: metrics?.core.state ?? null,
+      eligibilityCounters: metrics?.peerEligibilityDiagnostics.counters ?? null,
+      warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
+    };
+  });
+  return { role: viewer.role, ...playback, ...viewer.http?.(playback?.startEpochMs), ...(viewer.injection ? { firstReadInjection: { ...viewer.injection } } : {}),
+    pageErrors: viewer.pageErrors ?? [] };
+}
+
+function validateViewer(result, mode) {
+  const peer = mode !== "origin-only";
+  assert.ok(result.supportsFrameCallback && result.firstFrame, result.role + " did not produce a rendered frame");
+  assert.match(result.engine, /^hls\.js /u);
+  assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
+  assert.equal(result.warmAheadEnabled, peer && warmAhead, result.role + " warm-ahead mode did not match");
+  assert.equal(result.steadyPeerWindow, mode === "peer-first-steady-on", result.role + " steady mode did not match");
+  if (!peer) {
+    assert.ok(result.originBodyBytes > 0, result.role + " origin-only control did not account for media bytes");
+    assert.equal(result.verifiedPeerBytes, 0, result.role + " origin-only control accepted peer media");
+  }
+  if (peer) {
+    assert.equal(result.serving, true, result.role + " never retained serving permission");
+    assert.equal(result.core, "ready", result.role + " WASM was not ready");
+  }
+  if (result.firstReadInjection) {
+    const { appliedMs, forwarded, requestedMs } = result.firstReadInjection;
+    assert.ok(forwarded && appliedMs >= requestedMs - 1, result.role + " did not complete the requested first-read hold");
+  }
+  assert.equal(result.pageErrors.length, 0, result.role + " had uncaught page errors");
+  assert.equal(result.fatalErrors, 0, result.role + " had fatal playback errors");
+  assert.equal(result.nativeErrors.length, 0, result.role + " had native media errors");
+}
+
+async function observeViewer(viewer, mode) {
+  await viewer.page.waitForFunction(ms => {
+    const probe = window.playbackQualification?.snapshot();
+    return probe?.elapsedSinceFirstFrameMs >= ms || document.querySelector("video").error;
+  }, observationMs, { polling: 100, timeout: startupTimeoutMs + observationMs });
+  viewer.result = await captureViewer(viewer);
+  validateViewer(viewer.result, mode);
+}
+
+async function closeViewer(viewer, failures) {
+  try {
+    if (!viewer.page || viewer.page.isClosed()) return;
+    if (!viewer.result && viewer.http) viewer.result = await captureViewer(viewer);
+    if (!viewer.result) return;
+    viewer.result.teardown = await viewer.page.evaluate(() => {
+      const demo = window.relaySwarmDemo;
+      if (!demo) return null;
+      const before = demo.report(), hadSwarm = before.current !== null;
+      demo.stop();
+      const after = demo.report(), stopped = hadSwarm ? after.sessions.at(-1)?.metrics : null;
+      return { hadSwarm, active: after.current !== null, loaderRestored: after.loaderRestored,
+        connected: stopped?.peers.connected ?? null, dialling: stopped?.peers.dialling ?? null,
+        relays: stopped?.relays.connected ?? null, heldBytes: stopped?.bytes.held ?? null };
+    });
+    if (viewer.result.teardown?.hadSwarm) {
+      const { active, loaderRestored, connected, dialling, relays, heldBytes } = viewer.result.teardown;
+      assert.ok(!active && loaderRestored && [connected, dialling, relays, heldBytes].every(value => value === 0),
+        viewer.role + " retained swarm resources after stop");
+    }
+  } catch (error) {
+    failures.push(viewer.role + " teardown: " + error.message);
+  } finally {
+    await viewer.context?.close().catch(error => failures.push(viewer.role + " close: " + error.message));
+  }
+}
+
+async function runTrial(browser, fixture, regime, mode, trial, signal) {
+  const row = { trial, regime: regime.id, mode, viewers: [], failures: [] };
+  const viewers = regime.roles.map(role => ({ role }));
+  const operations = [];
+  let server;
+  try {
+    server = await startDemoServer({ mediaDir: fixture.directory, manifest: fixture.manifest, playbackQualification: true,
+      iceServers: [], pieceCommitments: true });
+    const setup = await Promise.allSettled(viewers.map(viewer => prepareViewer(browser, viewer, mode, server.base, regime.id === "delayed-first-read", signal)));
+    for (const result of setup) if (result.status === "rejected") row.failures.push("Viewer setup: " + result.reason.message);
+    if (!row.failures.length) {
+      const observed = viewer => {
+        operations.push(observeViewer(viewer, mode).catch(error => row.failures.push(viewer.role + ": " + error.message)));
+      };
+      const start = async viewer => { await viewer.page.locator("#start").click(); observed(viewer); };
+      if (regime.id === "ahead-seeder") {
+        const [leader, joiner] = viewers;
+        await start(leader);
+        await leader.page.waitForFunction(ms => {
+          const frame = window.playbackQualification?.snapshot().firstFrame;
+          const video = document.querySelector("video");
+          return frame && (video.currentTime - frame.mediaTime) * 1000 >= ms;
+        }, seederLeadMs, { polling: 50 });
+        row.leaderAtJoin = await leader.page.evaluate(() => {
+          const probe = window.playbackQualification.snapshot();
+          const heldBytes = window.relaySwarmDemo.report().current?.metrics.bytes.held;
+          return { advanceMs: (probe.currentTime - probe.firstFrame.mediaTime) * 1000, heldBytes };
+        });
+        if (mode !== "origin-only") assert.ok(row.leaderAtJoin.heldBytes > 0, "Ahead seeder had no held media at join.");
+        await start(joiner);
+      } else {
+        const started = await Promise.allSettled(viewers.map(start));
+        for (const result of started) if (result.status === "rejected") row.failures.push("Viewer start: " + result.reason.message);
+      }
+      await Promise.all(operations);
+      if (regime.id === "simultaneous" && viewers.every(viewer => Number.isFinite(viewer.result?.startEpochMs))) {
+        row.startSpreadMs = Math.abs(viewers[0].result.startEpochMs - viewers[1].result.startEpochMs);
+        assert.ok(row.startSpreadMs <= SIMULTANEOUS_START_MS, "Viewer clicks were more than 250 ms apart.");
+      }
+    }
+  } catch (error) {
+    row.failures.push(error.message);
+  } finally {
+    await Promise.all(operations);
+    await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
+    row.viewers = viewers.map(({ role, result }) => result ?? { role });
+    await server?.close().catch(error => row.failures.push("Server close: " + error.message));
+  }
+  return row;
+}
+
+const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualification",
+  receipt.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
+const output = join(runDirectory, "playback-qualification.json");
+const serialise = () => JSON.stringify(receipt, null, 2) + "\n";
+async function save() {
+  const staging = output + ".staging";
+  await writeFile(staging, serialise());
+  await rename(staging, output);
+}
+
+const abort = new AbortController();
+let browser, fixture;
+const stop = () => {
+  abort.abort();
+  browser?.close().catch(() => {});
+};
+await mkdir(runDirectory, { recursive: true });
+await writeFile(output, serialise(), { flag: "wx" });
+process.once("SIGTERM", stop);
+process.once("SIGINT", stop);
+try {
+  fixture = await createPlaybackQualificationFixture({ durationSeconds: 48, signal: abort.signal });
+  receipt.media = fixture.media;
+  abort.signal.throwIfAborted();
+  browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
+    "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns",
+    "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+    "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+  ] });
+  receipt.environment.browserVersion = browser.version();
+  for (let trial = 1; trial <= repeats; trial++) {
+    for (const [index, regime] of regimes.entries()) {
+      // Balance order across repetitions and regimes to reduce warm-host bias.
+      const offset = (trial - 1 + index) % MODES.length;
+      for (const mode of [...MODES.slice(offset), ...MODES.slice(0, offset)]) {
+        abort.signal.throwIfAborted();
+        const row = await runTrial(browser, fixture, regime, mode, trial, abort.signal);
+        receipt.trials.push(row);
+        await save();
+        console.error("[playback-qualification]", trial, regime.id, mode, row.failures.join(" | ") || "measured");
+      }
+    }
+  }
+  const healthyRegimes = new Set(regimes.filter(regime => regime.healthyStart).map(regime => regime.id));
+  if (healthyRegimes.size && !receipt.trials.some(row => row.mode === "origin-only" && !row.failures.length &&
+      healthyRegimes.has(row.regime) && row.viewers.some(viewer => Number.isFinite(viewer.timeTo4kMs)))) {
+    receipt.failures.push("The healthy origin-only control never rendered a 3840×2160 frame.");
+  }
+} catch (error) {
+  receipt.failures.push(error.message);
+} finally {
+  await browser?.close().catch(error => receipt.failures.push("Browser close: " + error.message));
+  await fixture?.close().catch(error => receipt.failures.push("Media close: " + error.message));
+  process.removeListener("SIGTERM", stop);
+  process.removeListener("SIGINT", stop);
+  receipt.finishedAt = new Date().toISOString();
+  receipt.summary = summarizePlaybackQualification(receipt);
+  await save();
+}
+console.log(JSON.stringify({ receipt: output, execution: receipt.summary.execution }, null, 2));
+process.exitCode = receipt.summary.execution.ok ? 0 : 1;

@@ -31,6 +31,11 @@ const sessions = [], snapshots = [];
 // An out-of-range trace count records nothing rather than disabling peer delivery.
 const fieldOptions = (() => {
   const query = new URLSearchParams(location.search ?? ""), trace = Number(query.get("trace") ?? 0);
+  if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
+    return { multiHolder: true, abrIgnorePeers: true, traceRequests: 0, zeroBudgetPeerRace: true, lateHaveRace: true,
+      sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
+      steadyPeerWindow: query.get("steadyPeerWindow") === "1" };
+  }
   return { multiHolder: query.get("multiHolder") === "1", abrIgnorePeers: query.get("abrIgnorePeers") === "1", traceRequests: Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0 };
 })();
 const swarmTrace = () => fieldOptions.traceRequests && swarm ? { trace: swarm.trace() } : {};
@@ -121,8 +126,14 @@ function configure() {
   const remaining = account.required ? Math.min(budget.remaining, account.available ? account.remaining : 0) : budget.remaining;
   const admissionReady = ownCredentialFresh(session);
   const iceServers = session.turnCredentials ? turnCredentials.servers() : session.iceServers;
-  activeConfig = { mode, upload: byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady, uploadAllowance: allowance, uploadLimit: Number(byId("limit").value), cellular: byId("cellular").checked, ...fieldOptions, startedAtMs: elapsed() };
-  swarm = createHlsSwarm({ mode, coreWasm: "/relayswarm-core.wasm", ...fieldOptions, swarmId: session.swarmId, relays: session.relays, streamEvent: session.streamEvent, delegation: session.delegation, revokedDelegationIds: session.revokedDelegationIds, delegationRevocations: session.delegationRevocations, swarmParts: session.mediaCapabilities?.parts === true, originReserveMs: session.mediaCapabilities?.parts === true ? 500 : 2000,
+  const upload = byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady;
+  const swarmOptions = { ...fieldOptions };
+  if (mode !== "peer-first" || !upload) {
+    if (swarmOptions.warmAhead) swarmOptions.warmAhead = false;
+    if (swarmOptions.steadyPeerWindow) swarmOptions.steadyPeerWindow = false;
+  }
+  activeConfig = { mode, upload, uploadAllowance: allowance, uploadLimit: Number(byId("limit").value), cellular: byId("cellular").checked, ...swarmOptions, startedAtMs: elapsed() };
+  swarm = createHlsSwarm({ mode, coreWasm: "/relayswarm-core.wasm", ...swarmOptions, swarmId: session.swarmId, relays: session.relays, streamEvent: session.streamEvent, delegation: session.delegation, revokedDelegationIds: session.revokedDelegationIds, delegationRevocations: session.delegationRevocations, swarmParts: session.mediaCapabilities?.parts === true, originReserveMs: session.mediaCapabilities?.parts === true ? 500 : 2000,
     getCommitment: async (context, { signal }) => {
       const query = new URLSearchParams({ path: new URL(context.url).pathname, level: String(context.frag.level), sequence: String(context.frag.sn), cc: String(context.frag.cc ?? 0) });
       const mediaContext = segmentMediaContext(context);
