@@ -547,11 +547,13 @@ test("operator mode cannot defeat viewer origin kill or grant upload consent", a
 });
 
 async function holdInitialAdmission(p) {
+  const previousFetch = p.fixture.fetch;
   let ticket, release;
   p.fixture.session.admission = { issuer: "issuer", epoch: "start", challengeEndpoint: "/challenge", ticketEndpoint: "/ticket", verifyEndpoint: "/verify" };
   p.fixture.fetch = async (url, init) => {
     if (url === "/session.json") return p.fixture.session;
     if (url === "/delivery-policy.json") return p.fixture.policy;
+    if (!["/challenge", "/ticket", "/verify"].includes(url)) return previousFetch?.(url, init);
     const result = { ...p.fixture.session.admission, swarmId: p.fixture.session.swarmId, challenge: "challenge", ticket: "initial-ticket", expiresAt: Math.ceil(p.context.Date.now() / 1000) + 300 };
     if (url === "/ticket" && !ticket) {
       ticket = init;
@@ -616,18 +618,30 @@ test("a failed first mount retires the partial player and leaves Start available
   } finally { admission.release(); p.close(); }
 });
 
-test("a rejected first play keeps its prompt through peer activation until playback starts", async () => {
-  const p = await page(); const admission = await holdInitialAdmission(p);
+test("a rejected first play keeps its prompt through peer activation and account actions until playback starts", async () => {
+  const p = await accountPage(); const admission = await holdInitialAdmission(p);
+  const resumeStatus = p.element("resume-status"), originalHint = "Resume reloads the stream from origin if playback stops.";
+  resumeStatus.textContent = originalHint;
   try {
     p.fixture.playImpl = () => Promise.reject(new Error("fixture play rejection"));
     const starting = p.submit();
     await admission.held();
-    assert.equal(p.element("status").textContent, "Press play on the video to begin.");
+    const prompt = resumeStatus.textContent;
+    assert.match(prompt, /Press play on the video to begin/u);
     admission.release(); await starting;
     assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "peer-first");
-    assert.equal(p.element("status").textContent, "Press play on the video to begin.");
-    p.videoEvent("playing");
     assert.match(p.element("status").textContent, /Verified peer-first/u);
+    assert.equal(resumeStatus.textContent, prompt);
+    await p.element("account-connect").click();
+    assert.match(p.element("status").textContent, /Account allowance connected/u);
+    assert.equal(resumeStatus.textContent, prompt);
+    p.fixture.accountFetch = () => { throw new Error("fixture account failure"); };
+    await p.element("account-settings").click();
+    assert.match(p.element("status").textContent, /Account allowance could not be confirmed/u);
+    assert.equal(resumeStatus.textContent, prompt);
+    p.videoEvent("playing");
+    assert.equal(resumeStatus.textContent, originalHint);
+    assert.match(p.element("status").textContent, /Account allowance could not be confirmed/u);
     assert.equal(p.fixture.playCalls, 1);
   } finally { admission.release(); p.close(); }
 });

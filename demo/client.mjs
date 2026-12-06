@@ -42,11 +42,15 @@ const swarmTrace = () => fieldOptions.traceRequests && swarm ? { trace: swarm.tr
 let deliveryPolicy = { mode: null, revision: 0, telemetry: false }, policyUnavailable = true;
 const archivedTotals = { peerFirstBytes: 0, uploaded: 0, peerFirstLoads: 0, sessions: 0 };
 let session, hls, swarm, initialLoader, startRequestedAt = null, stallAt = null, seekAt = null, native = false, playerHasPlayed = false, activeConfig, needsViewerApply = false, suspensionGeneration = 0;
-let accountActionPending = false, pendingSettings, initialPlay, deliveryStatus;
+let accountActionPending = false, pendingSettings, initialPlay;
 const status = (message) => { byId("status").textContent = message; };
-function showDeliveryStatus(message) {
-  deliveryStatus = message;
-  status(initialPlay?.rejected ? "Press play on the video to begin." : message);
+function setResumeStatus(message) {
+  if (initialPlay?.rejected) initialPlay.resumeHint = message;
+  else byId("resume-status").textContent = message;
+}
+function clearInitialPlay() {
+  if (initialPlay?.rejected) byId("resume-status").textContent = initialPlay.resumeHint;
+  initialPlay = undefined;
 }
 const accountBudget = createAccountBudgetClient({ secretKey: admissionKey, origin: location.origin,
   onRevoke() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false; },
@@ -55,14 +59,14 @@ const turnCredentials = createTurnCredentials({ origin: location.origin,
   onRefresh() { if (swarm && activeConfig.mode !== "off" && peerAuthorityFresh(session)) configure(); },
   onUnavailable() {
     cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; byId("upload").checked = false; stopSwarm();
-    showDeliveryStatus("Peer relay credentials unavailable · origin playback; apply settings to rejoin.");
+    status("Peer relay credentials unavailable · origin playback; apply settings to rejoin.");
   },
 });
 const iceTransportPolicy = value => value?.iceTransportPolicy === undefined ? "all" : value.iceTransportPolicy;
 const turnDescriptor = value => normalizeTurnCredentialDescriptor(value?.turnCredentials);
 const turnIdentity = value => JSON.stringify([value?.swarmId, value?.streamEvent?.id, value?.admission?.issuer, value?.admission?.epoch, turnDescriptor(value)?.urlProjection ?? "issued"]);
 const mediaRecovery = createMediaRecovery({ media: video, getHls: () => hls, getSession: () => session, now: elapsed,
-  revokeContribution() { initialPlay = undefined; cancelSettingsApply(); stopSwarm(); byId("mode").value = "off"; byId("upload").checked = false; },
+  revokeContribution() { clearInitialPlay(); cancelSettingsApply(); stopSwarm(); byId("mode").value = "off"; byId("upload").checked = false; },
   status(message) {
     status(message);
     const active = mediaRecovery.active();
@@ -73,9 +77,7 @@ const mediaRecovery = createMediaRecovery({ media: video, getHls: () => hls, get
 
 video.addEventListener("playing", () => {
   playerHasPlayed = true;
-  const showDelivery = initialPlay?.rejected;
-  initialPlay = undefined;
-  if (showDelivery) status(deliveryStatus);
+  clearInitialPlay();
   if (player.firstPlayingAtMs === null) { player.firstPlayingAtMs = elapsed(); player.startupMs = startRequestedAt === null ? null : player.firstPlayingAtMs - startRequestedAt; }
   if (seekAt !== null) { push(player.seekRecoveryMs, elapsed() - seekAt); seekAt = null; }
   if (stallAt !== null) { player.stallMs += elapsed() - stallAt; stallAt = null; }
@@ -129,7 +131,7 @@ function cancelSettingsApply() {
   byId("start").disabled = mediaRecovery.active() || accountActionPending;
   if (swarm && activeConfig.mode === "off" && !mediaRecovery.active()) {
     byId("kill").disabled = true;
-    if (applying.tryPeers) showDeliveryStatus("Origin playback · apply settings to join peers.");
+    if (applying.tryPeers) status("Origin playback · apply settings to join peers.");
   }
 }
 function configure() {
@@ -178,7 +180,7 @@ function configure() {
   const metrics = swarm.metrics();
   const preparingPeers = pendingSettings?.first && pendingSettings.tryPeers;
   byId("kill").disabled = mode === "off" && !preparingPeers;
-  showDeliveryStatus(native ? "Native HLS playback · origin only; peer delivery is unavailable in this browser." : preparingPeers ? "Origin playback · preparing peer delivery." : metrics.mode === "off" && mode !== "off" ? `Origin playback · peer delivery unavailable (${metrics.disabledReason}).` : `${mode === "off" ? "Origin only" : mode === "shadow" ? "Shadow measurement" : "Verified peer-first"} · ${metrics.serving ? "uploading enabled" : "uploading off"}`);
+  status(native ? "Native HLS playback · origin only; peer delivery is unavailable in this browser." : preparingPeers ? "Origin playback · preparing peer delivery." : metrics.mode === "off" && mode !== "off" ? `Origin playback · peer delivery unavailable (${metrics.disabledReason}).` : `${mode === "off" ? "Origin only" : mode === "shadow" ? "Shadow measurement" : "Verified peer-first"} · ${metrics.serving ? "uploading enabled" : "uploading off"}`);
   render();
 }
 function render() {
@@ -309,7 +311,7 @@ function resetFailedStart(submittedMode) {
   native = false;
   startRequestedAt = null;
   player.engine = "pending";
-  initialPlay = undefined;
+  clearInitialPlay();
   // A partially mounted player must not own callbacks, media or peer state on retry.
   const cleanupSteps = [
     () => mediaRecovery.cancel("start-failed"), stopSwarm, () => failedHls?.destroy(),
@@ -357,8 +359,10 @@ byId("settings").addEventListener("submit", async (event) => {
       initialPlay = attempt;
       const playRejected = () => {
         if (initialPlay !== attempt || playerHasPlayed || mediaRecovery.snapshot().attempted) return;
+        const resumeStatus = byId("resume-status");
         attempt.rejected = true;
-        showDeliveryStatus(deliveryStatus);
+        attempt.resumeHint = resumeStatus.textContent;
+        resumeStatus.textContent = "Press play on the video to begin, or use Resume playback to reload from origin.";
       };
       try { Promise.resolve(video.play()).catch(playRejected); }
       catch { playRejected(); }
@@ -394,7 +398,7 @@ byId("settings").addEventListener("submit", async (event) => {
         if (controlFailed && !applying.acquiringTurn && admissionCredential === priorCredential) admissionCredential = null;
         if (controlFailed) byId("upload").checked = false;
         if (!first || activated || activeConfig?.uploadAllowance !== uploadBudget.snapshot().limit || applying.tryPeers) configure();
-        if (controlFailed) showDeliveryStatus(applying.acquiringTurn ? "Peer relay credentials unavailable · origin playback remains available." : "Peer admission unavailable · origin playback remains available.");
+        if (controlFailed) status(applying.acquiringTurn ? "Peer relay credentials unavailable · origin playback remains available." : "Peer admission unavailable · origin playback remains available.");
       }
     }
   }
@@ -407,7 +411,7 @@ for (const id of ["mode", "upload", "allowance", "limit", "cellular"]) byId(id).
 // keep retrying the resource that failed or was suspended in the background.
 byId("resume").addEventListener("click", () => {
   if (!session || startRequestedAt === null || accountActionPending || document.visibilityState !== "visible") return;
-  initialPlay = undefined;
+  clearInitialPlay();
   cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; stopSwarm();
   policyRenewal.resume(); mediaRecovery.cancel("viewer-resume");
   byId("upload").checked = false; byId("telemetry").checked = false;
@@ -490,7 +494,7 @@ byId("download").addEventListener("click", () => {
 function suspendPeerAuthority() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; accountBudget.suspend(); policyRenewal.suspend(); turnCredentials.suspend(); stopSwarm(); }
 window.addEventListener("pagehide", () => { suspendPeerAuthority(); mediaRecovery.cancel("page-hidden"); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { suspendPeerAuthority(); mediaRecovery.cancel("page-hidden"); } else policyRenewal.resume(); });
-window.addEventListener("pageshow", () => { policyRenewal.resume(); if (startRequestedAt !== null && !swarm) { byId("kill").disabled = true; showDeliveryStatus("Peer delivery stopped while this page was inactive. Apply settings to rejoin."); byId("resume-status").textContent = "If playback stopped, use Resume playback to reload the stream from origin. Uploading remains off."; } });
+window.addEventListener("pageshow", () => { policyRenewal.resume(); if (startRequestedAt !== null && !swarm) { byId("kill").disabled = true; status("Peer delivery stopped while this page was inactive. Apply settings to rejoin."); setResumeStatus("If playback stopped, use Resume playback to reload the stream from origin. Uploading remains off."); } });
 window.relaySwarmDemo = { report, stop: () => { cancelSettingsApply(); mediaRecovery.cancel(); stopSwarm(); render(); }, ready: () => Boolean(session), turnLeaseObservation: () => turnCredentials.leaseObservation(), media: video };
 function reportingAvailability(available, message, switchedOff = false) {
   byId("telemetry").disabled = !available;
