@@ -220,8 +220,12 @@ candidate fails the dial rather than publishing empty SDP. Cancellation and
 admission checks retain their existing ownership; this adds no hard timer,
 trickle messages, public option or default change.
 
-The pending glare-reuse correction keeps the existing lower-public-key offer
-when both peers dial simultaneously. The yielding peer may adopt only its
+When both peers dial simultaneously, the lower public key keeps its offer.
+If a newly admitted competing offer arrives at least two seconds after that
+pending offer was sent, the lower-key peer can send the same request once
+with a fresh encrypted envelope. This covers an offer sent before the other
+peer subscribed. The original slot and dial deadline still apply.
+The yielding peer may adopt only its
 still-pending outgoing connection for the winning admitted offer. Native
 operations are serialised and old negotiation/channel callbacks are fenced;
 the same capacity slot and original absolute `dialTimeoutMs` deadline remain.

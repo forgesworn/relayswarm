@@ -11,8 +11,7 @@
 // Rendezvous is RelaySwarm's: presence (kind 24170) and NIP-44 encrypted
 // SDP (kind 24171) over the relays the host page names, under a per-viewer
 // ephemeral key. Once a data channel is open, segment availability travels
-// on the channel, not the relays, so relay load is presence plus one
-// offer/answer pair per connection.
+// on the channel, so relay load is presence and connection signalling.
 //
 // Guarantees the host page can rely on:
 //   - shadow mode keeps the original loader in the playback path.
@@ -47,6 +46,7 @@ import { percentile } from "./peer-budget.mjs";
 export const HLS_SWARM_METRICS_VERSION = 2;
 
 const TRANSPORT = "webrtc";
+const LATE_GLARE_OFFER_MS = 2_000;
 const OWNED_HTTP_WINNER = Symbol("owned-http-winner");
 const LINK_TIMING_SAMPLES = 16;
 const LINK_TIMING_TTL_MS = 30_000;
@@ -4864,6 +4864,16 @@ class HlsSwarm {
     if (negotiation.channel?.readyState === "open") negotiation.onOpen();
   }
 
+  #sendDialOffer(dial) {
+    const ticket = this.#ownTicket();
+    // Discovery advice applies only to the current, exact demand.
+    const sent = this.#sendSignal(dial.pubkey, "offer", dial.requestId, { sdp: dial.pc.localDescription.sdp, peers: this.links.size,
+      ...(this.#rangesEnabled() ? { obj: 2 } : {}),
+      ...(dial.discovery ? { requestedKey: dial.discovery.key } : {}), ...(ticket ? { ticket } : {}) });
+    this.#transport(dial.pc, sent ? "signal-send" : "signal-failed", "offer");
+    return sent;
+  }
+
   async #dial(pubkey, discovery = null) {
     if (this.stopped || this.links.has(pubkey) || this.dials.has(pubkey) || this.dialChecks.has(pubkey) || this.#coolingDown(pubkey)
       || !(discovery ? this.discovery.valid(discovery) : this.#hasCapacity()) || !this.#hasOutgoingSlot()) {
@@ -4921,14 +4931,7 @@ class HlsSwarm {
         }
         if (!this.#currentNegotiation(dial, negotiation)) return;
         dial.offerSentAt = now();
-        // This still-current discovery names only its exact demanded object.
-        // A saturated holder may use that advice for the same bounded rotation.
-        const ticket = this.#ownTicket();
-        const sent = this.#sendSignal(pubkey, "offer", requestId, { sdp: pc.localDescription.sdp, peers: this.links.size,
-          ...(this.#rangesEnabled() ? { obj: 2 } : {}),
-          ...(dial.discovery ? { requestedKey: dial.discovery.key } : {}), ...(ticket ? { ticket } : {}) });
-        this.#transport(pc, sent ? "signal-send" : "signal-failed", "offer");
-        if (!sent) this.#failDial(dial, "failed");
+        if (!this.#sendDialOffer(dial)) this.#failDial(dial, "failed");
       });
     } catch (error) {
       if (!this.#currentNegotiation(dial, negotiation)) return;
@@ -5026,8 +5029,19 @@ class HlsSwarm {
     let dial, reuse = false;
     if (existing?.outgoing) {
       if (existing.negotiation.answerPending) return;
-      // Both sides dialled at once: the lower public key keeps its offer.
-      if (this.session.pubkey < from) return;
+      // The lower key keeps its slot. A late peer may have subscribed after
+      // the original offer. Refresh this active request once after admission,
+      // within its existing dial deadline and without another native negotiation.
+      if (this.session.pubkey < from) {
+        const at = now();
+        if (existing.offerSentAt > 0 && at - existing.offerSentAt >= LATE_GLARE_OFFER_MS && !existing.offerRefreshed
+          && at < existing.startedAt + this.options.dialTimeoutMs && this.#currentNegotiation(existing, existing.negotiation)
+          && existing.pc.signalingState === "have-local-offer") {
+          existing.offerRefreshed = true;
+          this.#sendDialOffer(existing);
+        }
+        return;
+      }
       // Keep only an existing permitted pending slot. Native failure, closure
       // or an incompatible state is never treated as a recovered connection.
       if (this.links.size + this.dials.size > this.options.maxPeers
