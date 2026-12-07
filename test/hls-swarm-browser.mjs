@@ -252,7 +252,7 @@ try {
         // Wait for an observed challenge, rather than assuming that eight
         // seconds of two-player playback caused a request to the bad seeder.
         // The final assertion still fails if it was never exercised.
-        await pages.find((page) => page.role.viewer === "v0").tab.waitForFunction(() => window.__viewer.report().swarm.peers.banned > 0, null, { timeout: 25000 }).catch(() => {});
+        await pages.find((page) => page.role.viewer === "v0").tab.waitForFunction(() => window.__viewer?.report().swarm.peers.banned > 0, null, { timeout: 25000 }).catch(() => {});
       }
     }
   }
