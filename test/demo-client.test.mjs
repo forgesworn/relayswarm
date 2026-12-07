@@ -703,7 +703,13 @@ test("late initial admission cannot defeat origin controls or grant edited uploa
       assert.equal(p.element("start").disabled, false);
       if (action !== "upload edit") assert.equal(p.element("upload").checked, false);
       if (action === "upload edit") {
-        await p.submit(); assert.equal(p.context.window.relaySwarmDemo.report().current.upload, true);
+        const requests = () => p.fixture.requests.filter(({ url }) => url === "/challenge" || url === "/ticket").map(({ url }) => url);
+        await p.poll();
+        assert.deepEqual(requests(), ["/challenge", "/ticket"]);
+        assert.equal(p.context.window.relaySwarmDemo.report().current.mode, "off");
+        await p.submit();
+        assert.deepEqual(requests(), ["/challenge", "/ticket", "/challenge", "/ticket"]);
+        assert.equal(p.context.window.relaySwarmDemo.report().current.upload, true);
       }
       const current = p.fixture.swarms.at(-1);
       admission.release(); await starting;
