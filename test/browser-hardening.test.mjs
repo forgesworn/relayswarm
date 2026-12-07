@@ -1054,6 +1054,52 @@ test("a progressive shadow load started on cellular is still held when it finish
   }
 });
 
+test("peer-first origin accounting uses the successful progressive load's final byte count", async t => {
+  for (const { name, progressive, fullBody, outcome, expected } of [
+    { name: "progressive completion", progressive: true, fullBody: false, outcome: "success", expected: 12 },
+    { name: "complete success body", progressive: true, fullBody: true, outcome: "success", expected: 12 },
+    { name: "non-progressive empty body", progressive: false, fullBody: false, outcome: "success", expected: 0 },
+    { name: "progressive failure", progressive: true, fullBody: false, outcome: "error", expected: 0 },
+  ]) await t.test(name, () => {
+    const chunks = [new ArrayBuffer(4), new ArrayBuffer(8)];
+    const response = { data: new ArrayBuffer(fullBody ? 12 : 0) };
+    class Origin extends Loader {
+      load(context, _config, callbacks) {
+        // The successful attempt starts its counters again after a retry.
+        this.stats.loaded = 5;
+        callbacks.onProgress(this.stats, context, new ArrayBuffer(5), null);
+        this.stats.loaded = 0;
+        for (const chunk of chunks) {
+          this.stats.loaded += chunk.byteLength;
+          callbacks.onProgress(this.stats, context, chunk, null);
+        }
+        if (outcome === "success") callbacks.onSuccess(response, this.stats, context, null);
+        else callbacks.onError({ code: 500 }, context, null, this.stats);
+      }
+    }
+    const { options } = peerPlaybackOptions();
+    const swarm = createHlsSwarm({ ...base, ...options,
+      relays: ["wss://memory-relay.example"], WebSocketImpl: memoryRelaySocket() });
+    const hls = { config: { loader: Origin, progressive }, media: { currentTime: 0, buffered: { length: 0 } } };
+    const progress = [], successes = [], errors = [];
+    try {
+      swarm.attach(hls);
+      new hls.config.fLoader(hls.config).load(context, {}, {
+        onProgress(_stats, _context, chunk) { progress.push(chunk); },
+        onSuccess(result) { successes.push(result); },
+        onError(error) { errors.push(error.code); },
+      });
+      assert.deepEqual(progress.map(chunk => chunk.byteLength), [5, 4, 8]);
+      assert.deepEqual(successes, outcome === "success" ? [response] : []);
+      assert.deepEqual(errors, outcome === "error" ? [500] : []);
+      const metrics = swarm.metrics();
+      assert.equal(metrics.bytes.fromOrigin, expected);
+      assert.equal(metrics.segments.originLoaded, Number(expected > 0));
+      assert.equal(metrics.bytes.peerFirst, 0);
+    } finally { swarm.stop(); }
+  });
+});
+
 test("core discovery reads candidates again after a hint or clear", async () => {
   const core = await loadCore(await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url)));
   const at = 1_792_000_000_000, wasm = core.neighbourDiscovery(() => at), js = new NeighbourDiscovery(() => at);

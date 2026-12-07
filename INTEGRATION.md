@@ -341,6 +341,9 @@ not an identity), `uptimeMs`, `serving`, plus:
 - `bytes`: `fromOrigin`, `fromPeers`, `peerFirst`, `uploaded`, `uploadsServed`,
   `uploadsRefused`, `uploadsCancelled`, `uploadCancelledBytes`, `held`,
   `uploadRemaining` (null when unlimited), `uploadExhausted`.
+  In the peer-first origin fallback, a successful progressive hls.js load
+  with an empty final buffer contributes its final attempt's byte count to
+  `fromOrigin`.
   `uploadsCancelled` counts responses this viewer stopped early because the
   receiver cancelled them; `uploadCancelledBytes` is the part of `uploaded` that
   was therefore not sent. Those bytes return to the per-second upload rate; the
