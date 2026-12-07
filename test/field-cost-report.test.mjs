@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { reportFieldCost } from "../scripts/field-cost-report.mjs";
+
+const durationMs = 1800000;
+const window = startMs => ({
+  startMs, endMs: startMs + durationMs,
+  viewers: ["seeder", "receiver"].map(role => ({
+    role, viewerMs: durationMs, qualitySampleMs: durationMs, atTargetMs: 1750000, liveLagP95Ms: 3000,
+  })),
+});
+const snapshots = (window, startBytes, endBytes) => ({
+  start: { atMs: window.startMs, egressBytes: startBytes, generation: "meter-epoch" },
+  end: { atMs: window.endMs, egressBytes: endBytes, generation: "meter-epoch" },
+});
+function receipt() {
+  const originOnly = window(100000000);
+  const peerFirst = window(102000000);
+  const meter = (meterId, first, second, tariff) => ({
+    meterId, audience: "exclusive", tariff,
+    snapshots: { originOnly: snapshots(originOnly, 0, first), peerFirst: snapshots(peerFirst, first + 100, first + 100 + second) },
+  });
+  return {
+    version: 1,
+    revision: "e536132bead41ee473c206f588b6404a6dadc417",
+    quality: { width: 1920, height: 1080, minTargetPermille: 950, maxTargetDeltaPermille: 25,
+      maxLiveLagP95Ms: 5000, maxLiveLagDeltaMs: 500 },
+    windows: { originOnly, peerFirst },
+    boundaries: {
+      origin: meter("https-egress", 200, 100, { currency: "GBP", unitBytes: 100, referenceBytes: 50,
+        tiers: [{ throughBytes: 100, microsPerUnit: 100 }, { throughBytes: null, microsPerUnit: 300 }] }),
+      turn: meter("turn-egress", 0, 250, { currency: "GBP", unitBytes: 200, referenceBytes: 0,
+        tiers: [{ throughBytes: null, microsPerUnit: 400 }] }),
+      signalling: "includedInOrigin",
+    },
+  };
+}
+
+test("matches the full room, counts unbundled egress once and prices crossed tariff tiers", () => {
+  const input = receipt();
+  const report = reportFieldCost(input);
+  assert.equal(report.matchedViewerMs, 3600000);
+  assert.deepEqual(report.providerEgress, {
+    status: "assessed",
+    perBoundary: {
+      origin: { originOnly: 200, peerFirst: 100, delta: -100 },
+      turn: { originOnly: 0, peerFirst: 250, delta: 250 },
+      signalling: { includedIn: "origin" },
+    },
+    totalBytes: { originOnly: 200, peerFirst: 350, delta: 150 },
+  });
+  assert.deepEqual(report.incrementalCost, {
+    status: "assessed", currency: "GBP",
+    estimatedMicros: { originOnly: 500, peerFirst: 700, delta: 200 },
+    estimatedMicrosPerViewerHour: { originOnly: 500, peerFirst: 700, delta: 200 },
+  });
+  assert.doesNotMatch(JSON.stringify(report), /https-egress|turn-egress|meter-epoch/u);
+});
+
+test("rounds cost after summing and normalises by the whole matched exposure", () => {
+  const input = receipt();
+  for (const arm of Object.values(input.windows)) arm.viewers.pop();
+  input.boundaries.origin.tariff = { currency: "GBP", unitBytes: 3, referenceBytes: 0,
+    tiers: [{ throughBytes: null, microsPerUnit: 1 }] };
+  input.boundaries.turn.tariff.tiers[0].microsPerUnit = 0;
+  assert.deepEqual(reportFieldCost(input).incrementalCost, {
+    status: "assessed", currency: "GBP",
+    estimatedMicros: { originOnly: 67, peerFirst: 33, delta: -33 },
+    estimatedMicrosPerViewerHour: { originOnly: 133, peerFirst: 67, delta: -67 },
+  });
+});
+
+test("missing providers and rates are explicitly unassessed", () => {
+  const input = receipt();
+  delete input.boundaries.turn.tariff;
+  let report = reportFieldCost(input);
+  assert.equal(report.providerEgress.status, "assessed");
+  assert.deepEqual(report.incrementalCost, { status: "unassessed", missingCounters: [], missingTariffs: ["turn"] });
+  delete input.boundaries.origin.snapshots.peerFirst;
+  delete input.boundaries.signalling;
+  report = reportFieldCost(input);
+  assert.equal(report.providerEgress.status, "unassessed");
+  assert.deepEqual(report.providerEgress.missingCounters, ["origin", "signalling"]);
+  assert.equal(report.providerEgress.perBoundary.origin, null);
+  assert.equal("totalBytes" in report.providerEgress, false);
+  assert.deepEqual(report.incrementalCost, { status: "unassessed", missingCounters: ["origin", "signalling"], missingTariffs: ["turn", "signalling"] });
+});
+
+const failures = [
+  ["revision", input => { input.revision = "e536132"; }, /exact source revision/u],
+  ["duplicated meter", input => { input.boundaries.turn.meterId = input.boundaries.origin.meterId; }, /counted more than once/u],
+  ["shared audience", input => { input.boundaries.turn.audience = "shared"; }, /exclusive provider/u],
+  ["counter regression", input => { input.boundaries.origin.snapshots.peerFirst.end.egressBytes = 1; }, /counter reset/u],
+  ["new epoch with higher counter", input => { input.boundaries.origin.snapshots.peerFirst.start.generation = "restarted"; }, /counter reset/u],
+  ["truncated snapshot", input => { input.boundaries.turn.snapshots.peerFirst.end.atMs--; }, /complete playback window/u],
+  ["overlapping playback", input => { input.windows.peerFirst = window(input.windows.originOnly.startMs + 1); }, /equally long and disjoint/u],
+  ["duplicate viewer", input => { input.windows.peerFirst.viewers.push(input.windows.peerFirst.viewers[0]); }, /duplicate .* viewer role/u],
+  ["unmatched exposure", input => { input.windows.peerFirst.viewers[0].viewerMs--; input.windows.peerFirst.viewers[0].qualitySampleMs--; }, /unmatched viewer/iu],
+  ["partial quality sample", input => { input.windows.peerFirst.viewers[0].qualitySampleMs--; }, /unusable .* quality/iu],
+  ["missing displayed quality", input => { input.windows.peerFirst.viewers[0].atTargetMs = 0; }, /unusable .* quality/iu],
+  ["unmatched target share", input => { input.quality.maxTargetDeltaPermille = 5; input.windows.peerFirst.viewers[0].atTargetMs = 1720000; }, /unmatched displayed/iu],
+  ["unmatched live lag", input => { input.windows.peerFirst.viewers[0].liveLagP95Ms = 3501; }, /unmatched displayed/iu],
+  ["unbounded final tier missing", input => { input.boundaries.turn.tariff.tiers[0].throughBytes = 100; }, /tier bounds/u],
+  ["mixed currencies", input => { input.boundaries.origin.tariff.currency = "EUR"; }, /single currency/u],
+];
+for (const [name, mutate, reason] of failures) {
+  test("rejects " + name, () => {
+    const input = receipt();
+    mutate(input);
+    assert.throws(() => reportFieldCost(input), reason);
+  });
+}

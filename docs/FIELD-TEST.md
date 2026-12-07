@@ -323,6 +323,111 @@ transfer in the receipts through the committed module and reports holder
 shares, request timing and buffer ahead; `--what-if 1,2,3` adds an estimate
 for other holder limits. Loopback traces test the tool only; they do not set scheduler defaults.
 
+
+### Compare provider egress and incremental cost
+
+```bash
+node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json
+```
+
+Use the same exact source, media, viewer roles and matched viewing experience
+for complete origin-only and peer-first room windows. Choose the displayed
+resolution, minimum target share and live-lag tolerances before the run.
+Include every viewer, including seeders. Record each role's elapsed exposure
+(`viewerMs`), including startup and stalls while the viewer is present, and
+the time covered by quality sampling (`qualitySampleMs`). Count time in
+`atTargetMs` only when playback advances at or above the target resolution.
+Enter p95 live lag for the same interval. The validator requires
+equal exposure per role, at least 90% in-target playback and a matching
+quality and lag envelope. Keep the playback and topology receipts privately.
+
+Use unique opaque meter labels for isolated provider billing boundaries.
+Take cumulative egress readings at the exact start and end of both disjoint,
+equally long windows. Use the same counter generation throughout. Match the
+tariff to the meter's billed byte class, with one currency and the same
+opening billing-period usage (`referenceBytes`) for both arms. Each tier
+applies its `microsPerUnit` to `unitBytes`, up to its cumulative
+`throughBytes` limit. The final tier has a null limit. Explicitly bundle
+signalling in origin when its bytes are already included there, or supply a
+separate exclusive signalling meter. Omit unavailable meters, snapshots or
+tariffs. The corresponding measure remains unassessed.
+
+This synthetic input shows a tier crossing and bundled signalling.
+
+```json
+{
+  "version": 1,
+  "revision": "e536132bead41ee473c206f588b6404a6dadc417",
+  "quality": {
+    "width": 1920, "height": 1080, "minTargetPermille": 950, "maxTargetDeltaPermille": 25,
+    "maxLiveLagP95Ms": 5000, "maxLiveLagDeltaMs": 500
+  },
+  "windows": {
+    "originOnly": {
+      "startMs": 100000000, "endMs": 101800000,
+      "viewers": [
+        {"role": "seeder", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000},
+        {"role": "receiver", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000}
+      ]
+    },
+    "peerFirst": {
+      "startMs": 102000000, "endMs": 103800000,
+      "viewers": [
+        {"role": "seeder", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000},
+        {"role": "receiver", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000}
+      ]
+    }
+  },
+  "boundaries": {
+    "origin": {
+      "meterId": "https-egress", "audience": "exclusive",
+      "snapshots": {
+        "originOnly": {
+          "start": {"atMs": 100000000, "egressBytes": 0, "generation": "epoch-a"},
+          "end": {"atMs": 101800000, "egressBytes": 200, "generation": "epoch-a"}
+        },
+        "peerFirst": {
+          "start": {"atMs": 102000000, "egressBytes": 300, "generation": "epoch-a"},
+          "end": {"atMs": 103800000, "egressBytes": 400, "generation": "epoch-a"}
+        }
+      },
+      "tariff": {
+        "currency": "GBP", "unitBytes": 100, "referenceBytes": 50,
+        "tiers": [{"throughBytes": 100, "microsPerUnit": 100}, {"throughBytes": null, "microsPerUnit": 300}]
+      }
+    },
+    "turn": {
+      "meterId": "turn-egress", "audience": "exclusive",
+      "snapshots": {
+        "originOnly": {
+          "start": {"atMs": 100000000, "egressBytes": 0, "generation": "epoch-b"},
+          "end": {"atMs": 101800000, "egressBytes": 0, "generation": "epoch-b"}
+        },
+        "peerFirst": {
+          "start": {"atMs": 102000000, "egressBytes": 100, "generation": "epoch-b"},
+          "end": {"atMs": 103800000, "egressBytes": 350, "generation": "epoch-b"}
+        }
+      },
+      "tariff": {
+        "currency": "GBP", "unitBytes": 200, "referenceBytes": 0,
+        "tiers": [{"throughBytes": null, "microsPerUnit": 400}]
+      }
+    },
+    "signalling": "includedInOrigin"
+  }
+}
+```
+
+Here origin egress falls by 100 bytes and combined egress rises by 150 bytes.
+The model adds 200 micro-GBP per matched viewer-hour. It prorates byte rates
+and rounds the final reported amounts to whole currency micros. The operator
+attests to meter isolation, complete snapshots and applicable rates. The tool
+does no provider verification. Its results cover the supplied provider
+egress and incremental traffic rates. Use the browser receipts to establish
+verified peer delivery and use whole-room HTTP media-body measurement for
+origin media traffic. Device wire usage, fixed charges, taxes, credits and
+actual invoices require separate evidence.
+
 ## Automated coverage and remaining field gates
 
 ```bash
