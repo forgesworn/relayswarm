@@ -112,10 +112,17 @@ const observer = typeof PerformanceObserver === "function" ? new PerformanceObse
 }) : null;
 observer?.observe({ type: "resource", buffered: true });
 
-function allMetrics() { return [...sessions.map((entry) => entry.metrics), ...(swarm ? [swarm.metrics()] : [])]; }
-function totals() {
-  return allMetrics().reduce((total, metrics) => { total.peerFirstBytes += metrics.bytes.peerFirst; total.uploaded += metrics.bytes.uploaded; total.peerFirstLoads += metrics.segments.peerFirstLoaded; return total; },
-    { peerFirstBytes: archivedTotals.peerFirstBytes, uploaded: archivedTotals.uploaded, peerFirstLoads: archivedTotals.peerFirstLoads });
+function totals(current) {
+  return sessions.reduce((total, { metrics }) => {
+    total.peerFirstBytes += metrics.bytes.peerFirst;
+    total.uploaded += metrics.bytes.uploaded;
+    total.peerFirstLoads += metrics.segments.peerFirstLoaded;
+    return total;
+  }, {
+    peerFirstBytes: archivedTotals.peerFirstBytes + (current?.bytes.peerFirst ?? 0),
+    uploaded: archivedTotals.uploaded + (current?.bytes.uploaded ?? 0),
+    peerFirstLoads: archivedTotals.peerFirstLoads + (current?.segments.peerFirstLoaded ?? 0),
+  });
 }
 function stopSwarm() {
   turnCredentials.setActive(false);
@@ -199,7 +206,7 @@ function configure(chosenMode = byId("mode").value) {
 }
 function render() {
   accountBudget.snapshot();
-  const total = totals(), metrics = swarm?.metrics();
+  const metrics = swarm?.metrics(), total = totals(metrics);
   byId("saved").textContent = bytes(total.peerFirstBytes);
   byId("origin").textContent = native || !observer ? "Unavailable" : String(network.originMediaRequests);
   const budget = uploadBudget.snapshot();
@@ -224,13 +231,14 @@ function renderAccount() {
 function report() {
   policyRenewal.fresh();
   const account = accountBudget.snapshot(), turn = turnCredentials.snapshot();
+  const metrics = swarm?.metrics();
   return { v: 1, kind: "relayswarm-field-receipt", startedAt, recordedAt: new Date().toISOString(), durationMs: elapsed(),
     environment: { browser: navigator.userAgent, secureContext: isSecureContext, networkLabel: byId("network").value, deviceLabel: byId("device").value, automated: navigator.webdriver === true },
     stream: { eventId: session?.streamEvent.id, publisher: session?.streamEvent.pubkey, swarmId: session?.swarmId, experimental: true },
     player: { ...player, mediaRecovery: mediaRecovery.snapshot(), isLive: hls?.latestLevelDetails?.live === true, liveLatencySeconds: Number.isFinite(hls?.latency) ? hls.latency : null, targetLatencySeconds: Number.isFinite(hls?.targetLatency) ? hls.targetLatency : null, liveSyncPosition: Number.isFinite(hls?.liveSyncPosition) ? hls.liveSyncPosition : null, currentTime: video.currentTime, paused: video.paused, bufferedSeconds: hls?.mainForwardBufferInfo?.len ?? null, activeStallMs: stallAt === null ? 0 : elapsed() - stallAt },
     network: { ...network, ...(native ? { originMediaRequests: null, encodedOriginMediaBytes: null, transferOriginMediaBytes: null } : {}), supported: Boolean(observer) && !native,
       scope: "same-origin media resource timings; includes init segments and cache hits; encoded bytes exclude protocol overhead; native HLS requests are not measured" },
-    totals: totals(), uploadBudget: uploadBudget.snapshot(), accountBudget: account, deliveryPolicy: { ...deliveryPolicy, unavailable: policyUnavailable }, current: swarm ? { ...activeConfig, metrics: swarm.metrics(), ...swarmTrace() } : null, sessions: [...sessions], snapshots: [...snapshots],
+    totals: totals(metrics), uploadBudget: uploadBudget.snapshot(), accountBudget: account, deliveryPolicy: { ...deliveryPolicy, unavailable: policyUnavailable }, current: metrics ? { ...activeConfig, metrics, ...swarmTrace() } : null, sessions: [...sessions], snapshots: [...snapshots],
     retention: { fragments: "latest 256", snapshots: "latest 60, every five seconds", sessions: "latest 64", traces: "latest 8 sessions, only when the page URL sets trace", archivedSessions: archivedTotals.sessions, totals: "whole page session" },
     loaderRestored: !hls || hls.config.fLoader === initialLoader, controlTimings: fetchDiagnostics.snapshot(), policyRenewal: policyRenewal.snapshot(), turnCredentials: turn, limits: ["Network and device labels are supplied by the viewer.", "No peer IP addresses or private signing keys are recorded; a trace names holders by per-session labels.", "A receipt is evidence for this session only; it is not a production-readiness claim."],
   };
@@ -621,7 +629,7 @@ async function refreshPolicy(bootstrap = false) {
 }
 async function sendReport() {
   if (!policyRenewal.fresh() || !byId("telemetry").checked || !deliveryPolicy.telemetry || startRequestedAt === null) return;
-  const total = totals();
+  const total = totals(swarm?.metrics());
   const values = { durationMs: elapsed(), peerBytes: total.peerFirstBytes, uploadedBytes: total.uploaded, originMediaRequests: network.originMediaRequests, originMediaBytes: network.encodedOriginMediaBytes, stalls: player.stalls, stallMs: Math.round(player.stallMs), fatalErrors: player.fatalErrors };
   try { await fetchDiagnostics.json("report", "/reports", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ v: 1, reportId, sequence: ++reportSequence, values }) }); } catch { /* Playback does not depend on reporting. */ }
 }
