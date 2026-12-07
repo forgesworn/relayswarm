@@ -43,7 +43,12 @@ let deliveryPolicy = { mode: null, revision: 0, telemetry: false }, policyUnavai
 const archivedTotals = { peerFirstBytes: 0, uploaded: 0, peerFirstLoads: 0, sessions: 0 };
 let session, hls, swarm, initialLoader, startRequestedAt = null, stallAt = null, seekAt = null, native = false, playerHasPlayed = false, activeConfig, needsViewerApply = false, suspensionGeneration = 0;
 let accountActionPending = false, pendingSettings, initialPlay;
+let appliedPeerSettings = { upload: false, limit: Number(byId("limit").value), cellular: false };
 const status = (message) => { byId("status").textContent = message; };
+function revokeUploadConsent() {
+  if (appliedPeerSettings.upload) appliedPeerSettings = { ...appliedPeerSettings, upload: false };
+  byId("upload").checked = false;
+}
 function setResumeStatus(message) {
   if (initialPlay?.rejected) initialPlay.resumeHint = message;
   else byId("resume-status").textContent = message;
@@ -53,12 +58,12 @@ function clearInitialPlay() {
   initialPlay = undefined;
 }
 const accountBudget = createAccountBudgetClient({ secretKey: admissionKey, origin: location.origin,
-  onRevoke() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false; },
+  onRevoke() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; stopSwarm(); revokeUploadConsent(); },
 });
 const turnCredentials = createTurnCredentials({ origin: location.origin,
   onRefresh() { if (swarm && activeConfig.mode !== "off" && peerAuthorityFresh(session)) configure(); },
   onUnavailable() {
-    cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; byId("upload").checked = false; stopSwarm();
+    cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; revokeUploadConsent(); stopSwarm();
     status("Peer relay credentials unavailable · origin playback; apply settings to rejoin.");
   },
 });
@@ -66,7 +71,7 @@ const iceTransportPolicy = value => value?.iceTransportPolicy === undefined ? "a
 const turnDescriptor = value => normalizeTurnCredentialDescriptor(value?.turnCredentials);
 const turnIdentity = value => JSON.stringify([value?.swarmId, value?.streamEvent?.id, value?.admission?.issuer, value?.admission?.epoch, turnDescriptor(value)?.urlProjection ?? "issued"]);
 const mediaRecovery = createMediaRecovery({ media: video, getHls: () => hls, getSession: () => session, now: elapsed,
-  revokeContribution() { clearInitialPlay(); cancelSettingsApply(); stopSwarm(); byId("mode").value = "off"; byId("upload").checked = false; },
+  revokeContribution() { clearInitialPlay(); cancelSettingsApply(); stopSwarm(); byId("mode").value = "off"; revokeUploadConsent(); },
   status(message) {
     status(message);
     const active = mediaRecovery.active();
@@ -134,26 +139,27 @@ function cancelSettingsApply() {
     if (applying.tryPeers) status("Origin playback · apply settings to join peers.");
   }
 }
-function configure() {
+function configure(chosenMode = byId("mode").value) {
   if (mediaRecovery.active() || accountActionPending || (pendingSettings?.first && swarm)) return;
   policyRenewal.fresh();
   const account = accountBudget.snapshot(), turnReady = turnCredentials.fresh();
   stopSwarm();
   const configuredSession = session, configuredCredential = admissionCredential;
-  const chosenMode = byId("mode").value;
   const requestedMode = native || pendingSettings?.first || policyUnavailable || needsViewerApply || !turnReady || chosenMode === "off" ? "off" : deliveryPolicy.mode ?? chosenMode;
   const admissionReady = ownCredentialFresh(configuredSession);
   const mode = admissionReady ? requestedMode : "off";
   const budget = uploadBudget.snapshot(), allowance = budget.limit;
   const remaining = account.required ? Math.min(budget.remaining, account.available ? account.remaining : 0) : budget.remaining;
   const iceServers = session.turnCredentials ? turnCredentials.servers() : session.iceServers;
-  const upload = byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady;
+  const configuredPeerSettings = appliedPeerSettings;
+  const upload = configuredPeerSettings.upload && byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady;
+  const mayReserveUpload = () => upload && configuredPeerSettings === appliedPeerSettings && byId("upload").checked && peerAuthorityFresh(configuredSession);
   const swarmOptions = { ...fieldOptions };
   if (mode !== "peer-first" || !upload) {
     if (swarmOptions.warmAhead) swarmOptions.warmAhead = false;
     if (swarmOptions.steadyPeerWindow) swarmOptions.steadyPeerWindow = false;
   }
-  activeConfig = { mode, upload, uploadAllowance: allowance, uploadLimit: Number(byId("limit").value), cellular: byId("cellular").checked, ...swarmOptions, startedAtMs: elapsed() };
+  activeConfig = { mode, upload, uploadAllowance: allowance, uploadLimit: configuredPeerSettings.limit, cellular: configuredPeerSettings.cellular, ...swarmOptions, startedAtMs: elapsed() };
   swarm = createHlsSwarm({ mode, coreWasm: "/relayswarm-core.wasm", ...swarmOptions, swarmId: session.swarmId, relays: session.relays, streamEvent: session.streamEvent, delegation: session.delegation, revokedDelegationIds: session.revokedDelegationIds, delegationRevocations: session.delegationRevocations, swarmParts: session.mediaCapabilities?.parts === true, originReserveMs: session.mediaCapabilities?.parts === true ? 500 : 2000,
     getCommitment: async (context, { signal }) => {
       const query = new URLSearchParams({ path: new URL(context.url).pathname, level: String(context.frag.level), sequence: String(context.frag.sn), cc: String(context.frag.cc ?? 0) });
@@ -171,7 +177,11 @@ function configure() {
         return peerAuthorityFresh(configuredSession) && !signal.aborted && result.admitted === true && result.epoch === configuredSession.admission.epoch;
       } catch { return false; }
     } } : {}),
-    reserveUploadBytes: async (amount, options) => peerAuthorityFresh(configuredSession) && accountBudget.snapshot().available && !options?.signal?.aborted && await uploadBudget.reserve(amount, options) && peerAuthorityFresh(configuredSession) && !options?.signal?.aborted && await accountBudget.reserve(amount) && peerAuthorityFresh(configuredSession) && !options?.signal?.aborted,
+    reserveUploadBytes: async (amount, options) => {
+      if (!mayReserveUpload() || !accountBudget.snapshot().available || options?.signal?.aborted) return false;
+      if (!await uploadBudget.reserve(amount, options) || !mayReserveUpload() || options?.signal?.aborted) return false;
+      return await accountBudget.reserve(amount) && mayReserveUpload() && !options?.signal?.aborted;
+    },
     serve: activeConfig.upload, maxUploadBytesPerSession: remaining, maxUploadBytesPerSecond: activeConfig.uploadLimit, serveOnCellular: activeConfig.cellular,
     iceTransportPolicy: iceTransportPolicy(session), ...(iceServers ? { iceServers } : {}),
   });
@@ -331,7 +341,7 @@ byId("settings").addEventListener("submit", async (event) => {
   if (!session || pendingSettings || mediaRecovery.active() || accountActionPending || document.visibilityState !== "visible") return;
   const settings = () => ({
     mode: byId("mode").value, upload: byId("upload").checked, allowance: Number(byId("allowance").value),
-    limit: byId("limit").value, cellular: byId("cellular").checked,
+    limit: Number(byId("limit").value), cellular: byId("cellular").checked,
   });
   const submitted = settings(), submittedSession = session, priorCredential = admissionCredential;
   const submittedGeneration = suspensionGeneration, submittedPolicyMode = deliveryPolicy.mode;
@@ -393,10 +403,12 @@ byId("settings").addEventListener("submit", async (event) => {
       const activated = current && !edited && peersReady && ownCredentialFresh(session);
       if (!activated && applying.acquiringTurn) turnCredentials.setActive(false);
       if (current && startRequestedAt !== null) {
-        if (activated) needsViewerApply = false;
-        else if (edited || (submitted.mode !== "off" && (first || tryPeers))) needsViewerApply = true;
+        if (activated) {
+          needsViewerApply = false;
+          appliedPeerSettings = { upload: submitted.upload, limit: submitted.limit, cellular: submitted.cellular };
+        } else if (edited || (submitted.mode !== "off" && (first || tryPeers))) needsViewerApply = true;
         if (controlFailed && !applying.acquiringTurn && admissionCredential === priorCredential) admissionCredential = null;
-        if (controlFailed) byId("upload").checked = false;
+        if (controlFailed || (!edited && submitted.mode === "off")) revokeUploadConsent();
         if (!first || activated || activeConfig?.uploadAllowance !== uploadBudget.snapshot().limit || applying.tryPeers) configure();
         if (controlFailed) status(applying.acquiringTurn ? "Peer relay credentials unavailable · origin playback remains available." : "Peer admission unavailable · origin playback remains available.");
       }
@@ -405,7 +417,12 @@ byId("settings").addEventListener("submit", async (event) => {
 });
 // An edit during Start must be applied explicitly before it can grant peer access.
 for (const id of ["mode", "upload", "allowance", "limit", "cellular"]) byId(id).addEventListener("change", () => {
-  if (pendingSettings?.first) cancelSettingsApply();
+  const withdrawUpload = id === "upload" && !byId("upload").checked;
+  if (pendingSettings?.first || withdrawUpload) cancelSettingsApply();
+  if (withdrawUpload) {
+    revokeUploadConsent();
+    if (swarm && activeConfig.upload) configure(activeConfig.mode);
+  }
 });
 // Rebuild only after an explicit gesture. Safari's native Play can otherwise
 // keep retrying the resource that failed or was suspended in the background.
@@ -414,7 +431,7 @@ byId("resume").addEventListener("click", () => {
   clearInitialPlay();
   cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; stopSwarm();
   policyRenewal.resume(); mediaRecovery.cancel("viewer-resume");
-  byId("upload").checked = false; byId("telemetry").checked = false;
+  revokeUploadConsent(); byId("telemetry").checked = false;
   const generation = suspensionGeneration, resumedSession = session;
   const record = { attempt: player.resumeAttempts + 1, atMs: elapsed(), outcome: "requested" };
   player.resumeAttempts++; push(player.resumeRecords, record, 8);
@@ -444,7 +461,7 @@ byId("resume").addEventListener("click", () => {
 });
 
 byId("reset-allowance")?.addEventListener("click", async () => {
-  cancelSettingsApply(); stopSwarm(); byId("upload").checked = false;
+  cancelSettingsApply(); stopSwarm(); revokeUploadConsent();
   await uploadBudget.reset(Number(byId("allowance").value));
   if (startRequestedAt !== null) configure(); render();
 });
@@ -452,7 +469,7 @@ async function accountAction(action, reset = false) {
   if (mediaRecovery.active() || accountActionPending || document.visibilityState !== "visible") return;
   accountActionPending = true; byId("start").disabled = true;
   cancelSettingsApply();
-  suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false;
+  suspensionGeneration++; needsViewerApply = true; stopSwarm(); revokeUploadConsent();
   const methods = action === "link" ? ["nostr", "website"] : [byId("account-method").value];
   try {
     const operation = accountBudget.ownerAction(action, methods, action === "settings" ? { limit: Number(byId("account-allowance").value), reset } : undefined);
@@ -461,7 +478,7 @@ async function accountAction(action, reset = false) {
   } catch { status("Account allowance could not be confirmed. Uploading remains off. Usage may have changed; this page does not retry or refund it."); }
   finally {
     // A checkbox/Apply attempted during a signer prompt is not post-grant consent.
-    suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false;
+    suspensionGeneration++; needsViewerApply = true; stopSwarm(); revokeUploadConsent();
     accountActionPending = false; byId("start").disabled = mediaRecovery.active() || !session;
   }
   renderAccount();
@@ -475,7 +492,7 @@ byId("account-disconnect").addEventListener("click", async () => {
   try { const operation = accountBudget.disconnect(); renderAccount(); confirmed = await operation; }
   catch { /* Unknown server revocation never restores page authority. */ }
   finally {
-    suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false;
+    suspensionGeneration++; needsViewerApply = true; stopSwarm(); revokeUploadConsent();
     accountActionPending = false; byId("start").disabled = mediaRecovery.active() || !session;
   }
   status(confirmed ? "Account disconnected and server grant revoked. Uploading is off." : "Account disconnected on this page. Server revocation was not confirmed; uploading is off.");
@@ -485,13 +502,13 @@ byId("account-link").addEventListener("click", () => accountAction("link"));
 byId("account-settings").addEventListener("click", () => accountAction("settings"));
 byId("account-reset").addEventListener("click", () => accountAction("settings", true));
 byId("quality").addEventListener("change", () => { if (hls) { const level = Number(byId("quality").value); if (!playerHasPlayed) hls.loadLevel = level; else hls.nextLevel = level; } });
-byId("kill").addEventListener("click", () => { if (mediaRecovery.active()) { mediaRecovery.cancel(); return; } cancelSettingsApply(); byId("mode").value = "off"; byId("upload").checked = false; configure(); });
+byId("kill").addEventListener("click", () => { if (mediaRecovery.active()) { mediaRecovery.cancel(); return; } cancelSettingsApply(); byId("mode").value = "off"; revokeUploadConsent(); configure(); });
 byId("download").addEventListener("click", () => {
   const url = URL.createObjectURL(new Blob([`${JSON.stringify(report(), null, 2)}\n`], { type: "application/json" }));
   const link = document.createElement("a"); link.href = url; link.download = `relayswarm-field-${new Date().toISOString().replace(/[:.]/gu, "-")}.json`; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-function suspendPeerAuthority() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; accountBudget.suspend(); policyRenewal.suspend(); turnCredentials.suspend(); stopSwarm(); }
+function suspendPeerAuthority() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; revokeUploadConsent(); accountBudget.suspend(); policyRenewal.suspend(); turnCredentials.suspend(); stopSwarm(); }
 window.addEventListener("pagehide", () => { suspendPeerAuthority(); mediaRecovery.cancel("page-hidden"); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { suspendPeerAuthority(); mediaRecovery.cancel("page-hidden"); } else policyRenewal.resume(); });
 window.addEventListener("pageshow", () => { policyRenewal.resume(); if (startRequestedAt !== null && !swarm) { byId("kill").disabled = true; status("Peer delivery stopped while this page was inactive. Apply settings to rejoin."); setResumeStatus("If playback stopped, use Resume playback to reload the stream from origin. Uploading remains off."); } });
@@ -506,14 +523,14 @@ function policyUnavailableNow(reason, policy) {
   cancelSettingsApply();
   if (reason === "operator-off") {
     deliveryPolicy = { ...deliveryPolicy, ...policy }; policyUnavailable = false;
-    byId("upload").checked = false;
+    revokeUploadConsent();
     if (!policy.telemetry) reportingAvailability(false, "This service has reporting switched off. No numeric measurements will be sent.", true);
     if (swarm && activeConfig.mode !== "off") configure();
     byId("policy-status").textContent = "Operator delivery policy: origin only.";
     return;
   }
   policyUnavailable = true;
-  byId("upload").checked = false;
+  revokeUploadConsent();
   reportingAvailability(false, "Reporting is unavailable because the server policy could not be checked. No numeric measurements will be sent.");
   if (reason === "publisher-session-changed") { mediaRecovery.cancel(reason); admissionCredential = null; }
   if (swarm && activeConfig.mode !== "off") configure();
@@ -564,17 +581,17 @@ const policyRenewal = createPolicyRenewal({
     const projectionChanged = turnDescriptor(current)?.urlProjection !== turnDescriptor(session)?.urlProjection;
     const changed = policyUnavailable || next.mode !== deliveryPolicy.mode || identityChanged || configurationChanged;
     if (pendingSettings && (configurationChanged || next.mode !== deliveryPolicy.mode)) {
-      cancelSettingsApply(); byId("upload").checked = false;
+      cancelSettingsApply(); revokeUploadConsent();
     }
     accountBudget.configure(current.accountBudget);
-    if (transportPolicyChanged || projectionChanged) { suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false; }
+    if (transportPolicyChanged || projectionChanged) { suspensionGeneration++; needsViewerApply = true; stopSwarm(); revokeUploadConsent(); }
     if (identityChanged) { mediaRecovery.cancel("publisher-session-changed"); stopSwarm(); }
     if (identityChanged || configurationChanged) session = current;
     turnCredentials.configure(current.turnCredentials, turnIdentity(current));
     const credentialInstalled = identityChanged || admissionCredential === priorCredential;
     if (credentialInstalled) admissionCredential = candidateCredential;
     deliveryPolicy = next; policyUnavailable = false;
-    if (next.mode === "off") byId("upload").checked = false;
+    if (next.mode === "off") revokeUploadConsent();
     reportingAvailability(next.telemetry, next.telemetry ? "Reporting is available. Tick the checkbox to share measurements." : "This service has reporting switched off. No numeric measurements will be sent.", !next.telemetry);
     // Revocation still requires Apply for peers; an existing origin player can retain a real off configuration.
     if (changed && (swarm || startRequestedAt !== null && (!needsViewerApply || keepOriginOnly))) configure();

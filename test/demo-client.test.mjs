@@ -1529,6 +1529,94 @@ test("TURN demo refresh recycles active peers while preserving consent, admissio
   } finally { p.close(); }
 });
 
+test("TURN renewal keeps upload off until the viewer applies a checked upload setting", async () => {
+  const p = await turnPage();
+  try {
+    p.element("mode").value = "peer-first";
+    p.element("upload").checked = false;
+    await p.submit();
+    const first = p.fixture.swarms.at(-1);
+    assert.equal(first.options.serve, false);
+
+    p.element("upload").checked = true; p.element("upload").change();
+    p.jumpWithoutTimers(4000); await p.poll(); p.fireTimer(ms => ms > 3000 && ms <= 4000); await settleTurn();
+    const renewed = p.fixture.swarms.at(-1);
+    assert.notEqual(renewed, first);
+    assert.equal(renewed.options.iceServers[0].credential, "private-turn-secret-2");
+    assert.equal(renewed.options.serve, false, "renewing the relay must not apply a draft opt-in");
+    assert.equal(p.element("upload").checked, true);
+
+    await p.submit();
+    assert.equal(p.fixture.swarms.at(-1).options.serve, true);
+    assert.equal(p.fixture.sourceLoads, 1);
+  } finally { p.close(); }
+});
+
+test("TURN renewal preserves applied upload limits and honours immediate consent withdrawal", async () => {
+  const p = await turnPage();
+  const refresh = async () => {
+    p.jumpWithoutTimers(4000); await p.poll(); p.fireTimer(ms => ms > 3000 && ms <= 4000); await settleTurn();
+    return p.fixture.swarms.at(-1);
+  };
+  try {
+    p.element("mode").value = "peer-first";
+    p.element("upload").checked = true;
+    p.element("limit").value = "128000";
+    await p.submit();
+    assert.equal(await p.fixture.swarms.at(-1).options.reserveUploadBytes(47), true);
+
+    p.element("limit").value = "1250000"; p.element("limit").change();
+    p.element("cellular").checked = true; p.element("cellular").change();
+    const renewed = await refresh();
+    assert.equal(renewed.options.serve, true);
+    assert.equal(renewed.options.maxUploadBytesPerSecond, 128000);
+    assert.equal(renewed.options.serveOnCellular, false);
+    assert.equal(renewed.options.maxUploadBytesPerSession, 100000000 - 47);
+
+    p.element("mode").value = "shadow";
+    p.element("upload").checked = false; p.element("upload").change();
+    assert.equal(renewed.stopped, true);
+    assert.equal(await renewed.options.reserveUploadBytes(1), false);
+    assert.equal(p.fixture.swarms.at(-1).options.serve, false);
+    assert.equal(p.fixture.swarms.at(-1).options.mode, "peer-first", "Withdrawing upload does not apply the draft delivery mode");
+
+    p.element("mode").value = "peer-first";
+    p.element("upload").checked = true; p.element("upload").change();
+    assert.equal((await refresh()).options.serve, false);
+    await p.submit();
+    assert.equal(p.fixture.swarms.at(-1).options.serve, true);
+    assert.equal(p.fixture.swarms.at(-1).options.maxUploadBytesPerSecond, 1250000);
+    assert.equal(p.fixture.swarms.at(-1).options.serveOnCellular, true);
+    assert.equal(p.context.window.relaySwarmDemo.report().uploadBudget.spent, 47);
+    assert.equal(p.fixture.sourceLoads, 1);
+  } finally { p.close(); }
+});
+
+test("withdrawing upload cancels an Apply even if the checkbox is rechecked before it settles", async () => {
+  const p = await turnPage();
+  try {
+    p.element("mode").value = "peer-first"; await p.submit();
+    const lock = p.context.navigator.locks.request;
+    let signal, release;
+    p.context.navigator.locks.request = (_name, options, callback) => new Promise(resolve => {
+      signal = options.signal; release = () => resolve(callback());
+    });
+    p.element("upload").checked = true; p.element("upload").change();
+    const applying = p.submit();
+    assert.ok(signal);
+    p.element("upload").checked = false; p.element("upload").change();
+    p.element("upload").checked = true; p.element("upload").change();
+    assert.equal(signal.aborted, true);
+    release(); await applying;
+    assert.equal(p.fixture.swarms.at(-1).options.serve, false);
+    assert.equal(p.context.window.relaySwarmDemo.report().uploadBudget.revision, 1);
+
+    p.context.navigator.locks.request = lock;
+    await p.submit();
+    assert.equal(p.fixture.swarms.at(-1).options.serve, true);
+  } finally { p.close(); }
+});
+
 test("origin-only playback survives a same-publisher admission epoch change without peer authority", async () => {
   const p = await turnPage();
   try {
