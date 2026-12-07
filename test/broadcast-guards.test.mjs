@@ -613,7 +613,7 @@ test("CLI stops cleanly while waiting for an encoder that supplies no HLS output
   cleanups.get(t).push(async () => {
     if (await exists(pidFile)) { const pid = Number(await readFile(pidFile, "utf8")); try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; } }
   });
-  const state = join(directory, "state"), running = cli(t, ["--state-dir", state, "--ffmpeg", encoder]);
+  const state = join(directory, "state"), running = cli(t, ["--state-dir", state, "--ffmpeg", encoder, "--port=0"]);
   await until(async () => running.stdout().includes("Waiting for a broadcast") && await exists(pidFile), 3000);
   const pid = Number(await readFile(pidFile, "utf8"));
   running.child.kill("SIGTERM");
