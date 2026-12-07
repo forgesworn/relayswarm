@@ -23,7 +23,7 @@ const bundle = await build({ entryPoints: ["demo/client.mjs"], bundle: true, wri
   builder.onResolve({ filter: /^(hls\.js|\.\.\/src\/browser\/hls-swarm\.mjs)$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
   builder.onLoad({ filter: /.*/, namespace: "fixture" }, (args) => ({ contents: args.path === "hls.js" ? `export default class Hls { static version='fixture'; static Events={MANIFEST_PARSED:'manifest',FRAG_LOADED:'fragment',LEVEL_SWITCHED:'level',LEVEL_UPDATED:'update',ERROR:globalThis.fixture.hlsErrorEvent}; static DefaultConfig=globalThis.fixture.hlsDefaults; static isSupported(){return !globalThis.fixture.nativeHls;} constructor(config){this.config={...Hls.DefaultConfig,...config};this.callbacks=new Map();this.levels=[];this.id=globalThis.fixture.players.length;globalThis.fixture.players.push(this);} on(name,callback){this.callbacks.set(name,callback);} emit(name,data){this.callbacks.get(name==='error'?Hls.Events.ERROR:name)?.('',data);} loadSource(){globalThis.fixture.sourceLoads++;globalThis.fixture.playerOperations.push(['load-source',this.id]);} attachMedia(){globalThis.fixture.attachMedia?.(this);} destroy(){this.destroyImpl?.();this.destroyed=true;globalThis.fixture.playerOperations.push(['destroy',this.id]);} stopLoad(){globalThis.fixture.playerOperations.push(['stop',this.id]);} startLoad(){globalThis.fixture.playerOperations.push(['start',this.id]);} recoverMediaError(){globalThis.fixture.playerOperations.push(['recover',this.id]);} }` : `export function createHlsSwarm(options){ const record={options, uploaded:0, tickets:[], lifecycle:new AbortController()}; globalThis.fixture.swarms.push(record); return { stop(){record.stopped=true;record.lifecycle.abort();}, updateTicket(ticket){if(record.stopped||globalThis.fixture.rejectTicketUpdates||globalThis.fixture.disabledSwarm)return false; options.ticket=ticket; record.tickets.push(ticket); return true;}, attach(hls){if(globalThis.fixture.disabledSwarm)return;hls.config.fLoader=options.mode==='off'?undefined:'swarm';}, trace(){return {v:1,capacity:options.traceRequests,dropped:0,rows:[{k:'load',load:globalThis.fixture.swarms.indexOf(record)}]};}, metrics(){return {mode:globalThis.fixture.disabledSwarm?'off':options.mode, disabledReason:globalThis.fixture.disabledSwarm?'no-webrtc':null, serving:!globalThis.fixture.disabledSwarm&&options.serve, bytes:{uploaded:record.uploaded,peerFirst:0},segments:{peerFirstLoaded:0},peers:{connected:0}};} }; }` }));
 } }] });
-async function page(storage = new Map(), { realClock = false, fetchImpl, nativeHls = false, initialTurnCredentials, inlinePolicySession = false, hlsDefaults = ActualHls.DefaultConfig, search = "" } = {}) {
+async function page(storage = new Map(), { realClock = false, fetchImpl, nativeHls = false, initialTurnCredentials, inlinePolicySession = false, bootstrapInline = false, hlsDefaults = ActualHls.DefaultConfig, search = "" } = {}) {
   const elements = new Map(), intervals = [], timers = new Map(), windowEvents = new Map(), documentEvents = new Map();
   let clock = 0; const wallStart = Date.now(), performanceStart = performance.now();
   const now = () => realClock ? performance.now() - performanceStart : clock;
@@ -42,7 +42,8 @@ async function page(storage = new Map(), { realClock = false, fetchImpl, nativeH
   const fixture = { nativeHls, hlsDefaults, hlsErrorEvent: ActualHls.Events.ERROR, swarms: [], players: [], playerOperations: [], playCalls: 0, pauseCalls: 0, nativeLoads: 0, sourceLoads: 0, policy: { mode: null, revision: 0, telemetry: false }, session: { v: 1, swarmId: "old", streamEvent: { id: "old" }, relays: [], manifest: "/media/index.m3u8", commitmentEndpoint: "/commitment", ...(initialTurnCredentials === undefined ? {} : { turnCredentials: initialTurnCredentials }) } };
   if (inlinePolicySession) Object.assign(fixture.session, { deliveryPolicyEndpoint: "/delivery-policy.json?session=1", deliveryPolicySession: "inline-v1" });
   fixture.requests = [];
-  const context = { Date: ClockDate, fixture, location: { origin: "https://viewer.example", search }, document: { visibilityState: "visible", createElement: () => ({}), addEventListener(name, callback) { documentEvents.set(name, callback); }, getElementById: element, querySelector: () => video }, navigator: { locks: { request: async (_name, _options, callback) => callback() } }, crypto: webcrypto, localStorage: { getItem: (name) => storage.get(name) ?? null, setItem: (name, value) => storage.set(name, value) }, performance: { now }, isSecureContext: true, URL, URLSearchParams, AbortSignal, AbortController, structuredClone, TextDecoder, TextEncoder, queueMicrotask, console,
+  const context = { Date: ClockDate, fixture, RELAYSWARM_INLINE_POLICY_ENDPOINT: bootstrapInline ? "/delivery-policy.json?session=1" : null,
+    location: { origin: "https://viewer.example", search }, document: { visibilityState: "visible", createElement: () => ({}), addEventListener(name, callback) { documentEvents.set(name, callback); }, getElementById: element, querySelector: () => video }, navigator: { locks: { request: async (_name, _options, callback) => callback() } }, crypto: webcrypto, localStorage: { getItem: (name) => storage.get(name) ?? null, setItem: (name, value) => storage.set(name, value) }, performance: { now }, isSecureContext: true, URL, URLSearchParams, AbortSignal, AbortController, structuredClone, TextDecoder, TextEncoder, queueMicrotask, console,
     fetch: async (url, init) => { fixture.requests.push({ url, init }); if (fetchImpl) return fetchImpl(url, init); if (fixture.response) { const response = await fixture.response(url, init); if (response) return response; } const value = fixture.fetch ? await fixture.fetch(url, init) : url === "/session.json" ? fixture.session : inlinePolicySession ? { ...fixture.policy, session: fixture.session } : fixture.policy; return { ok: true, json: async () => structuredClone(value) }; },
     setTimeout(callback, ms) { const id = realClock ? setTimeout(() => { timers.delete(id); callback(); }, ms) : Symbol(); timers.set(id, { callback, ms }); return id; }, clearTimeout(id) { if (realClock) clearTimeout(id); timers.delete(id); },
     setInterval(callback, ms) { intervals.push({ callback, ms }); }, clearInterval() {}, window: { addEventListener(name, callback) { windowEvents.set(name, callback); } } };
@@ -224,6 +225,32 @@ test("inline policy snapshots use one renewal GET without changing the authority
     assert.equal(r.policyRenewal.fresh, true); assert.equal(p.element("upload").checked, false);
     assert.equal(Object.hasOwn(r.deliveryPolicy, "session"), false, "Do not duplicate the public session in numeric policy reports");
   } finally { p.close(); }
+});
+
+test("a malformed inline bootstrap recovers origin with no immediate policy retry or peer authority", async t => {
+  const initial = { v: 1, swarmId: "fallback", streamEvent: { id: "fallback" }, relays: [], manifest: "/media/index.m3u8",
+    deliveryPolicyEndpoint: "/delivery-policy.json?session=1", deliveryPolicySession: "inline-v1" };
+  for (const [name, policy] of [
+    ["missing snapshot", { v: 1, mode: "peer-first", revision: 0, telemetry: true }],
+    ["invalid manifest", { v: 1, mode: "peer-first", revision: 0, telemetry: true, session: { ...initial, manifest: "https://elsewhere.invalid/master.m3u8" } }],
+    ["operator off with invalid version", { v: 2, mode: "off", revision: 0, telemetry: false, session: initial }],
+  ]) {
+    await t.test(name, async t => {
+      const p = await page(new Map(), { bootstrapInline: true, fetchImpl: async url => ({
+        ok: true, json: async () => url === "/session.json" ? initial : policy,
+      }) });
+      t.after(p.close);
+      assert.deepEqual(p.fixture.requests.map(row => row.url), ["/delivery-policy.json?session=1", "/session.json"]);
+      assert.equal(p.element("start").disabled, false);
+      assert.equal(p.element("telemetry").disabled, true);
+      p.element("mode").value = "peer-first"; p.element("upload").checked = true; await p.submit();
+      const report = p.context.window.relaySwarmDemo.report();
+      assert.equal(report.policyRenewal.fresh, false);
+      assert.equal(report.current.mode, "off");
+      assert.equal(report.current.metrics.serving, false);
+      assert.equal(p.fixture.requests.length, 2);
+    });
+  }
 });
 
 test("inline policy snapshots reject missing or incompatible sessions without a legacy fallback", async () => {
@@ -1182,10 +1209,10 @@ test("OFF followed by failed session validation remains off and marks authority 
 
 // Only the policy/session transport is real here. The maintained bundled client
 // runs with fixture media/swarm, real issuance clocks and no browser process.
-async function policyHTTP(t, { inlinePolicySession = false, boundedH1 = inlinePolicySession, observeTiming = false } = {}) {
-  const state = { phase: "bootstrap", policyDelay: 0, sessionDelay: 0, holdSession: false, sessionStatus: 200, policyAfterSessionIngress: false,
-    policy: { mode: null, revision: 0, telemetry: false },
-    session: { v: 1, swarmId: "old", streamEvent: { id: "old" }, relays: [], manifest: "/media/index.m3u8", commitmentEndpoint: "/commitment" } };
+async function policyHTTP(t, { inlinePolicySession = false, boundedH1 = inlinePolicySession, observeTiming = false, bootstrapInline = false, initialSession = {} } = {}) {
+  const state = { phase: "bootstrap", policyDelay: 0, sessionDelay: 0, holdSession: bootstrapInline, sessionStatus: 200, policyAfterSessionIngress: false,
+    policy: { v: 1, mode: null, revision: 0, telemetry: false },
+    session: { v: 1, swarmId: "old", streamEvent: { id: "old" }, relays: [], manifest: "/media/index.m3u8", commitmentEndpoint: "/commitment", ...initialSession } };
   if (inlinePolicySession) Object.assign(state.session, { deliveryPolicyEndpoint: "/delivery-policy.json?session=1", deliveryPolicySession: "inline-v1" });
   const records = [], clientRecords = [], open = new Set(), timers = new Set(), gatedPolicies = new Map(); let p, clientDropped = 0;
   const agent = boundedH1 ? new http.Agent({ keepAlive: true, maxSockets: 2 }) : null;
@@ -1239,9 +1266,22 @@ async function policyHTTP(t, { inlinePolicySession = false, boundedH1 = inlinePo
     pending.then(() => settle("fulfilled"), () => settle("rejected"));
     return pending;
   };
-  p = await page(new Map(), { realClock: true, fetchImpl });
+  p = await page(new Map(), { realClock: true, fetchImpl, bootstrapInline });
   return { p, state, records, open, clientRecords, clientDropped: () => clientDropped };
 }
+
+test("real HTTP inline bootstrap enables Start with one GET and applies relay-only as the initial configuration", { timeout: 3000 }, async t => {
+  const { p, records } = await policyHTTP(t, { inlinePolicySession: true, bootstrapInline: true, initialSession: { iceTransportPolicy: "relay" } });
+  assert.deepEqual(records.map(({ route }) => route), ["policy"]);
+  assert.equal(p.fixture.requests[0].init.cache, "no-store");
+  assert.equal(p.fixture.requests[0].init.redirect, "error");
+  assert.equal(p.element("start").disabled, false);
+  assert.equal(p.element("upload").checked, false);
+  assert.equal(p.context.window.relaySwarmDemo.report().policyRenewal.fresh, true);
+  p.element("mode").value = "peer-first"; p.element("upload").checked = true; await p.submit();
+  assert.equal(p.fixture.swarms.at(-1).options.iceTransportPolicy, "relay");
+  assert.equal(p.fixture.swarms.at(-1).options.mode, "peer-first");
+});
 
 test("real HTTP inline renewal succeeds without entering a withheld separate session endpoint", { timeout: 3000 }, async t => {
   const f = await policyHTTP(t, { inlinePolicySession: true }), { p, state, records } = f;

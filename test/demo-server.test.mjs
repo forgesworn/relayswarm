@@ -380,7 +380,7 @@ test("buffered demo responses preserve exact UTF-8, Buffer and Uint8Array bytes 
   const sessionBytes = Buffer.from(JSON.stringify(value), "utf8"); exactBufferedReply(session, 200, sessionBytes);
   const repeated = await wire("/session.json"); assert.equal(repeated.reusedSocket, true); exactBufferedReply(repeated, 200, sessionBytes);
   const built = await build({ entryPoints: [fileURLToPath(new URL("../demo/client.mjs", import.meta.url))], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
-    define: { RELAYSWARM_PLAYBACK_QUALIFICATION: "false" } });
+    define: { RELAYSWARM_PLAYBACK_QUALIFICATION: "false", RELAYSWARM_INLINE_POLICY_ENDPOINT: JSON.stringify(value.deliveryPolicyEndpoint) } });
   assert.ok(built.outputFiles[0].contents instanceof Uint8Array);
   for (const [path, bytes] of [["/", await readFile(new URL("../demo/index.html", import.meta.url))], ["/style.css", await readFile(new URL("../demo/style.css", import.meta.url))], ["/client.js", Buffer.from(built.outputFiles[0].contents)]]) {
     exactBufferedReply(await wire(path), 200, bytes);
