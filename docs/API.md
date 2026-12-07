@@ -835,14 +835,15 @@ the same public descriptor used by `/session.json`, after operator readiness.
 The bare policy URL and operator routes retain their existing response shapes.
 The opt-in route uses exact buffered JSON, `Content-Length` and `no-store`.
 
-The example client uses one request for an advertised inline snapshot and two
-parallel requests for legacy descriptors. It applies observed OFF first, then
-validates the session and prepares admission under the existing five-second
-issuance lifetime. Missing or incompatible advertised data fails closed without
-a legacy retry. The two-second cadence, three-pending cap and consent rules are
-unchanged. `startDemoServer({policySessionSnapshot: false})` selects the legacy
-contract programmatically; it has no CLI or viewer switch. This reduces renewal
-requests and does not establish field reliability. See [operations](OPERATIONS.md#policy-and-viewer-consent).
+The default demo loads both snapshots in a single request before enabling
+Start. If that request fails, a valid `/session.json` lets the viewer start
+origin playback while peer delivery awaits fresh policy and explicit Apply.
+Subsequent checks use one request for advertised inline snapshots and two
+parallel requests for legacy descriptors. A check applies observed OFF first,
+then validates the session and prepares admission under the five-second
+issuance lifetime. The cadence is two seconds with at most three checks
+pending. `startDemoServer({policySessionSnapshot: false})` selects the legacy
+contract programmatically. See [operations](OPERATIONS.md#policy-and-viewer-consent).
 
 ## ICE transport policy
 

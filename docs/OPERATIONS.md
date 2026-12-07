@@ -28,15 +28,17 @@ Unconfigured operator controls return 503; absent/incorrect credentials return 4
 
 `mode: null` leaves mode choice to the viewer. `off` requests origin-only playback. `shadow` or `peer-first` selects behaviour **only after the viewer has chosen a peer mode**: viewer origin-only selection and `Use origin only` always win. A policy can never opt the viewer into uploading. Valid publisher-signed redistribution authorisation is also required by the browser engine; operator policy is not an authorisation bypass.
 
-The page checks policy and publisher session every two seconds, with at most
-three independent checks pending. Authority expires five seconds after a
-check was issued; response arrival cannot extend it. v0.2.1
-advertises `deliveryPolicySession: "inline-v1"` and returns both public snapshots
-in one response from `/delivery-policy.json?session=1`. Older server descriptors
-retain the two parallel requests. Missing or malformed advertised session data
-fails closed; it does not trigger a legacy fallback. Bare policy and operator
-responses keep their existing shapes. Programmatic hosts can use
-`startDemoServer({policySessionSnapshot: false})` for the legacy contract.
+The source demo uses one `/delivery-policy.json?session=1` request for policy
+and publisher session before enabling Start. If the initial combined check
+fails, the page can load `/session.json` for origin playback. Peer delivery
+requires a fresh check and the viewer's explicit Apply. Later checks follow
+the descriptor, which advertises `deliveryPolicySession: "inline-v1"` for
+combined loads. Legacy descriptors use parallel policy and session requests
+after bootstrap. Programmatic hosts can select the legacy contract with
+`startDemoServer({policySessionSnapshot: false})`.
+
+The page checks every two seconds, with at most three independent checks
+pending. Authority lasts five seconds from when a check was issued.
 
 Disablement is cooperative browser behaviour, not immediate revocation of
 already delivered media. An observed operator OFF takes effect before session
