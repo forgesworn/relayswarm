@@ -8845,6 +8845,13 @@ the full video inside the viewport and both documents visible at both samples.
 Missing or clipped visibility evidence makes that comparison incomplete.
 These are browser pipeline counters with two sampled visibility checks.
 
+The paired 4K viewing-share check uses the same media-time horizon from the
+first submitted frame in each arm. The harness allows up to 100 ms to collect
+the frame interval that spans the endpoint, keeping the original wall-time
+capture for timing, stalls and frame counters. A short capture or an older
+receipt without this horizon leaves the share comparison incomplete. Receipts
+also report first-frame-to-4K timings alongside the Start-to-4K checks.
+
 Chrome records media body bytes received from HTTP, including
 observed partial bodies. The receipt distinguishes failed and incomplete
 requests from completed ones, counts overlap at known byte offsets, and records
