@@ -9021,8 +9021,18 @@ tracks regressions in stalls, dropped frames and 4K viewing time, and the
 existing 5% minimum per participating viewer in the designated sharing cohorts.
 Fewer than 20 complete paired runs per cohort give an observation. Read
 `summary.cohorts` in the receipt for paired startup, quality and sharing results.
-The exit status reports `summary.execution`, which checks whether the runner
-completed its playback and measurement work. A loopback result applies to its
+By default the exit status reports `summary.execution`, which checks whether the
+runner completed its playback and measurement work. To require the paired targets
+for a chosen mode, run all four regimes with at least 20 repetitions:
+
+```sh
+npm run test:playback:qualification -- --repeats 20 --warm-ahead off --origin-media paced --require-paired-gates peer-first-steady-off
+```
+
+Use `peer-first-steady-on` to check that mode instead. Each selected profile must
+complete execution and pass its applicable startup, quality and sharing targets
+for the chosen mode against origin-only playback. The receipt records failed or
+incomplete targets under `summary.pairedGates`. A loopback result applies to its
 recorded fixture and host.
 
 The runtime command writes to `artifacts/playback-runtime-qualification/`. It

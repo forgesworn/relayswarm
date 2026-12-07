@@ -6,7 +6,7 @@ export const PLAYBACK_MODES = Object.freeze([
 
 const [ORIGIN, STEADY_OFF, STEADY_ON] = PLAYBACK_MODES;
 const DEFAULT_STARTUP_TARGETS = Object.freeze({ firstFrameP95Ms: 2000, maxAddedFirstFrameP95Ms: 100 });
-const MIN_TAIL_SAMPLES = 20;
+export const MIN_PAIRED_REPETITIONS = 20;
 const MIN_PEER_SHARE = 0.05;
 const MIN_MEDIA_PROGRESS_SHARE = 0.9;
 const MEDIA_FIELDS = [
@@ -107,7 +107,7 @@ function bound(distribution, expected, limit, { lower = false, applicable = true
   let status = "pass";
   if (!applicable) status = "not-applicable";
   else if (distribution.n < expected) status = "incomplete";
-  else if (distribution.n < MIN_TAIL_SAMPLES) status = "insufficient-samples";
+  else if (distribution.n < MIN_PAIRED_REPETITIONS) status = "insufficient-samples";
   else if (!withinTarget) status = "fail";
   return { status, statistic, limit, observed, withinTarget: applicable ? withinTarget : null, samples: distribution.n, expected };
 }
@@ -246,11 +246,34 @@ export function summarizePlaybackQualification({ v, plan, trials, failures }) {
 
   return {
     profile: plan.profile,
-    thresholds: { ...targets, minimumRepetitions: MIN_TAIL_SAMPLES, minVerifiedPeerShare: MIN_PEER_SHARE,
+    thresholds: { ...targets, minimumRepetitions: MIN_PAIRED_REPETITIONS, minVerifiedPeerShare: MIN_PEER_SHARE,
       minObservedMediaProgressShare: MIN_MEDIA_PROGRESS_SHARE },
     execution: { ok: issues.length === 0, expectedAttempts: plan.repeats * plan.regimes.length * PLAYBACK_MODES.length, completeAttempts, issues },
     acceptance: { product: "not-assessed", servingCost: "not-assessed", reason: "Loopback playback and payload measurements do not measure physical devices, public paths, wire egress or cost." },
     cohorts,
     rooms,
   };
+}
+
+export function evaluatePairedPlaybackGates(summary, candidate) {
+  if (candidate !== STEADY_OFF && candidate !== STEADY_ON) {
+    throw new TypeError("Expected a peer-first candidate mode");
+  }
+  const failedGates = [];
+  for (const { regime, role, startup, quality, sharing } of summary.cohorts) {
+    const groups = [
+      [ORIGIN, "startup", startup[ORIGIN]],
+      [candidate, "startup", startup[candidate]],
+      [candidate, "quality", quality[candidate]],
+      [candidate, "sharing", { verifiedPeerShare: sharing[candidate] }],
+    ];
+    for (const [mode, group, gates] of groups) {
+      for (const [metric, gate] of Object.entries(gates)) {
+        if (gate.status !== "pass" && gate.status !== "not-applicable") {
+          failedGates.push({ regime, role, mode, group, metric, ...gate });
+        }
+      }
+    }
+  }
+  return { candidate, ok: summary.execution.ok && failedGates.length === 0, failedGates };
 }
