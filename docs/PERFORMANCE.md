@@ -50,6 +50,14 @@ and use video frame callbacks to measure Start to first submitted frame, time
 to 4K and time to sustained 4K. They also record stalls and verified peer media
 accepted by the player.
 
+Version 4 receipts also measure navigation to the first time Start is enabled,
+before the harness configures playback. Chromium Resource Timing records when
+the demo JavaScript response ended relative to navigation, and the encoded and
+decoded body sizes in bytes. These measurements use a fresh context with the
+cache disabled. They appear separately from click-to-frame timings and HTTP
+media bytes in the paired report. Each viewer in a completed version 4 attempt
+must have a navigation sample.
+
 Receipts retain Chromium's raw dropped and total video-frame counters and
 report their ratio as `rawDroppedFrameShare`. The paired drop-rate check needs
 the full video inside the viewport and both documents visible at both samples.

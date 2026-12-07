@@ -58,7 +58,7 @@ const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDe
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
-  v: 3,
+  v: 4,
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
   source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
@@ -72,6 +72,18 @@ const receiptBase = {
 };
 
 function installFrameProbe({ sustained4kMs, observationMs }) {
+  // Record when the real Start control becomes actionable, before the harness
+  // sets playback options or asks Chromium to expose loopback ICE candidates.
+  const readyObserver = new MutationObserver(() => {
+    if (document.getElementById("start")?.disabled !== false || !window.relaySwarmDemo?.ready()) return;
+    const navigationToReadyMs = performance.now();
+    const client = performance.getEntriesByName(new URL("/client.js", location.href).href, "resource").at(-1);
+    window.playbackQualificationNavigation = { navigationToReadyMs, clientResponseEndMs: client?.responseEnd ?? null,
+      clientEncodedBodyBytes: client?.encodedBodySize ?? null, clientDecodedBodyBytes: client?.decodedBodySize ?? null };
+    readyObserver.disconnect();
+  });
+  readyObserver.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+
   function viewportIntersection(rect, { width, height }) {
     const overlapWidth = Math.max(0, Math.min(width, rect.right) - Math.max(0, rect.left));
     const overlapHeight = Math.max(0, Math.min(height, rect.bottom) - Math.max(0, rect.top));
@@ -255,7 +267,8 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, w
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
   await page.goto(url.href);
-  await page.waitForFunction(() => window.relaySwarmDemo?.ready());
+  const ready = await page.waitForFunction(() => window.playbackQualificationNavigation);
+  await ready.dispose();
   // Expose loopback ICE candidates using fake Chromium media. The demo does not request a real microphone.
   await page.evaluate(async () => {
     const media = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -283,6 +296,7 @@ async function captureViewer(viewer) {
       : null;
     return {
       ...(window.playbackQualification?.snapshot() ?? {}), visibility: window.playbackQualification?.visibility(),
+      navigation: window.playbackQualificationNavigation,
       fourKWindow: window.playbackQualification?.fourKWindow(),
       engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),

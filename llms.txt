@@ -299,7 +299,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 ## Optional
 
 - [Core signature budget](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-SIGNATURE-BUDGET.md): Dated compressed asset and actual Chrome verification measurements; an isolated prototype, with no production verifier change.
-- [Playback qualification and hot-path performance](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md): Paired 4K playback with video visibility checks and whole-room HTTP media-body measurements, real-clock setup procedures, field acceptance criteria and dated in-memory benchmarks.
+- [Playback qualification and hot-path performance](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md): Paired 4K playback with page readiness, JavaScript body sizes, video visibility and whole-room HTTP media-body measurements, real-clock setup procedures, field acceptance criteria and dated in-memory benchmarks.
 - [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md): Tag-gated release attachments and dispatch-only native build artefacts, checksums and source verification; source-bound assets and an unchanged local-path Swift package.
 
 - [Full documentation context](https://raw.githubusercontent.com/forgesworn/relayswarm/main/llms-full.txt): Generated maintained guides with absolute links; larger than the index.
