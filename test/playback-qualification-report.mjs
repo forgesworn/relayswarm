@@ -17,7 +17,8 @@ const DELIVERY_FIELDS = [
   "verifiedPeerBytes", "consumedMediaBytes", "uploadedBytes", "originBodyBytes", "originIncompleteBytes", "originOverlappingBodyBytes", "originUnlocatedBodyBytes",
   "originRequests", "originIncompleteRequests", "originFailedRequests", "firstOriginRequestMs", "firstOriginResponseMs",
 ];
-const METRICS = [...MEDIA_FIELDS, ...DELIVERY_FIELDS, "fourKShare", "droppedFrameShare", "verifiedPeerShare"];
+const METRICS = [...MEDIA_FIELDS, ...DELIVERY_FIELDS, "rawFourKShare", "fourKShare", "firstFrameTo4kMs", "firstFrameToSustained4kMs",
+  "rawDroppedFrameShare", "droppedFrameShare", "verifiedPeerShare"];
 const REQUIRED = ["firstFrameMs", "stalledMs", "droppedFrames", "presentedFrames", "totalVideoFrames", "fatalErrors", "fourKMediaMs", "elapsedMediaMs"];
 
 const nonnegative = value => Number.isFinite(value) && value >= 0;
@@ -45,13 +46,28 @@ function validatePlan(plan) {
   return { firstFrameP95Ms: targets.firstFrameP95Ms, maxAddedFirstFrameP95Ms: targets.maxAddedFirstFrameP95Ms };
 }
 
-function valuesOf(viewer) {
+export function hasUsableVideoVisibility(visibility) {
+  return [visibility?.atClick, visibility?.atCapture].every(sample =>
+    sample?.documentState === "visible" && sample.videoCssVisible === true && sample.videoIntersection === 1);
+}
+
+function valuesOf(viewer, observationMs) {
   const values = Object.fromEntries([...MEDIA_FIELDS, ...DELIVERY_FIELDS].map(name => [name, nonnegative(viewer[name]) ? viewer[name] : null]));
-  const { fourKMediaMs, elapsedMediaMs, droppedFrames, totalVideoFrames, verifiedPeerBytes, consumedMediaBytes } = values;
+  const { firstFrameMs, timeTo4kMs, timeToSustained4kMs, fourKMediaMs, elapsedMediaMs,
+    droppedFrames, totalVideoFrames, verifiedPeerBytes, consumedMediaBytes } = values;
+  const { horizonMs, coveredMs, fourKMs } = viewer.fourKWindow ?? {};
+  const fourKShare = horizonMs === observationMs && coveredMs === observationMs && nonnegative(fourKMs) && fourKMs <= observationMs
+    ? fourKMs / observationMs : null;
+  const rawDroppedFrameShare = droppedFrames !== null && totalVideoFrames > 0 && droppedFrames <= totalVideoFrames ? droppedFrames / totalVideoFrames : null;
+  const afterFirstFrame = time => firstFrameMs !== null && time !== null && time >= firstFrameMs ? time - firstFrameMs : null;
   return {
     ...values,
-    fourKShare: fourKMediaMs !== null && elapsedMediaMs > 0 && fourKMediaMs <= elapsedMediaMs ? fourKMediaMs / elapsedMediaMs : null,
-    droppedFrameShare: droppedFrames !== null && totalVideoFrames > 0 && droppedFrames <= totalVideoFrames ? droppedFrames / totalVideoFrames : null,
+    rawFourKShare: fourKMediaMs !== null && elapsedMediaMs > 0 && fourKMediaMs <= elapsedMediaMs ? fourKMediaMs / elapsedMediaMs : null,
+    fourKShare,
+    firstFrameTo4kMs: afterFirstFrame(timeTo4kMs),
+    firstFrameToSustained4kMs: afterFirstFrame(timeToSustained4kMs),
+    rawDroppedFrameShare,
+    droppedFrameShare: hasUsableVideoVisibility(viewer.visibility) ? rawDroppedFrameShare : null,
     verifiedPeerShare: verifiedPeerBytes !== null && consumedMediaBytes > 0 && verifiedPeerBytes <= consumedMediaBytes ? verifiedPeerBytes / consumedMediaBytes : null,
   };
 }
@@ -170,10 +186,10 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
             issues.push(`${id}: duplicate viewer ${role}`);
             continue;
           }
-          const values = valuesOf(viewer);
+          const values = valuesOf(viewer, plan.observationMs);
           attemptSamples.set(role, values);
           if (REQUIRED.some(name => values[name] === null) || values.presentedFrames <= 0 ||
-              values.fourKShare === null || values.droppedFrameShare === null || values.fatalErrors > 0) {
+              values.rawFourKShare === null || values.rawDroppedFrameShare === null || values.fatalErrors > 0) {
             issues.push(`${id}: incomplete playback or fatal error for ${role}`);
           }
           if (values.firstFrameMs !== null && values.firstFrameMs > plan.startupTimeoutMs) issues.push(`${id}: first-frame deadline missed by ${role}`);

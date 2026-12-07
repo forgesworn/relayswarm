@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { chromium } from "playwright-core";
+import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
-import { summarizePlaybackQualification } from "./playback-qualification-report.mjs";
+import { hasUsableVideoVisibility, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
 
 const MODES = ["origin-only", "peer-first-steady-off", "peer-first-steady-on"];
 const REGIMES = [
@@ -21,9 +21,12 @@ const REGIMES = [
 ];
 const SUSTAINED_4K_MS = 2000;
 const SIMULTANEOUS_START_MS = 250;
+const UHD_FINAL_FRAME_GRACE_MS = 100;
+const VIEWPORT = { width: 1280, height: 1440 };
 const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+  headed: { type: "boolean", default: false },
   repeats: { type: "string", default: "3" },
   "warm-ahead": { type: "string", default: "on" },
   regime: { type: "string", multiple: true },
@@ -48,31 +51,52 @@ assert.ok(["on", "off", "both"].includes(values["warm-ahead"]), "Invalid --warm-
 const warmAheadProfiles = values["warm-ahead"] === "both" ? [true, false] : [values["warm-ahead"] === "on"];
 assert.ok(startupTimeoutMs > firstReadDelayMs, "Startup timeout must exceed the injected delay.");
 assert.ok(values.regime?.every(id => REGIMES.some(regime => regime.id === id)) ?? true, "Unknown playback regime.");
-const regimes = REGIMES.filter(regime => !values.regime || values.regime.includes(regime.id));
+const requestedRegimes = values.regime ?? (values.headed ? ["cold"] : null);
+const regimes = REGIMES.filter(regime => !requestedRegimes || requestedRegimes.includes(regime.id));
+assert.ok(!values.headed || regimes.every(regime => regime.roles.length === 1), "Headed Chrome is a single-viewer control. Select cold or delayed-first-read.");
 const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
-  v: 1,
+  v: 2,
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
   source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
-  environment: { platform: platform(), kernel: release(), arch: arch(), browser: "headless Chromium",
+  environment: { platform: platform(), kernel: release(), arch: arch(), browser: `${values.headed ? "headed" : "headless"} Chromium`, viewport: VIEWPORT,
     topology: "single host, loopback origin and Nostr relay, no configured TURN",
     isolation: "new demo server, browser context and media cache per mode; same fixture and browser across modes",
     accounting: "CDP HTTP media response-body bytes include bytes observed on unfinished requests; excludes transport overhead and TURN",
-    mediaTiming: "rendered-frame callback timestamps; 4K share uses observed media time",
+    mediaTiming: "frame submission callback timestamps; 4K share uses the requested fixed media-time window from the first frame",
+    videoVisibility: "Video viewport intersection and document visibility sampled at Start and capture; frame drops are Chromium pipeline counters.",
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
-function installFrameProbe(sustained4kMs) {
+function installFrameProbe({ sustained4kMs, observationMs }) {
+  function viewportIntersection(rect, { width, height }) {
+    const overlapWidth = Math.max(0, Math.min(width, rect.right) - Math.max(0, rect.left));
+    const overlapHeight = Math.max(0, Math.min(height, rect.bottom) - Math.max(0, rect.top));
+    return rect.width > 0 && rect.height > 0 ? overlapWidth * overlapHeight / (rect.width * rect.height) : 0;
+  }
+  function sampleVisibility(video, startControl) {
+    const viewport = { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight };
+    const rect = video.getBoundingClientRect();
+    return { documentState: document.visibilityState, documentHasFocus: document.hasFocus(), viewport, scrollY: window.scrollY,
+      videoRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      videoCssVisible: getComputedStyle(video).visibility === "visible", videoIntersection: viewportIntersection(rect, viewport),
+      ...(startControl ? { startIntersection: viewportIntersection(startControl.getBoundingClientRect(), viewport) } : {}) };
+  }
   window.addEventListener("click", event => {
-    if (!event.target.closest?.("#start") || window.playbackQualification) return;
+    const startControl = event.target.closest?.("#start");
+    if (!startControl || window.playbackQualification) return;
     const video = document.querySelector("video");
     const start = performance.now();
     const startEpochMs = performance.timeOrigin + start;
+    const visibilityAtClick = sampleVisibility(video, startControl);
     let firstFrame = null, timeTo4kMs = null, timeToSustained4kMs = null;
     let previousMediaTime = null, previous4k = false, fourKRunMs = 0, fourKMediaMs = 0, elapsedMediaMs = 0;
+    // Score in whole microseconds so the same media interval has the same weight in every arm.
+    const observationUs = observationMs * 1000;
+    let observedUs = 0, observed4kUs = 0;
     let waitingSince = null, stalledMs = 0, stalls = 0, presentedFrames = 0;
     video.addEventListener("waiting", () => {
       if (firstFrame && !video.seeking && !video.paused && waitingSince === null) {
@@ -91,6 +115,8 @@ function installFrameProbe(sustained4kMs) {
           currentTime: video.currentTime,
           fourKMediaMs, elapsedMediaMs, liveLatencyMs: null, supportsFrameCallback: typeof video.requestVideoFrameCallback === "function" };
       },
+      visibility: () => ({ atClick: visibilityAtClick, atCapture: sampleVisibility(video) }),
+      fourKWindow: () => ({ horizonMs: observationMs, coveredMs: observedUs / 1000, fourKMs: observed4kUs / 1000 }),
     };
     const frame = (now, metadata) => {
       const { width, height, mediaTime } = metadata;
@@ -102,6 +128,12 @@ function installFrameProbe(sustained4kMs) {
       presentedFrames = metadata.presentedFrames;
       const is4k = width >= 3840 && height >= 2160;
       const intervalMs = previousMediaTime === null ? 0 : Math.max(0, (mediaTime - previousMediaTime) * 1000);
+      if (previousMediaTime !== null && observedUs < observationUs) {
+        const intervalUs = Math.max(0, Math.round(mediaTime * 1_000_000) - Math.round(previousMediaTime * 1_000_000));
+        const scoredUs = Math.min(intervalUs, observationUs - observedUs);
+        observedUs += scoredUs;
+        if (previous4k && is4k) observed4kUs += scoredUs;
+      }
       elapsedMediaMs += intervalMs;
       if (is4k) {
         timeTo4kMs ??= now - start;
@@ -194,7 +226,7 @@ async function measureHttp(context, page, base) {
 
 async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, warmAhead) {
   const { role } = viewer;
-  viewer.context = await browser.newContext();
+  viewer.context = await browser.newContext({ viewport: VIEWPORT });
   viewer.page = await viewer.context.newPage();
   const { context, page } = viewer;
   page.setDefaultTimeout(startupTimeoutMs);
@@ -218,7 +250,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, w
       }
     }, { times: 1 });
   }
-  await page.addInitScript(installFrameProbe, SUSTAINED_4K_MS);
+  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
@@ -250,7 +282,9 @@ async function captureViewer(viewer) {
       ? player.fragments.filter(fragment => fragment.mediaType === "main").reduce((sum, fragment) => sum + fragment.size, 0)
       : null;
     return {
-      ...(window.playbackQualification?.snapshot() ?? {}), engine: player.engine, fatalErrors: player.fatalErrors,
+      ...(window.playbackQualification?.snapshot() ?? {}), visibility: window.playbackQualification?.visibility(),
+      fourKWindow: window.playbackQualification?.fourKWindow(),
+      engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
       consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
       mode: metrics?.mode ?? null, disabledReason: metrics?.disabledReason ?? null,
@@ -268,6 +302,7 @@ async function captureViewer(viewer) {
 function validateViewer(result, mode, warmAhead) {
   const peer = mode !== "origin-only";
   assert.ok(result.supportsFrameCallback && result.firstFrame, result.role + " did not produce a rendered frame");
+  if (values.headed) assert.ok(hasUsableVideoVisibility(result.visibility), result.role + " did not keep the video fully in the viewport at both visibility samples");
   assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
@@ -299,6 +334,19 @@ async function observeViewer(viewer, mode, warmAhead) {
   }, observationMs, { polling: 100, timeout: observationMs + 1000 });
   viewer.result = await captureViewer(viewer);
   validateViewer(viewer.result, mode, warmAhead);
+  if (viewer.result.fourKWindow?.coveredMs < observationMs) {
+    // Give the callback spanning the UHD endpoint a bounded grace without recapturing wall-window evidence.
+    try {
+      const witness = await viewer.page.waitForFunction(ms => {
+        const score = window.playbackQualification?.fourKWindow();
+        return score?.coveredMs === ms ? score : false;
+      }, observationMs, { polling: 20, timeout: UHD_FINAL_FRAME_GRACE_MS });
+      viewer.result.fourKWindow = await witness.jsonValue();
+      await witness.dispose();
+    } catch (error) {
+      if (!(error instanceof errors.TimeoutError)) throw error;
+    }
+  }
 }
 
 async function closeViewer(viewer, failures) {
@@ -410,7 +458,7 @@ try {
   fixture = await createPlaybackQualificationFixture({ durationSeconds: 48, signal: abort.signal });
   for (const { receipt } of runs) receipt.media = fixture.media;
   abort.signal.throwIfAborted();
-  browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
+  browser = await chromium.launch({ executablePath: values.chrome, headless: !values.headed, args: [
     "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns",
     "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
     "--disable-background-timer-throttling", "--disable-renderer-backgrounding",

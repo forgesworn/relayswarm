@@ -34,16 +34,36 @@ run the smoke used in CI or collect more samples on one reference machine.
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000
 npm run test:playback:qualification -- --repeats 20
 npm run test:playback:qualification -- --repeats 20 --warm-ahead both
+npm run test:playback:qualification -- --headed --repeats 1 --regime cold
 npm run test:playback:runtime -- --attempts 3
 ```
 
-Use `--chrome PATH` for a non-default browser path. The browser command writes
-receipts under `artifacts/playback-qualification/` and keeps the failing arms.
-Each viewer must render a frame within the startup deadline and render at least
-90% of the observation window in media time. Receipts identify the source,
-encoded asset and browser, and report start-to-first-rendered-frame, time to 4K,
-time to sustained 4K, stalls, dropped frames and verified peer media accepted by
-the player. Chrome records media body bytes received from HTTP, including
+Use `--chrome PATH` for a non-default browser path. Headless Chromium is the
+default. Use `--headed` for a single-viewer desktop control in the cold or
+delayed-first-read regime. The harness uses a fixed 1280 × 1440 CSS viewport and
+records the video intersection and document visibility at Start and capture.
+It writes receipts under `artifacts/playback-qualification/` and keeps failing
+arms. Each viewer must submit a video frame to the browser compositor within
+the startup deadline and advance through at least 90% of the observation
+window in media time. Receipts identify the source, encoded asset and browser,
+and use video frame callbacks to measure Start to first submitted frame, time
+to 4K and time to sustained 4K. They also record stalls and verified peer media
+accepted by the player.
+
+Receipts retain Chromium's raw dropped and total video-frame counters and
+report their ratio as `rawDroppedFrameShare`. The paired drop-rate check needs
+the full video inside the viewport and both documents visible at both samples.
+Missing or clipped visibility evidence makes that comparison incomplete.
+These are browser pipeline counters with two sampled visibility checks.
+
+The paired 4K viewing-share check uses the same media-time horizon from the
+first submitted frame in each arm. The harness allows up to 100 ms to collect
+the frame interval that spans the endpoint, keeping the original wall-time
+capture for timing, stalls and frame counters. A short capture or an older
+receipt without this horizon leaves the share comparison incomplete. Receipts
+also report first-frame-to-4K timings alongside the Start-to-4K checks.
+
+Chrome records media body bytes received from HTTP, including
 observed partial bodies. The receipt distinguishes failed and incomplete
 requests from completed ones, counts overlap at known byte offsets, and records
 bytes without a known offset separately. Use `--warm-ahead both` to interleave
