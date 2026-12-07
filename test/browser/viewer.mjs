@@ -47,6 +47,15 @@ class ObservedPeerConnection extends RTCPeerConnection {
     this.addEventListener("icecandidateerror", (event) => { if (testIceErrors.length < 100) testIceErrors.push(event.errorCode); });
     this.addEventListener("connectionstatechange", () => { if (this.connectionState === "closed") testConnections.delete(this); });
   }
+
+  close() {
+    // Chromium's local close does not dispatch connectionstatechange.
+    try {
+      super.close();
+    } finally {
+      testConnections.delete(this);
+    }
+  }
 }
 
 const swarm = useSwarm
@@ -141,9 +150,14 @@ window.__viewer = {
     peerConnectionSnapshot: { count: swarm?.peerConnections().length ?? 0,
       allKnown: swarm?.peerConnections().every(pc => createdConnections.has(pc) && pc instanceof RTCPeerConnection) ?? true },
     peerDelivery: { ...peerDelivery }, iceCandidateErrors: [...testIceErrors], resourceSamples: [...resourceSamples], resourceHighWater: { ...resourceHighWater } }),
-  stop: () => swarm?.stop(),
-  loaderRestored: () => !hls.config.fLoader,
-  stoppedMetrics: () => swarm?.metrics(),
-  stoppedConnectionCount: () => swarm?.peerConnections().length ?? 0,
+  stop() {
+    swarm?.stop();
+    return {
+      metrics: swarm?.metrics(),
+      peerConnectionCount: swarm?.peerConnections().length ?? 0,
+      observedConnectionCount: testConnections.size,
+      loaderRestored: !hls.config.fLoader,
+    };
+  },
   trace: () => swarm?.trace() ?? null,
 };
