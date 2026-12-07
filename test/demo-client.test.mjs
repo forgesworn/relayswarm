@@ -21,7 +21,7 @@ import { createOperatorControls } from "../demo/operator.mjs";
 
 const bundle = await build({ entryPoints: ["demo/client.mjs"], bundle: true, write: false, format: "esm", plugins: [{ name: "fixture", setup(builder) {
   builder.onResolve({ filter: /^(hls\.js|\.\.\/src\/browser\/hls-swarm\.mjs)$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
-  builder.onLoad({ filter: /.*/, namespace: "fixture" }, (args) => ({ contents: args.path === "hls.js" ? `export default class Hls { static version='fixture'; static Events={MANIFEST_PARSED:'manifest',FRAG_LOADED:'fragment',LEVEL_SWITCHED:'level',LEVEL_UPDATED:'update',ERROR:globalThis.fixture.hlsErrorEvent}; static DefaultConfig=globalThis.fixture.hlsDefaults; static isSupported(){return !globalThis.fixture.nativeHls;} constructor(config){this.config={...Hls.DefaultConfig,...config};this.callbacks=new Map();this.levels=[];this.id=globalThis.fixture.players.length;globalThis.fixture.players.push(this);} on(name,callback){this.callbacks.set(name,callback);} emit(name,data){this.callbacks.get(name==='error'?Hls.Events.ERROR:name)?.('',data);} loadSource(){globalThis.fixture.sourceLoads++;globalThis.fixture.playerOperations.push(['load-source',this.id]);} attachMedia(){globalThis.fixture.attachMedia?.(this);} destroy(){this.destroyImpl?.();this.destroyed=true;globalThis.fixture.playerOperations.push(['destroy',this.id]);} stopLoad(){globalThis.fixture.playerOperations.push(['stop',this.id]);} startLoad(){globalThis.fixture.playerOperations.push(['start',this.id]);} recoverMediaError(){globalThis.fixture.playerOperations.push(['recover',this.id]);} }` : `export function createHlsSwarm(options){ const record={options, uploaded:0, tickets:[], lifecycle:new AbortController()}; globalThis.fixture.swarms.push(record); return { stop(){record.stopped=true;record.lifecycle.abort();}, updateTicket(ticket){if(record.stopped||globalThis.fixture.rejectTicketUpdates||globalThis.fixture.disabledSwarm)return false; options.ticket=ticket; record.tickets.push(ticket); return true;}, attach(hls){if(globalThis.fixture.disabledSwarm)return;hls.config.fLoader=options.mode==='off'?undefined:'swarm';}, trace(){return {v:1,capacity:options.traceRequests,dropped:0,rows:[{k:'load',load:globalThis.fixture.swarms.indexOf(record)}]};}, metrics(){return {mode:globalThis.fixture.disabledSwarm?'off':options.mode, disabledReason:globalThis.fixture.disabledSwarm?'no-webrtc':null, serving:!globalThis.fixture.disabledSwarm&&options.serve, bytes:{uploaded:record.uploaded,peerFirst:0},segments:{peerFirstLoaded:0},peers:{connected:0}};} }; }` }));
+  builder.onLoad({ filter: /.*/, namespace: "fixture" }, (args) => ({ contents: args.path === "hls.js" ? `export default class Hls { static version='fixture'; static Events={MANIFEST_PARSED:'manifest',FRAG_LOADED:'fragment',LEVEL_SWITCHED:'level',LEVEL_UPDATED:'update',ERROR:globalThis.fixture.hlsErrorEvent}; static DefaultConfig=globalThis.fixture.hlsDefaults; static isSupported(){return !globalThis.fixture.nativeHls;} constructor(config){this.config={...Hls.DefaultConfig,...config};this.callbacks=new Map();this.levels=[];this.id=globalThis.fixture.players.length;globalThis.fixture.players.push(this);} on(name,callback){this.callbacks.set(name,callback);} emit(name,data){this.callbacks.get(name==='error'?Hls.Events.ERROR:name)?.('',data);} loadSource(){globalThis.fixture.sourceLoads++;globalThis.fixture.playerOperations.push(['load-source',this.id]);} attachMedia(){globalThis.fixture.attachMedia?.(this);} destroy(){this.destroyImpl?.();this.destroyed=true;globalThis.fixture.playerOperations.push(['destroy',this.id]);} stopLoad(){globalThis.fixture.playerOperations.push(['stop',this.id]);} startLoad(){globalThis.fixture.playerOperations.push(['start',this.id]);} recoverMediaError(){globalThis.fixture.playerOperations.push(['recover',this.id]);} }` : `export function createHlsSwarm(options){ const record={options, uploaded:0, tickets:[], lifecycle:new AbortController()}; globalThis.fixture.swarms.push(record); return { stop(){record.stopped=true;record.lifecycle.abort();}, updateTicket(ticket){if(record.stopped||globalThis.fixture.rejectTicketUpdates||globalThis.fixture.disabledSwarm)return false; options.ticket=ticket; record.tickets.push(ticket); return true;}, attach(hls){if(globalThis.fixture.disabledSwarm)return;hls.config.fLoader=options.mode==='off'?undefined:'swarm';}, trace(){return {v:1,capacity:options.traceRequests,dropped:0,rows:[{k:'load',load:globalThis.fixture.swarms.indexOf(record)}]};}, metrics(){record.metricsReads=(record.metricsReads??0)+1;return {mode:globalThis.fixture.disabledSwarm?'off':options.mode, disabledReason:globalThis.fixture.disabledSwarm?'no-webrtc':null, serving:!globalThis.fixture.disabledSwarm&&options.serve, bytes:{uploaded:record.uploaded,peerFirst:record.peerFirst??0},segments:{peerFirstLoaded:record.peerFirstLoads??0},peers:{connected:0}};} }; }` }));
 } }] });
 async function page(storage = new Map(), { realClock = false, fetchImpl, nativeHls = false, initialTurnCredentials, inlinePolicySession = false, bootstrapInline = false, hlsDefaults = ActualHls.DefaultConfig, search = "" } = {}) {
   const elements = new Map(), intervals = [], timers = new Map(), windowEvents = new Map(), documentEvents = new Map();
@@ -50,6 +50,31 @@ async function page(storage = new Map(), { realClock = false, fetchImpl, nativeH
   await vm.runInNewContext(`(async()=>{${bundle.outputFiles[0].text}})()`, context);
   return { fixture, element, context, video, videoEvent: name => videoEvents.get(name)?.(), sendReport: () => intervals.find(entry => entry.ms === 15000).callback(), fireTimer(matches) { const entries = [...timers].filter(([, row]) => matches(row.ms)); assert.equal(entries.length, 1); const [id, row] = entries[0]; timers.delete(id); row.callback(); }, close() { windowEvents.get("pagehide")?.(); if (realClock) for (const id of timers.keys()) clearTimeout(id); timers.clear(); }, jumpWithoutTimers(ms) { clock += ms; }, windowEvent: (name) => windowEvents.get(name)?.(), visibility(state) { context.document.visibilityState = state; documentEvents.get("visibilitychange")?.(); }, submit: () => element("settings").submit({ preventDefault() {} }), poll: () => intervals.find((entry) => entry.ms === 2000).callback() };
 }
+
+test("render and download reuse one current metrics sample alongside completed sessions", async (t) => {
+  const viewer = await page(); t.after(() => viewer.close());
+  await viewer.submit();
+  Object.assign(viewer.fixture.swarms.at(-1), { uploaded: 300, peerFirst: 20, peerFirstLoads: 1 });
+  viewer.windowEvent("pagehide");
+  viewer.element("mode").value = "peer-first";
+  await viewer.submit();
+  const current = viewer.fixture.swarms.at(-1);
+  Object.assign(current, { uploaded: 150, peerFirst: 10, peerFirstLoads: 2 });
+
+  const reads = current.metricsReads;
+  viewer.videoEvent("playing");
+  assert.equal(current.metricsReads - reads, 1);
+  assert.equal(viewer.element("saved").textContent, "30 B");
+  assert.match(viewer.element("detail").textContent, /^3 verified peer-first loads/u);
+
+  const receipt = viewer.context.window.relaySwarmDemo.report();
+  assert.equal(current.metricsReads - reads, 2);
+  assert.equal(receipt.current.metrics.bytes.peerFirst, 10);
+  assert.equal(receipt.sessions[0].metrics.bytes.peerFirst, 20);
+  assert.equal(receipt.totals.peerFirstBytes, 30);
+  assert.equal(receipt.totals.uploaded, 450);
+  assert.equal(receipt.totals.peerFirstLoads, 3);
+});
 
 async function playlistRetryFixture(t, { live = true, errorRetry = ActualHls.DefaultConfig.playlistLoadPolicy.default.errorRetry, defaults = false } = {}) {
   const loads = [];
