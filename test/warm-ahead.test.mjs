@@ -972,9 +972,9 @@ function startupFixture(t, options = {}) {
       options.onNext?.(ctx);
       return [context(ctx.frag.sn + 1), context(ctx.frag.sn + 2)];
     },
-    authorise: async ctx => {
+    authorise: async (ctx, signal) => {
       state.authCalls++;
-      const permit = options.permit ? options.permit(ctx) : {
+      const permit = options.permit ? options.permit(ctx, signal) : {
         key: ctx.url, size: options.permitSize?.(ctx.frag.sn) ?? bytes.length,
         sha256: sha(bytes), current: () => !state.revoked.has(ctx.frag.sn),
       };
@@ -1632,7 +1632,7 @@ for (const ending of ['clear', 'stop', 'replacement', 'revocation']) test(`defer
   if (ending === 'revocation') assert(f.requests.some(row => row.context.frag.sn === 3), 'refusal does not stop a different authorised future');
 });
 
-for (const change of ['authorisation', 'reservation']) test(`a candidate promoted during ${change} keeps its genuine parent source`, async t => {
+for (const change of ['authorisation', 'reservation']) test(`genuine demand during optional ${change} keeps its own parent source`, async t => {
   let budget = 25, release, promote = false, joined, held = false;
   const permit = ctx => ({ key: ctx.url, size: 4, sha256: sha(Uint8Array.of(2, 4, 6, 8)), current: () => true });
   const f = startupFixture(t, { startup: false, steady: true, reuseBudget: () => budget,
@@ -1643,6 +1643,7 @@ for (const change of ['authorisation', 'reservation']) test(`a candidate promote
   f.load(1, 12000); await flushStartup();
   if (change === 'authorisation') { budget = 0; joined = f.load(2, 12000); release(); await flushStartup(); }
   const row = f.requests.find(row => row.context.frag.sn === 2); assert(row, 'the now-genuine candidate must still load');
+  assert.equal(row.context, joined.context);
   assert.equal(row.aborted, false); budget = 25; row.finish(); await flushStartup();
   assert.equal(joined.calls.success, 1); assert.equal(joined.calls.abort, 0);
   assert.equal(f.requests.filter(row => row.context.frag.sn === 2).length, 1);
@@ -4676,19 +4677,20 @@ for (const ending of ['clear', 'stop']) test(`warm speculative owner callback ca
 });
 
 test('genuine steady demand dispatches while its optional future still awaits authority', async t => {
-  let release, held = false;
+  let release, optionalSignal;
   const checks = [];
   const f = startupFixture(t, { startup: false, steady: true, reuseBudget: () => 25,
-    permit: context => {
+    permit: (context, signal) => {
       const permit = { key: context.url, size: 4, sha256: sha(Uint8Array.of(2, 4, 6, 8)), current: () => true };
-      if (context.frag.sn !== 1 || held) return permit;
-      held = true; return new Promise(resolve => { release = () => resolve(permit); });
+      if (context.frag.sn !== 1 || optionalSignal) return permit;
+      optionalSignal = signal; return new Promise(resolve => { release = () => resolve(permit); });
     },
     prefetch: context => { checks.push(context.frag.sn); return false; } });
   t.after(() => release?.());
   f.load(0, 12000); f.requests[0].finish(); await flushStartup();
   assert.equal(typeof release, 'function');
   const demand = f.load(1, 3000);
+  assert.equal(optionalSignal.aborted, true);
   const source = f.requests.find(row => row.context.frag.sn === 1);
   assert(source, 'the genuine loader must dispatch before the optional authority resolves');
   assert.equal(source.context, demand.context);
@@ -4698,6 +4700,8 @@ test('genuine steady demand dispatches while its optional future still awaits au
   source.finish(); await flushStartup();
   assert.equal(demand.calls.success, 1); assert.equal(demand.calls.error, 0);
   assert.equal(f.requests.filter(row => row.context.frag.sn === 1).length, 1);
+  assert.equal(f.engine.snapshot().verifiedBytes, 0);
+  assert.equal(f.engine.snapshot().consumedPeerBytes, 0);
 });
 
 test('warm speculative owner refusal does not limit startup coverage', async t => {
