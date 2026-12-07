@@ -303,8 +303,13 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     viewer.injection = { requestedMs: firstReadDelayMs, appliedMs: null, forwarded: false };
     await page.route(MEDIA_BODY, async route => {
       const start = performance.now();
+      const releaseAt = start + firstReadDelayMs;
       try {
-        await delay(firstReadDelayMs, undefined, { signal });
+        // A timer can return slightly early. Enforce the hold against the same
+        // monotonic clock used to verify it in the receipt.
+        for (let remaining = firstReadDelayMs; remaining > 0; remaining = releaseAt - performance.now()) {
+          await delay(Math.ceil(remaining), undefined, { signal });
+        }
         viewer.injection.appliedMs = performance.now() - start;
         await route.continue();
         viewer.injection.forwarded = true;
