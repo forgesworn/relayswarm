@@ -1747,7 +1747,12 @@ class HlsSwarm {
             if (completed) return;
             if (current && !current()) { finishOrigin(); return; }
             const receivedMs = firstByteWallMs(stats);
-            const { copy, size } = swarm.#originCopy(response, context);
+            const { copy, size: bodyBytes } = swarm.#originCopy(response, context);
+            // Stock progressive Fetch supplies the body through progress and
+            // completes with an empty buffer. Its final stats are per attempt.
+            const loaded = !bodyBytes && this.hlsConfig.progressive && typeof callbacks.onProgress === "function" &&
+              response?.data?.byteLength === 0 ? stats?.loaded : 0;
+            const size = bodyBytes || (Number.isSafeInteger(loaded) && loaded > 0 ? loaded : 0);
             if (current && !current()) { finishOrigin(); return; }
             if (completed) return;
             // Publish retained source bytes before Hls synchronously disposes
@@ -1758,12 +1763,12 @@ class HlsSwarm {
             originTrace?.terminal("payload", size || null, stats, originTrace !== this.originTrace);
             pushSample(swarm.originLatencySamples, now() - originStarted);
             swarm.#renditionSample(swarm.renditionOriginSamples, context, now() - originStarted);
-            if (swarm.options.peerSupplyHint && size) {
+            if (swarm.options.peerSupplyHint && bodyBytes) {
               const rendition = swarm.#renditionContext(context);
               if (!swarm.hintSizes.has(rendition) && swarm.hintSizes.size >= 16) swarm.hintSizes.delete(swarm.hintSizes.keys().next().value);
-              swarm.hintSizes.set(rendition, size);
+              swarm.hintSizes.set(rendition, bodyBytes);
               const elapsedMs = now() - originStarted;
-              if (elapsedMs > 0) pushSample(swarm.hintOriginRates, size / elapsedMs);
+              if (elapsedMs > 0) pushSample(swarm.hintOriginRates, bodyBytes / elapsedMs);
             }
             const accepted = callbacks.onSuccess(response, stats, ctx, details);
             if (current && accepted !== true) return;
