@@ -9559,10 +9559,16 @@ test("an untested holder is asked once when the shared projection is late, and d
 
 test("a trial that fails charges the asked holder, which is then no longer untested and gets no second trial", async t => {
   const { f, run, prime, measured, segments, pubkeys, labels } = await trialFixture(t, { firstServe: { bytes: bigSegment, delayMs: null } });
+  // Host timer delays can compress the three training chunks below the rate model's minimum flow time.
+  const clock = warmFunctionalClock(t, () => false);
   try {
-    await prime();
+    await clock.settle(prime());
+    assert.equal(measured(pubkeys.A).attempts, 1);
+    assert.equal(measured(pubkeys.B).attempts, 0);
+    assert.deepEqual(f.rows().filter(row => row.reason === "projected-late").map(row => row.projection.stage),
+      ["commitment"], "the small training delivery makes the larger commitment late");
     const asked = f.requests.length, charged = f.discovery().heldMiss;
-    await run("B");
+    await clock.settle(run("B"));
     assert.deepEqual(f.requests.slice(asked), ["other"]);
     assert.equal(segments().peerUntestedTrial, 1); assert.equal(segments().peerUntestedTrialLoaded, 0);
     assert.equal(segments().peerAbandoned, 1, "silence on a link with a known first byte is abandoned early");
@@ -9572,12 +9578,12 @@ test("a trial that fails charges the asked holder, which is then no longer untes
     assert.deepEqual(f.rows().filter(row => row.heldMissHolders?.length).map(row => row.heldMissHolders).at(-1), [labels.B]);
     // With an attempt on record, the same holder gets the ordinary decision.
     const before = f.requests.length;
-    await run("B");
+    await clock.settle(run("B"));
     assert.equal(f.requests.length, before, "not asked again");
     assert.equal(segments().peerUntestedTrial, 1); assert.equal(segments().peerProjectedLate, 2, "the priming decline and this one");
     const late = f.rows().filter(row => row.reason === "projected-late");
     assert.deepEqual(late.map(row => row.projection.stage), ["commitment", "entry"]); assert.ok(!("trial" in late.at(-1)));
-  } finally { await f.close(); }
+  } finally { clock.restore(); await f.close(); }
 });
 
 test("a trial row carries the entry projection when the committed size then fits", async t => {
