@@ -546,7 +546,7 @@ const policyRenewal = createPolicyRenewal({
       catch { invalidate("invalid-session"); throw new Error("Publisher session changed incompatibly."); }
       const identityChanged = !sameIdentity(current, base);
       if (identityChanged) invalidate("publisher-session-changed");
-      const renewAdmission = Boolean(current.admission && startRequestedAt !== null && !pendingSettings?.first && byId("mode").value !== "off" && next.mode !== "off" && (identityChanged || !credential || credential.expiresAt * 1000 - Date.now() <= 20000));
+      const renewAdmission = Boolean(current.admission && startRequestedAt !== null && !needsViewerApply && !pendingSettings?.first && byId("mode").value !== "off" && next.mode !== "off" && (identityChanged || !credential || credential.expiresAt * 1000 - Date.now() <= 20000));
       const candidateCredential = renewAdmission ? await obtainAdmission(current, identityChanged ? null : credential, signal) : identityChanged ? null : credential;
       const nextPolicySnapshot = inline ? { v: next.v, mode: next.mode, revision: next.revision, telemetry: next.telemetry } : next;
       return { base, next: nextPolicySnapshot, current, candidateCredential, priorCredential: credential, renewAdmission };
