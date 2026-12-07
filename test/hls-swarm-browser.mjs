@@ -268,13 +268,14 @@ try {
       for (let i = 0; i < Math.min(CHURN_COUNT, eligible.length); i++) {
         const leaving = eligible[(churnIndex + i) % eligible.length];
         const final = await leaving.tab.evaluate(() => window.__viewer.report());
-        await leaving.tab.evaluate(() => window.__viewer.stop());
-        const stopped = await leaving.tab.evaluate(() => ({ metrics: window.__viewer.stoppedMetrics(), loaderRestored: window.__viewer.loaderRestored() }));
-        if (stopped.metrics.peers.connected || stopped.metrics.peers.dialling || stopped.metrics.relays.connected || stopped.metrics.bytes.held || !stopped.loaderRestored) throw new Error("Churn departure retained swarm resources.");
+        const stopped = await leaving.tab.evaluate(() => window.__viewer.stop());
+        if (stopped.metrics.peers.connected || stopped.metrics.peers.dialling || stopped.metrics.relays.connected || stopped.metrics.bytes.held || !stopped.loaderRestored
+          || stopped.peerConnectionCount || stopped.observedConnectionCount) throw new Error("Churn departure retained swarm or fixture resources.");
         await leaving.context.close(); pages.splice(pages.indexOf(leaving), 1);
         churn.push({ elapsedMs: Date.now() - observationAt, viewer: leaving.role.viewer,
           player: { stalls: final.player.stalls, fatalErrors: final.player.fatalErrors, currentTime: final.player.currentTime },
-          resourceHighWater: final.resourceHighWater, bytes: final.swarm.bytes, originSegmentRequests: leaving.network.originSegmentRequests, cleanStop: true });
+          resourceHighWater: final.resourceHighWater, bytes: final.swarm.bytes, swarmErrors: stopped.metrics.errors,
+          originSegmentRequests: leaving.network.originSegmentRequests, cleanStop: true });
         await joinViewer(leaving.role);
       }
       churnIndex += CHURN_COUNT;
@@ -291,9 +292,8 @@ try {
   const stopChecks = [];
   for (const { role, tab } of pages) {
     if (!role.swarm) continue;
-    await tab.evaluate(() => window.__viewer.stop());
-    stopChecks.push({ viewer: role.viewer, metrics: await tab.evaluate(() => window.__viewer.stoppedMetrics()),
-      peerConnectionCount: await tab.evaluate(() => window.__viewer.stoppedConnectionCount()), loaderRestored: await tab.evaluate(() => window.__viewer.loaderRestored()) });
+    const stopped = await tab.evaluate(() => window.__viewer.stop());
+    stopChecks.push({ viewer: role.viewer, ...stopped });
   }
 
   // --- the receipt ----------------------------------------------------------
@@ -369,7 +369,8 @@ try {
         for (const [k, v] of Object.entries(r.swarm.peers.candidatePairs)) pairs[k] = (pairs[k] || 0) + v;
         return pairs;
       }, {}),
-      swarmErrors: reports.filter((r) => r.swarm).reduce((t, r) => t + r.swarm.errors.total, 0),
+      swarmErrors: stopChecks.reduce((total, { metrics }) => total + metrics.errors.total, 0)
+        + churn.reduce((total, { swarmErrors }) => total + swarmErrors.total, 0),
       relayEventsPublished: reports.filter((r) => r.swarm).reduce((t, r) => t + r.swarm.relays.published, 0),
       corruptPeerBannedBy: honest.filter((r) => r.swarm.peers.banned > 0).length,
       coreVerifiers: Object.fromEntries(["wasm", "js"].map((kind) => [kind, honest.filter((r) => r.swarm.core?.verifier === kind).length])),
@@ -439,6 +440,7 @@ try {
   if (reports.some(report => (MODE === "shadow" || report.corrupt || !report.useSwarm) && report.peerDelivery.observations > 0)) failures.push("a shadow or origin-only player received a peer-first delivery observation");
   if (stopChecks.some((check) => check.metrics.peers.connected || check.metrics.peers.dialling || check.metrics.relays.connected || check.metrics.bytes.held)) failures.push("stop() left swarm resources alive");
   if (stopChecks.some(check => check.peerConnectionCount)) failures.push("stop() retained an accepted peer connection reference");
+  if (stopChecks.some(check => check.observedConnectionCount)) failures.push("stop() retained a fixture peer connection reference");
   if (stopChecks.some((c) => !c.loaderRestored)) failures.push("stop() did not restore the fragment loader");
   if (pageErrors.length) failures.push(`${pageErrors.length} uncaught page error(s)`);
   if (summary.aggregate.swarmErrors > 0) failures.push(`${summary.aggregate.swarmErrors} swarm error(s)`);
