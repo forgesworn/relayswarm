@@ -488,7 +488,7 @@ class HlsSwarm {
     this.peerFlow = { partialUsefulnessPreserved: 0, verifiedShortBatches: 0, verifiedShortBytes: 0, lastVerifiedShortBatch: null,
       modelEvaluations: { fit: 0, 'useful-unknown': 0, refresh: 0, 'cooldown-blocked': 0, 'known-slow': 0 },
       lastModel: null, noModelTransfers: 0, lastNoModel: null };
-    this.originRangeOutcomes = Object.fromEntries(["payload", "invalid-request", "wrong-size", "error", "timeout", "abort", "exception"].map(outcome => [outcome, 0]));
+    this.originRangeOutcomes = Object.fromEntries(["payload", "invalid-request", "wrong-size", "wrong-range", "error", "timeout", "abort", "exception"].map(outcome => [outcome, 0]));
     // Origins (scheme, host and port) that answered a range with something
     // else; multi-holder transfer skips their segments for the session.
     this.originsWithoutRanges = new Set();
