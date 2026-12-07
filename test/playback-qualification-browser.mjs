@@ -10,9 +10,10 @@ import { parseArgs } from "node:util";
 import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
-import { hasUsableVideoVisibility, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
+import {
+  evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
+} from "./playback-qualification-report.mjs";
 
-const MODES = ["origin-only", "peer-first-steady-off", "peer-first-steady-on"];
 const REGIMES = [
   { id: "cold", roles: ["viewer"], healthyStart: true, sharingRoles: [] },
   { id: "delayed-first-read", roles: ["viewer"], healthyStart: false, sharingRoles: [] },
@@ -32,6 +33,7 @@ const { values } = parseArgs({ options: {
   "warm-ahead": { type: "string", default: "on" },
   "origin-media": { type: "string", default: "unpaced" },
   regime: { type: "string", multiple: true },
+  "require-paired-gates": { type: "string" },
   "observation-ms": { type: "string", default: "10000" },
   "first-read-delay-ms": { type: "string", default: "6000" },
   "seeder-lead-ms": { type: "string", default: "3500" },
@@ -45,6 +47,11 @@ function integer(name, min, max) {
 }
 
 const repeats = integer("repeats", 1, 100);
+const pairedCandidate = values["require-paired-gates"];
+if (pairedCandidate !== undefined) {
+  assert.ok(MODES.slice(1).includes(pairedCandidate), "--require-paired-gates expects peer-first-steady-off or peer-first-steady-on.");
+  assert.ok(repeats >= MIN_PAIRED_REPETITIONS, `--require-paired-gates requires --repeats ${MIN_PAIRED_REPETITIONS} or more.`);
+}
 const observationMs = integer("observation-ms", 4000, 30000);
 const firstReadDelayMs = integer("first-read-delay-ms", 1, 9000);
 const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
@@ -57,6 +64,9 @@ assert.ok(startupTimeoutMs > firstReadDelayMs, "Startup timeout must exceed the 
 assert.ok(values.regime?.every(id => REGIMES.some(regime => regime.id === id)) ?? true, "Unknown playback regime.");
 const requestedRegimes = values.regime ?? (values.headed ? ["cold"] : null);
 const regimes = REGIMES.filter(regime => !requestedRegimes || requestedRegimes.includes(regime.id));
+if (pairedCandidate !== undefined) {
+  assert.ok(!values.headed && regimes.length === REGIMES.length, "--require-paired-gates requires the full set of playback regimes in headless Chrome.");
+}
 assert.ok(!values.headed || regimes.every(regime => regime.roles.length === 1), "Headed Chrome is a single-viewer control. Select cold or delayed-first-read.");
 const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -589,8 +599,14 @@ try {
   for (const run of runs) {
     run.receipt.finishedAt = finishedAt;
     run.receipt.summary = summarizePlaybackQualification(run.receipt);
+    if (pairedCandidate !== undefined) {
+      run.receipt.summary.pairedGates = evaluatePairedPlaybackGates(run.receipt.summary, pairedCandidate);
+    }
     await save(run);
   }
 }
-for (const { output, receipt } of runs) console.log(JSON.stringify({ receipt: output, execution: receipt.summary.execution }, null, 2));
-process.exitCode = runs.every(({ receipt }) => receipt.summary.execution.ok) ? 0 : 1;
+for (const { output, receipt } of runs) {
+  const { execution, pairedGates } = receipt.summary;
+  console.log(JSON.stringify({ receipt: output, execution, pairedGates }, null, 2));
+}
+process.exitCode = runs.every(({ receipt: { summary } }) => summary.pairedGates?.ok ?? summary.execution.ok) ? 0 : 1;

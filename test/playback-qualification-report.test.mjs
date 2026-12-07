@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PLAYBACK_MODES, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
+import { evaluatePairedPlaybackGates, PLAYBACK_MODES, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
 
 const [origin, steadyOff, steadyOn] = PLAYBACK_MODES;
 const visibleVideo = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
@@ -248,6 +248,32 @@ test("one measured shortfall fails an eligible per-viewer share even below the t
   assert.equal(joiner.sharing[steadyOff].status, "insufficient-samples");
   assert.equal(joiner.sharing[steadyOn].status, "fail");
   assert.equal(joiner.startup[steadyOn].added.status, "insufficient-samples");
+});
+
+test("paired gate status requires successful execution and every applicable target for the chosen candidate", () => {
+  const regimes = [{ id: "ahead-seeder", roles: ["leader", "joiner"], healthyStart: true, sharingRoles: ["joiner"] }];
+  const record = receipt(20, regimes);
+  const shortfall = record.trials.find(row => row.trial === 4 && row.mode === steadyOn).viewers[1];
+  shortfall.verifiedPeerBytes = 49;
+  for (const { mode, viewers } of record.trials) if (mode === steadyOn) viewers[0].stalledMs = 100;
+
+  const summary = summarizePlaybackQualification(record);
+  assert.equal(summary.execution.ok, true);
+  assert.deepEqual(evaluatePairedPlaybackGates(summary, steadyOff), { candidate: steadyOff, ok: true, failedGates: [] });
+  const missed = evaluatePairedPlaybackGates(summary, steadyOn);
+  assert.equal(missed.ok, false);
+  assert.deepEqual(missed.failedGates.map(({ role, metric, status }) => [role, metric, status]), [
+    ["leader", "stalledMs", "fail"],
+    ["joiner", "verifiedPeerShare", "fail"],
+  ]);
+
+  const smoke = summarizePlaybackQualification(receipt(1, regimes));
+  assert.equal(smoke.execution.ok, true);
+  assert.equal(evaluatePairedPlaybackGates(smoke, steadyOff).ok, false);
+  record.failures.push("fixture close failed");
+  assert.deepEqual(evaluatePairedPlaybackGates(summarizePlaybackQualification(record), steadyOff), {
+    candidate: steadyOff, ok: false, failedGates: [],
+  });
 });
 
 test("an empty run, failed attempt, retry, or absent role cannot qualify a cohort", () => {
