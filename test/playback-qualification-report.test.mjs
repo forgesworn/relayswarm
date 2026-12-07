@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { PLAYBACK_MODES, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
+
+const [origin, steadyOff, steadyOn] = PLAYBACK_MODES;
+
+function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthyStart: true, sharingRoles: [] }]) {
+  const trials = [];
+  for (let trial = 1; trial <= repeats; trial++) {
+    for (const { id: regime, roles } of regimes) {
+      for (const mode of PLAYBACK_MODES) {
+        trials.push({ trial, regime, mode, failures: [], viewers: roles.map(role => ({
+          role, firstFrameMs: 300 + trial * 10, elapsedMediaMs: 5000, fourKMediaMs: 4000, timeTo4kMs: 1000,
+          stalledMs: 0, droppedFrames: 1, presentedFrames: 120, totalVideoFrames: 125, fatalErrors: 0, liveLatencyMs: null,
+          verifiedPeerBytes: mode === origin ? 0 : 50, consumedMediaBytes: 1000,
+          originBodyBytes: 1100, originIncompleteBytes: 100, originOverlappingBodyBytes: 50,
+          originRequests: 4, originIncompleteRequests: 1, originFailedRequests: 0, firstOriginRequestMs: 100, firstOriginResponseMs: 200,
+        })) });
+      }
+    }
+  }
+  return { plan: { profile: "loopback", repeats, observationMs: 5000, startupTimeoutMs: 25_000, regimes }, trials, failures: [] };
+}
+
+test("summarises nearest-rank timing and coverage without turning loopback into product acceptance", () => {
+  const record = receipt(20);
+  for (const { mode, viewers } of record.trials) if (mode === steadyOn) viewers[0].firstFrameMs += 73;
+  const { execution, acceptance, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.deepEqual(execution, { ok: true, expectedAttempts: 60, completeAttempts: 60, issues: [] });
+  assert.equal(acceptance.product, "not-assessed");
+  assert.equal(acceptance.servingCost, "not-assessed");
+  assert.deepEqual(cohort.metrics[origin].firstFrameMs, { n: 20, min: 310, p50: 400, p95: 490, max: 500 });
+  assert.equal(cohort.metrics[origin].droppedFrameShare.p95, 1 / 125);
+  assert.deepEqual(cohort.startup[steadyOn].added, { status: "pass", statistic: "p95", limit: 100, observed: 73, withinTarget: true, samples: 20, expected: 20 });
+  assert.equal(cohort.quality[steadyOff].liveLatencyMs.status, "not-applicable");
+  assert.equal(cohort.sharing[steadyOn].status, "not-applicable");
+});
+
+test("pairs matched trials independently of row order and keeps small samples unqualified", () => {
+  const record = receipt(2);
+  const firstFrameMs = { [origin]: [100, 1000], [steadyOff]: [200, 1001], [steadyOn]: [1010, 110] };
+  for (const { mode, trial, viewers } of record.trials) viewers[0].firstFrameMs = firstFrameMs[mode][trial - 1];
+  record.trials.reverse();
+  const { execution, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, true);
+  assert.equal(cohort.againstOrigin[steadyOn].firstFrameMs.p95, 910);
+  assert.equal(cohort.steadyOnMinusOff.firstFrameMs.p95, 810);
+  assert.equal(cohort.startup[steadyOn].added.status, "insufficient-samples");
+  assert.equal(cohort.startup[steadyOn].added.withinTarget, false);
+});
+
+test("only eligible roles receive the per-viewer sharing target and each missed trial stays visible", () => {
+  const record = receipt(20, [{ id: "ahead-seeder", roles: ["leader", "joiner"], healthyStart: false, sharingRoles: ["joiner"] }]);
+  const missed = record.trials.find(({ trial, mode }) => trial === 4 && mode === steadyOn).viewers[1];
+  missed.verifiedPeerBytes = 49;
+  const { cohorts: [leader, joiner] } = summarizePlaybackQualification(record);
+  assert.equal(leader.sharing[steadyOn].status, "not-applicable");
+  assert.equal(joiner.startup[steadyOn].added.status, "not-applicable");
+  assert.equal(joiner.sharing[steadyOff].status, "pass");
+  assert.equal(joiner.sharing[steadyOn].status, "fail");
+  assert.deepEqual(joiner.sharing[steadyOn].belowTargetTrials, [4]);
+  assert.equal(joiner.metrics[steadyOn].originIncompleteRequests.p95, 1);
+  assert.equal(joiner.metrics[steadyOn].originIncompleteBytes.p95, 100);
+  assert.equal(joiner.metrics[steadyOn].originOverlappingBodyBytes.p95, 50);
+  assert.equal(joiner.metrics[steadyOn].firstOriginResponseMs.p95, 200);
+});
+
+test("one measured shortfall fails an eligible per-viewer share even below the tail sample minimum", () => {
+  const record = receipt(1, [{ id: "ahead-seeder", roles: ["joiner"], healthyStart: true, sharingRoles: ["joiner"] }]);
+  record.trials.find(attempt => attempt.mode === steadyOn).viewers[0].verifiedPeerBytes = 0;
+  const { cohorts: [joiner] } = summarizePlaybackQualification(record);
+  assert.equal(joiner.sharing[steadyOff].status, "insufficient-samples");
+  assert.equal(joiner.sharing[steadyOn].status, "fail");
+  assert.equal(joiner.startup[steadyOn].added.status, "insufficient-samples");
+});
+
+test("an empty run, failed attempt, retry, or absent role cannot qualify a cohort", () => {
+  const empty = receipt(1);
+  empty.trials = [];
+  const noAttempts = summarizePlaybackQualification(empty);
+  assert.equal(noAttempts.execution.completeAttempts, 0);
+  assert.equal(noAttempts.execution.ok, false);
+  assert.equal(noAttempts.cohorts[0].startup[steadyOn].added.status, "incomplete");
+
+  const record = receipt(2);
+  record.trials[0].failures.push("first frame deadline elapsed");
+  record.trials.push({ ...record.trials[0], failures: [] });
+  record.trials[1].viewers = [];
+  record.trials[4].viewers[0].fatalErrors = 1;
+  record.trials[5].failures.push("fixture terminates during playback");
+  record.failures.push("cleanup timed out");
+  const { execution, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, false);
+  assert.equal(execution.completeAttempts, 2);
+  for (const message of [/cleanup timed out/u, /duplicate attempt/u, /first frame deadline/u, /missing viewer/u, /fatal error/u, /fixture terminates/u]) {
+    assert.ok(execution.issues.some(issue => message.test(issue)));
+  }
+  assert.equal(cohort.againstOrigin[steadyOn].firstFrameMs.n, 0);
+  assert.equal(cohort.startup[steadyOn].added.status, "incomplete");
+});
+
+test("late first frames and playback that freezes after startup fail execution", () => {
+  const record = receipt(1);
+  record.trials[0].viewers[0].firstFrameMs = 25_001;
+  Object.assign(record.trials[1].viewers[0], { elapsedMediaMs: 67, fourKMediaMs: 0 });
+  const { execution } = summarizePlaybackQualification(record);
+  assert.equal(execution.completeAttempts, 1);
+  assert.equal(execution.ok, false);
+  assert.ok(execution.issues.some(issue => issue.includes("first-frame deadline")));
+  assert.ok(execution.issues.some(issue => issue.includes("insufficient rendered media progress")));
+});
+
+test("a plan can tighten timing but cannot elevate the topology or loosen the initial targets", () => {
+  const record = receipt(1);
+  record.plan.startupTargets = { maxAddedFirstFrameP95Ms: 75 };
+  assert.equal(summarizePlaybackQualification(record).thresholds.maxAddedFirstFrameP95Ms, 75);
+  record.plan.startupTargets.maxAddedFirstFrameP95Ms = 101;
+  assert.throws(() => summarizePlaybackQualification(record), /Invalid startup target/u);
+  record.plan.profile = "field";
+  assert.throws(() => summarizePlaybackQualification(record), /Expected a loopback plan/u);
+});

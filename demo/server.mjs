@@ -92,7 +92,7 @@ export function httpRange(header, size) {
 
 export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host = "127.0.0.1", port = 0, publicUrl, tlsKey, tlsCert, relays = [], iceServers, iceTransportPolicy = "all",
   publisherState, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen,
-  admissionOptions, accountBudget, turnCredentials, policySessionSnapshot = true, blockingPlaylistReload = true, mediaCapabilities = { parts: false }, allowEncryptedMedia = false, pieceCommitments = false, commitmentSecretKey, delegation, revokedDelegationIds = [], delegationRevocations = [] } = {}) {
+  admissionOptions, accountBudget, turnCredentials, policySessionSnapshot = true, blockingPlaylistReload = true, mediaCapabilities = { parts: false }, allowEncryptedMedia = false, pieceCommitments = false, commitmentSecretKey, delegation, revokedDelegationIds = [], delegationRevocations = [], playbackQualification = false } = {}) {
   if (!["all", "relay"].includes(iceTransportPolicy)) throw new Error("Invalid ICE transport policy; use all or relay.");
   // Programmatic compatibility option; there is no viewer control or CLI flag.
   if (typeof policySessionSnapshot !== "boolean") throw new Error("Invalid policy session snapshot option.");
@@ -116,7 +116,8 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   const playlistReload = createBlockingPlaylistReload({ publisher, enabled: blockingPlaylistReload });
   const [page, css, coreWasm, bundle] = await Promise.all([
     readFile(join(here, "index.html")), readFile(join(here, "style.css")), readFile(join(here, "../src/browser/relayswarm-core.wasm")),
-    build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent" }),
+    build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
+      define: { RELAYSWARM_PLAYBACK_QUALIFICATION: playbackQualification === true ? "true" : "false" } }),
   ]);
   const staticAssets = new Map(await Promise.all([["/", "text/html; charset=utf-8", page], ["/style.css", "text/css; charset=utf-8", css],
     ["/client.js", "text/javascript; charset=utf-8", bundle.outputFiles[0].contents], ["/relayswarm-core.wasm", "application/wasm", coreWasm]]

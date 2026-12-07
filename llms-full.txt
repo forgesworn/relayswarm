@@ -1277,6 +1277,10 @@ Source: [CHANGELOG.md](https://raw.githubusercontent.com/forgesworn/relayswarm/m
 
 ## Unreleased
 
+- Add paired 4K playback qualification for origin-only and two experimental
+  peer configurations on the same HLS asset, and a reference-machine check
+  for the real-clock mixed-transfer setup and HTTP recovery bounds.
+
 - Reconsider a skipped warm future once on an exact HAVE, within its original
   deadline and existing admission limits. Keep at most two metadata-only
   descriptors. If mixed admission declines while the retry is still purely
@@ -8800,6 +8804,71 @@ compare absolute numbers across machines.
 
 `npm run bench:hot-paths` reproduces the link, verification, multi-holder and
 native-receive rows. It does not measure playback, field networks or battery.
+
+## 4K playback qualification
+
+Generate one synthetic H.264/AAC HLS asset with 720p and 2160p renditions, then
+run the same asset and player in origin-only, peer-first with `steadyPeerWindow`
+off, and peer-first with it on. The browser harness uses isolated contexts,
+the local origin and Nostr relay, and automatic rendition selection. It covers a
+cold start, a delayed first segment request, simultaneous starts and a join
+after the leader establishes a media-time lead. The mode order rotates between
+repetitions. The programmatic demo profile sets the other experimental loader
+options consistently and uses the committed WASM on the browser thread.
+
+With the repository dependencies, Chrome and FFmpeg with `libx264` installed,
+run the smoke used in CI or collect more samples on one reference machine.
+
+```sh
+npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000
+npm run test:playback:qualification -- --repeats 20
+npm run test:playback:qualification -- --repeats 20 --warm-ahead both
+npm run test:playback:runtime -- --attempts 3
+```
+
+Use `--chrome PATH` for a non-default browser path. The browser command writes
+receipts under `artifacts/playback-qualification/` and keeps the failing arms.
+Each viewer must render a frame within the startup deadline and render at least
+90% of the observation window in media time. Receipts identify the source,
+encoded asset and browser, and report start-to-first-rendered-frame, time to 4K,
+time to sustained 4K, stalls, dropped frames and verified peer media accepted by
+the player. Chrome records media body bytes received from HTTP, including
+observed partial bodies. The receipt distinguishes failed and incomplete
+requests from completed ones, counts overlap at known byte offsets, and records
+bytes without a known offset separately. Use `--warm-ahead both` to interleave
+the on and off profiles against one encoding, with a separate receipt for each
+profile and the same asset hash. This measures speculative origin work with
+other options held fixed. VOD live latency and transport-level wire
+bytes are unavailable in this fixture.
+
+The initial healthy-cohort targets are p95 first frame within 2,000 ms and a
+p95 matched peer-minus-origin difference within 100 ms. The comparison also
+tracks regressions in stalls, dropped frames and 4K viewing time, and the
+existing 5% minimum per participating viewer in the designated sharing cohorts.
+Fewer than 20 complete paired runs per cohort give an observation. A hosted
+one-repeat smoke checks playback and measurement. A loopback result applies to
+its recorded fixture and host.
+
+The runtime command writes to `artifacts/playback-runtime-qualification/`. It
+runs the real-clock six-MiB cases with committed WASM serially and requires each
+unforced case to invoke the first HTTP range loader within 25 ms and assemble
+the object from verified peer bytes and exact 206 bodies. Two controls force a
+held Worker allocation or a busy callback. Recovery must pass the reduced
+first-byte budget to the source loader and finish within the original parent
+deadline. Run it while the reference machine
+is otherwise idle, preserve each attempt, and report a missed bound even when
+fallback succeeds. These timings end at the loader call in a Node fixture.
+
+For release acceptance, use an exact candidate on physical Android and iPhone,
+desktop Safari and Firefox, separate networks and TURN over TLS. Compare
+complete rooms at matched displayed quality and live-edge lag. Include the
+two-hour churn and credential-expiry window and verify recovery through peer,
+relay and origin interruptions. Collect origin and TURN provider traffic at
+matching boundaries for the whole run, including cancelled transfers, and
+record the applicable billing tiers. Compare cost per matched viewer-hour.
+Local media counters provide diagnostics for that comparison. See the
+[production delivery checklist](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md#delivery-checklist)
+and [field test guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#collect-comparable-receipts).
 
 ## Changes and measurements
 
