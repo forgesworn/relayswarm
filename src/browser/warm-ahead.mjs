@@ -1079,10 +1079,18 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     }
     deliver(terminal, name, args) {
       if (!terminal || terminal.settled || this.pendingTerminal !== terminal) return;
-      if (name !== 'onSuccess' && ledger.demand?.owner === terminal.id) ledger.clearDemand();
       // hls.js resets/destroys the loader synchronously from onSuccess.
       // Retire ownership first so that cleanup cannot invent an abort.
       terminal.settled = true; this.pendingTerminal = null;
+      if (name !== 'onSuccess' && ledger.demand?.owner === terminal.id) {
+        ledger.clearDemand();
+        if ((name === 'onError' || name === 'onTimeout') && (startup.state === 'off' || startup.state === 'ready')) {
+          // Retire optional successors when their current player load fails.
+          setQueue([]); declined.clear();
+          const active = rows.get(ledger.active);
+          if (active && !active.genuine() && ledger.demandId === null) cancelJob(active);
+        }
+      }
       terminal.callbacks[name]?.(...args);
     }
     cancel(destroy) {

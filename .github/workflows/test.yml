@@ -93,7 +93,7 @@ jobs:
       - run: npm run test:playback:qualification:report
       - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
-      - run: npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000
+      - run: npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
