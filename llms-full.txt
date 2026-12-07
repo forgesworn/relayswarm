@@ -801,10 +801,12 @@ includes sampled fragments with no peers; its byte equivalent weights by
 fragment size. The `observed` shares divide verified in-time samples by all
 origin-loaded fragments/bytes and are lower bounds when sampling is below 1.
 Use sampled coverage alongside `noPeers` and `candidatePairs` when assessing
-reachability. In peer-first mode, `bytes.peerFirst` counts verified bytes
-actually delivered to hls.js instead of starting an origin fragment request;
-`originFallbacks` counts loads delegated to the original loader. Shadow
-coverage fields are null in peer-first mode.
+reachability. In peer-first mode, `bytes.peerFirst` counts verified peer
+payload delivered to hls.js, including the peer portion of a complete object
+assembled with HTTP ranges. A peer-delivered load can also have a concurrent or
+partially downloaded HTTP response. Measure matched whole-room HTTP traffic
+separately to assess origin savings. `originFallbacks` counts loads delegated to
+the original loader. Shadow coverage fields are null in peer-first mode.
 
 `bytes.uploaded` counts payloads accepted for serving after the upload token
 bucket, any host reservation callback, and the subsequent live-state checks.
@@ -5296,10 +5298,12 @@ resource timings and engine metrics. It records no peer addresses or private
 signing key, but an ephemeral public key can correlate it with relay activity.
 Nothing is submitted automatically.
 
-`totals.peerFirstBytes` measures verified media delivered instead of starting
-an origin fragment request. It excludes commitment traffic, signalling and
-peer protocol overhead, so it is **not net connection data saved**. Shadow
-results measure extra sampled transfers and cannot be labelled origin savings.
+`totals.peerFirstBytes` counts verified peer payload accepted by hls.js,
+including the peer portion of a completed mixed-origin fragment. A peer load
+can also make full or partial HTTP requests. Compare total HTTP traffic for
+matched rooms, including seeders and incomplete responses, to measure origin
+savings. Use provider traffic and billing to measure net cost including TURN.
+Shadow results measure the extra traffic from sampled peer transfers.
 The upload allowance counter (`bytes.uploaded`) counts full media payloads
 accepted for serving, including any transfer later interrupted. Pending or
 refused reservations do not enter this counter; durable quota can retain charges
@@ -8865,9 +8869,11 @@ The initial healthy-cohort targets are p95 first frame within 2,000 ms and a
 p95 matched peer-minus-origin difference within 100 ms. The comparison also
 tracks regressions in stalls, dropped frames and 4K viewing time, and the
 existing 5% minimum per participating viewer in the designated sharing cohorts.
-Fewer than 20 complete paired runs per cohort give an observation. A hosted
-one-repeat smoke checks playback and measurement. A loopback result applies to
-its recorded fixture and host.
+Fewer than 20 complete paired runs per cohort give an observation. Read
+`summary.cohorts` in the receipt for paired startup, quality and sharing results.
+The exit status reports `summary.execution`, which checks whether the runner
+completed its playback and measurement work. A loopback result applies to its
+recorded fixture and host.
 
 The runtime command writes to `artifacts/playback-runtime-qualification/`. It
 runs the real-clock six-MiB cases with committed WASM serially and requires each

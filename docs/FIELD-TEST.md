@@ -275,10 +275,12 @@ resource timings and engine metrics. It records no peer addresses or private
 signing key, but an ephemeral public key can correlate it with relay activity.
 Nothing is submitted automatically.
 
-`totals.peerFirstBytes` measures verified media delivered instead of starting
-an origin fragment request. It excludes commitment traffic, signalling and
-peer protocol overhead, so it is **not net connection data saved**. Shadow
-results measure extra sampled transfers and cannot be labelled origin savings.
+`totals.peerFirstBytes` counts verified peer payload accepted by hls.js,
+including the peer portion of a completed mixed-origin fragment. A peer load
+can also make full or partial HTTP requests. Compare total HTTP traffic for
+matched rooms, including seeders and incomplete responses, to measure origin
+savings. Use provider traffic and billing to measure net cost including TURN.
+Shadow results measure the extra traffic from sampled peer transfers.
 The upload allowance counter (`bytes.uploaded`) counts full media payloads
 accepted for serving, including any transfer later interrupted. Pending or
 refused reservations do not enter this counter; durable quota can retain charges

@@ -526,10 +526,12 @@ includes sampled fragments with no peers; its byte equivalent weights by
 fragment size. The `observed` shares divide verified in-time samples by all
 origin-loaded fragments/bytes and are lower bounds when sampling is below 1.
 Use sampled coverage alongside `noPeers` and `candidatePairs` when assessing
-reachability. In peer-first mode, `bytes.peerFirst` counts verified bytes
-actually delivered to hls.js instead of starting an origin fragment request;
-`originFallbacks` counts loads delegated to the original loader. Shadow
-coverage fields are null in peer-first mode.
+reachability. In peer-first mode, `bytes.peerFirst` counts verified peer
+payload delivered to hls.js, including the peer portion of a complete object
+assembled with HTTP ranges. A peer-delivered load can also have a concurrent or
+partially downloaded HTTP response. Measure matched whole-room HTTP traffic
+separately to assess origin savings. `originFallbacks` counts loads delegated to
+the original loader. Shadow coverage fields are null in peer-first mode.
 
 `bytes.uploaded` counts payloads accepted for serving after the upload token
 bucket, any host reservation callback, and the subsequent live-state checks.
