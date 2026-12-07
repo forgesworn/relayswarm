@@ -21,27 +21,34 @@ export function originRangeFor(context, from, to) {
   return { first: base + from, last: base + to - 1 };
 }
 
-/**
- * Load bytes `from..to` (end exclusive) of the segment through a new
- * instance of the player's loader: `origin` is `{ Loader, config,
- * loaderConfig }` as hls.js gave them. Resolves to the bytes, or null on any
- * error, abort or a body that is not exactly the range (a server that
- * ignored `Range` sends the whole segment). A successful load of any other
- * length also calls `onIgnored`: the loader has already downloaded it, so
- * the caller should stop asking that origin for ranges.
- * `onResult` observes one fixed-enum outcome with expected/received byte counts
- * and a numeric HTTP status when available; no URL or error text is supplied.
- */
+const knownStatus = status => Number.isInteger(status) && status >= 100 && status <= 599;
+
 function reportRange(onResult, outcome, from, to, receivedBytes = null, httpStatus = null) {
   if (typeof onResult !== "function") return;
   try {
     const result = onResult({ outcome, expectedBytes: Number.isSafeInteger(to - from) && to > from ? to - from : null,
       receivedBytes: Number.isSafeInteger(receivedBytes) && receivedBytes >= 0 ? receivedBytes : null,
-      httpStatus: Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null });
+      httpStatus: knownStatus(httpStatus) ? httpStatus : null });
     if (result && typeof result.then === "function") Promise.resolve(result).catch(() => {});
   } catch {}
 }
 
+function loaderContentRange(networkDetails, loader) {
+  try {
+    return networkDetails?.headers?.get?.("content-range") ??
+      networkDetails?.getResponseHeader?.("content-range") ?? loader.getResponseHeader?.("content-range") ?? null;
+  } catch { return null; }
+}
+
+/**
+ * Load bytes `from..to` (end exclusive) through a new instance of the player's
+ * loader. `origin` is `{ Loader, config, loaderConfig }` as hls.js gave them.
+ * When exposed by the loader, HTTP status and Content-Range must describe the requested
+ * partial response. A successful load with the wrong shape calls `onIgnored`
+ * so the caller can stop asking that origin for ranges.
+ * `onResult` observes one fixed-enum outcome with byte counts and a numeric
+ * response code when available. The result is the exact bytes or null.
+ */
 export function loadOriginRange(origin, context, from, to, { signal, onIgnored, onResult, beforeLoad } = {}) {
   const range = originRangeFor(context, from, to);
   if (!range || typeof origin?.Loader !== "function" || typeof context?.url !== "string" || signal?.aborted) {
@@ -70,11 +77,19 @@ export function loadOriginRange(origin, context, from, to, { signal, onIgnored, 
       const load = loader.load, loadContext = { ...context, responseType: "arraybuffer", rangeStart: range.first, rangeEnd: range.last + 1 };
       const loadConfig = origin.loaderConfig ?? {};
       const callbacks = {
-        onSuccess: (response) => {
+        onSuccess: (response, _stats, _context, networkDetails) => {
+          if (settled) return;
           if (signal?.aborted) return settle(null, "abort");
-          const bytes = exact(response?.data);
-          if (!bytes && !settled) { try { onIgnored?.(); } catch {} }
-          settle(bytes, bytes ? "payload" : "wrong-size", response?.data?.byteLength ?? null, response?.code);
+          const status = networkDetails?.status;
+          const hasHttpStatus = knownStatus(status);
+          // A custom loader can use hls.js's generic success code for cached bytes.
+          const reportedStatus = hasHttpStatus ? status : response?.code;
+          const matches = (!hasHttpStatus || status === 206) &&
+            matchingContentRange(loaderContentRange(networkDetails, loader), range);
+          const bytes = matches ? exact(response?.data) : null;
+          if (bytes) return settle(bytes, "payload", bytes.byteLength, reportedStatus);
+          try { onIgnored?.(); } catch {}
+          settle(null, matches ? "wrong-size" : "wrong-range", response?.data?.byteLength ?? null, reportedStatus);
         },
         onError: error => settle(null, signal?.aborted ? "abort" : "error", null, error?.code),
         onTimeout: () => settle(null, signal?.aborted ? "abort" : "timeout"), onAbort: () => settle(null, "abort"),
@@ -87,9 +102,10 @@ export function loadOriginRange(origin, context, from, to, { signal, onIgnored, 
 
 /** `bytes first-last/total` with the requested first and last, or false. */
 function matchingContentRange(header, { first, last }) {
-  if (header === null) return true; // not exposed to this origin: the hashes decide
-  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/u.exec(header.trim());
-  return !!match && Number(match[1]) === first && Number(match[2]) === last;
+  if (header === null) return true; // The caller checks the signed hashes when the header is unavailable.
+  if (typeof header !== "string") return false;
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/iu.exec(header.trim());
+  return !!match && Number(match[1]) === first && Number(match[2]) === last && (match[3] === "*" || Number(match[3]) > last);
 }
 
 /**
@@ -107,15 +123,19 @@ export async function fetchOriginRange(context, from, to, { signal, onIgnored, o
   try {
     response = await fetchImpl(context.url, { headers: { Range: `bytes=${range.first}-${range.last}` }, signal, credentials: "same-origin" });
   } catch { reportRange(onResult, signal?.aborted ? "abort" : "error", from, to); return null; }
-  const ignored = (receivedBytes = null) => { try { onIgnored?.(); } catch {} reportRange(onResult, "wrong-size", from, to, receivedBytes, response.status); return null; };
+  const ignored = (outcome, receivedBytes = null) => {
+    try { onIgnored?.(); } catch {}
+    reportRange(onResult, outcome, from, to, receivedBytes, response.status);
+    return null;
+  };
   try {
     if (response.status !== 206 || !matchingContentRange(response.headers.get("content-range"), range)) {
       try { await response.body?.cancel(); } catch {}
-      if (response.status === 200 || response.status === 206) return ignored();
+      if (response.status === 200 || response.status === 206) return ignored("wrong-range");
       reportRange(onResult, "error", from, to, null, response.status); return null;
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength !== to - from) return ignored(bytes.byteLength);
+    if (bytes.byteLength !== to - from) return ignored("wrong-size", bytes.byteLength);
     reportRange(onResult, "payload", from, to, bytes.byteLength, response.status); return bytes;
   } catch { reportRange(onResult, signal?.aborted ? "abort" : "error", from, to, null, response?.status); return null; }
 }

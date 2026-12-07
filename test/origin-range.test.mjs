@@ -102,6 +102,43 @@ test("a ranged load through the player's loader sets its range and passes its co
   assert.equal(context.rangeStart, 10_000, "the caller's context is unchanged");
 });
 
+test("a player range load checks the HTTP status and exposed range even when the body length is exact", async t => {
+  const xhr = (status, value) => ({ status, getResponseHeader: name => name === "content-range" ? value : null });
+  const fetched = value => ({ status: 206, headers: new Headers({ "content-range": value }) });
+  const cases = [
+    ["XHR partial content", 206, xhr(206, "bytes 106-109/200"), "payload"],
+    ["Fetch partial content with upper-case range unit", 206, fetched("BYTES 106-109/200"), "payload"],
+    ["content range hidden by CORS", 206, xhr(206, null), "payload"],
+    ["custom loader without HTTP metadata", undefined, null, "payload"],
+    ["custom loader reporting generic success", 200, null, "payload"],
+    ["custom loader exposing the requested range", 200, null, "payload", "bytes 106-109/*"],
+    ["custom loader exposing a shifted range", 200, null, "wrong-range", "bytes 107-110/200"],
+    ["whole XHR response without loader code", undefined, xhr(200, null), "wrong-range"],
+    ["shifted bounds", 206, fetched("bytes 107-110/200"), "wrong-range"],
+    ["end outside the declared file", 206, xhr(206, "bytes 106-109/109"), "wrong-range"],
+  ];
+  for (const [name, code, networkDetails, outcome, header] of cases) await t.test(name, async () => {
+    const body = file.slice(106, 110);
+    const results = [];
+    let ignored = 0;
+    class Loader {
+      getResponseHeader(name) {
+        return name === "content-range" ? header ?? null : null;
+      }
+      load(context, _config, callbacks) {
+        assert.equal(context.rangeStart, 106);
+        assert.equal(context.rangeEnd, 110);
+        callbacks.onSuccess({ data: body.buffer, code }, {}, context, networkDetails);
+      }
+    }
+    const bytes = await loadOriginRange({ Loader }, { url: "https://origin.example/x", rangeStart: 100, rangeEnd: 200 }, 6, 10,
+      { onResult: result => results.push(result), onIgnored: () => { ignored++; } });
+    assert.deepEqual(bytes, outcome === "payload" ? body : null);
+    assert.equal(ignored, Number(outcome !== "payload"));
+    assert.deepEqual(results, [{ outcome, expectedBytes: 4, receivedBytes: 4, httpStatus: networkDetails?.status ?? code ?? null }]);
+  });
+});
+
 for (const mode of ["whole", "error"]) {
   test(`a player loader that answers a range with ${mode === "whole" ? "the whole segment" : "an error"} yields nothing`, async () => {
     const { Loader } = playerLoader(mode);
