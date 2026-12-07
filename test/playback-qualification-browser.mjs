@@ -24,11 +24,13 @@ const SIMULTANEOUS_START_MS = 250;
 const UHD_FINAL_FRAME_GRACE_MS = 100;
 const VIEWPORT = { width: 1280, height: 1440 };
 const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
+const ORIGIN_MEDIA_PACING = { path: "/media/:rendition/segment-*.ts", latencyMs: 60, downloadBytesPerSecond: 8_000_000 };
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
   headed: { type: "boolean", default: false },
   repeats: { type: "string", default: "3" },
   "warm-ahead": { type: "string", default: "on" },
+  "origin-media": { type: "string", default: "unpaced" },
   regime: { type: "string", multiple: true },
   "observation-ms": { type: "string", default: "10000" },
   "first-read-delay-ms": { type: "string", default: "6000" },
@@ -49,6 +51,8 @@ const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
 const startupTimeoutMs = integer("startup-timeout-ms", 5000, 90000);
 assert.ok(["on", "off", "both"].includes(values["warm-ahead"]), "Invalid --warm-ahead (expected on, off or both).");
 const warmAheadProfiles = values["warm-ahead"] === "both" ? [true, false] : [values["warm-ahead"] === "on"];
+assert.ok(["unpaced", "paced", "both"].includes(values["origin-media"]), "Invalid --origin-media (expected unpaced, paced or both).");
+const originMediaProfiles = values["origin-media"] === "both" ? ["unpaced", "paced"] : [values["origin-media"]];
 assert.ok(startupTimeoutMs > firstReadDelayMs, "Startup timeout must exceed the injected delay.");
 assert.ok(values.regime?.every(id => REGIMES.some(regime => regime.id === id)) ?? true, "Unknown playback regime.");
 const requestedRegimes = values.regime ?? (values.headed ? ["cold"] : null);
@@ -163,10 +167,15 @@ function installFrameProbe({ sustained4kMs, observationMs }) {
   }, { capture: true });
 }
 
-async function measureHttp(context, page, base) {
+async function measureHttp(context, page, base, pacing) {
   const client = await context.newCDPSession(page);
   const loads = new Map();
   const origin = new URL(base).origin;
+  const appliedRules = new Map();
+  let pacingRule;
+  if (pacing) client.on("Network.requestWillBeSentExtraInfo", ({ requestId, appliedNetworkConditionsId }) => {
+    if (appliedNetworkConditionsId) appliedRules.set(requestId, appliedNetworkConditionsId);
+  });
   client.on("Network.requestWillBeSent", ({ requestId, request, timestamp, wallTime }) => {
     if (request.url.startsWith(origin + "/media/") && MEDIA_BODY.test(request.url)) {
       loads.set(requestId, { path: new URL(request.url).pathname, timestamp, requestEpochMs: wallTime * 1000,
@@ -176,7 +185,9 @@ async function measureHttp(context, page, base) {
   client.on("Network.responseReceived", ({ requestId, response, timestamp }) => {
     const load = loads.get(requestId);
     if (!load) return;
-    load.responseEpochMs = load.requestEpochMs + (timestamp - load.timestamp) * 1000;
+    const responseMs = (timestamp - load.timestamp) * 1000;
+    load.responseEpochMs = load.requestEpochMs + responseMs;
+    if (pacing) load.responseMs = responseMs;
     if (response.status === 200) load.byteOffset = 0;
     if (response.status === 206) {
       const range = response.headers["Content-Range"] ?? response.headers["content-range"];
@@ -184,13 +195,20 @@ async function measureHttp(context, page, base) {
       if (start !== undefined) load.byteOffset = Number(start);
     }
   });
-  client.on("Network.dataReceived", ({ requestId, dataLength }) => {
+  client.on("Network.dataReceived", ({ requestId, dataLength, timestamp }) => {
     const load = loads.get(requestId);
-    if (load) load.bodyBytes += dataLength;
+    if (!load) return;
+    load.bodyBytes += dataLength;
+    if (pacing && dataLength > 0 && load.firstDataMs === undefined) {
+      load.firstDataMs = (timestamp - load.timestamp) * 1000;
+      load.firstChunkBytes = dataLength;
+    }
   });
-  client.on("Network.loadingFinished", ({ requestId }) => {
+  client.on("Network.loadingFinished", ({ requestId, timestamp }) => {
     const load = loads.get(requestId);
-    if (load) load.complete = true;
+    if (!load) return;
+    load.complete = true;
+    if (pacing) load.completeMs = (timestamp - load.timestamp) * 1000;
   });
   client.on("Network.loadingFailed", ({ requestId }) => {
     const load = loads.get(requestId);
@@ -198,11 +216,20 @@ async function measureHttp(context, page, base) {
   });
   await client.send("Network.enable");
   await client.send("Network.setCacheDisabled", { cacheDisabled: true });
+  if (pacing) {
+    const { ruleIds } = await client.send("Network.emulateNetworkConditionsByRule", { matchedNetworkConditions: [{
+      urlPattern: origin + pacing.path, latency: pacing.latencyMs, downloadThroughput: pacing.downloadBytesPerSecond,
+      uploadThroughput: -1,
+    }] });
+    assert.ok(ruleIds.length === 1 && ruleIds[0], "Chrome did not report a single media pacing rule.");
+    [pacingRule] = ruleIds;
+  }
   return startEpochMs => {
     const rangesByPath = new Map();
     let firstOriginRequestMs = null, firstOriginResponseMs = null;
     let originBodyBytes = 0, originIncompleteBytes = 0, originUnlocatedBodyBytes = 0, originIncompleteRequests = 0, originFailedRequests = 0;
-    for (const load of loads.values()) {
+    let pacedBodyRequests = 0, missingRuleRequests = 0, largestCompleted = null;
+    for (const [requestId, load] of loads) {
       if (startEpochMs !== undefined) {
         firstOriginRequestMs ??= load.requestEpochMs - startEpochMs;
         if (load.responseEpochMs !== null) {
@@ -221,6 +248,15 @@ async function measureHttp(context, page, base) {
         originIncompleteBytes += load.bodyBytes;
       }
       if (load.failed) originFailedRequests++;
+      if (pacing && load.bodyBytes > 0) {
+        if (appliedRules.get(requestId) === pacingRule) {
+          pacedBodyRequests++;
+          if (load.complete && load.byteOffset !== null && load.bodyBytes > (largestCompleted?.bodyBytes ?? 0)) {
+            const { bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs } = load;
+            largestCompleted = { bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs };
+          }
+        } else missingRuleRequests++;
+      }
     }
     let originOverlappingBodyBytes = 0;
     for (const ranges of rangesByPath.values()) {
@@ -231,12 +267,28 @@ async function measureHttp(context, page, base) {
         coveredTo = Math.max(coveredTo, end);
       }
     }
-    return { originBodyBytes, originIncompleteBytes, originOverlappingBodyBytes, originUnlocatedBodyBytes, originRequests: loads.size,
+    const result = { originBodyBytes, originIncompleteBytes, originOverlappingBodyBytes, originUnlocatedBodyBytes, originRequests: loads.size,
       originIncompleteRequests, originFailedRequests, firstOriginRequestMs, firstOriginResponseMs };
+    if (pacing) {
+      const otherRuleRequests = [...appliedRules].filter(([requestId, rule]) => !loads.has(requestId) || rule !== pacingRule).length;
+      result.originMediaPacing = { pacedBodyRequests, missingRuleRequests, otherRuleRequests, largestCompleted };
+    }
+    return result;
   };
 }
 
-async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, warmAhead) {
+function hasPacingWitness(largestCompleted, { latencyMs, downloadBytesPerSecond }) {
+  if (!largestCompleted) return false;
+  const { bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs } = largestCompleted;
+  const remainingBytes = bodyBytes - firstChunkBytes;
+  const drainMs = completeMs - firstDataMs;
+  // CDP events can group bytes. Require a sizeable transfer after the first data event as a separate throughput witness.
+  return [responseMs, firstDataMs, completeMs].every(Number.isFinite) && responseMs >= latencyMs * 0.75 &&
+    firstDataMs >= responseMs && bodyBytes >= 1_000_000 && remainingBytes >= 500_000 &&
+    drainMs >= remainingBytes * 500 / downloadBytesPerSecond;
+}
+
+async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, { warmAhead, originMediaPacing }) {
   const { role } = viewer;
   viewer.context = await browser.newContext({ viewport: VIEWPORT });
   viewer.page = await viewer.context.newPage();
@@ -246,7 +298,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, w
   page.on("pageerror", error => {
     if (viewer.pageErrors.length < 8) viewer.pageErrors.push(error.message);
   });
-  viewer.http = await measureHttp(context, page, base);
+  viewer.http = await measureHttp(context, page, base, originMediaPacing);
   if (injectDelay) {
     viewer.injection = { requestedMs: firstReadDelayMs, appliedMs: null, forwarded: false };
     await page.route(MEDIA_BODY, async route => {
@@ -390,15 +442,16 @@ async function closeViewer(viewer, failures) {
   }
 }
 
-async function runTrial(browser, fixture, regime, mode, trial, signal, warmAhead) {
+async function runTrial(browser, fixture, regime, mode, trial, signal, profile) {
   const row = { trial, regime: regime.id, mode, viewers: [], failures: [] };
+  const { warmAhead, originMediaPacing } = profile;
   const viewers = regime.roles.map(role => ({ role }));
   const operations = [];
   let server;
   try {
     server = await startDemoServer({ mediaDir: fixture.directory, manifest: fixture.manifest, playbackQualification: true,
       iceServers: [], pieceCommitments: true });
-    const setup = await Promise.allSettled(viewers.map(viewer => prepareViewer(browser, viewer, mode, server.base, regime.id === "delayed-first-read", signal, warmAhead)));
+    const setup = await Promise.allSettled(viewers.map(viewer => prepareViewer(browser, viewer, mode, server.base, regime.id === "delayed-first-read", signal, profile)));
     for (const result of setup) if (result.status === "rejected") row.failures.push("Viewer setup: " + result.reason.message);
     if (!row.failures.length) {
       const observed = viewer => {
@@ -436,6 +489,16 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, warmAhead
     await Promise.all(operations);
     if (viewers.every(viewer => viewer.http)) {
       row.roomHttp = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role, ...viewer.http() })) };
+      if (originMediaPacing) {
+        for (const { role, originMediaPacing: observed } of row.roomHttp.viewers) {
+          const { missingRuleRequests, otherRuleRequests, largestCompleted } = observed;
+          if (missingRuleRequests || otherRuleRequests) row.failures.push(role + " saw an unexpected media pacing rule assignment.");
+          if ((mode === "origin-only" || largestCompleted?.bodyBytes >= 1_000_000) &&
+              !hasPacingWitness(largestCompleted, originMediaPacing)) {
+            row.failures.push(role + " is missing evidence of the configured HTTP pacing.");
+          }
+        }
+      }
     }
     await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
     row.viewers = viewers.map(({ role, result }) => result ?? { role });
@@ -446,12 +509,14 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, warmAhead
 
 const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualification",
   receiptBase.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
-const runs = warmAheadProfiles.map(warmAhead => {
-  const name = warmAhead ? "warm-ahead-on" : "warm-ahead-off";
-  const directory = warmAheadProfiles.length > 1 ? join(runDirectory, name) : runDirectory;
+const runs = warmAheadProfiles.flatMap(warmAhead => originMediaProfiles.map(originMedia => {
+  const warmName = warmAhead ? "warm-ahead-on" : "warm-ahead-off";
+  const name = originMedia === "unpaced" && originMediaProfiles.length === 1 ? warmName : `${warmName}-origin-${originMedia}`;
+  const directory = warmAheadProfiles.length * originMediaProfiles.length > 1 ? join(runDirectory, name) : runDirectory;
+  const originMediaPacing = originMedia === "paced" ? ORIGIN_MEDIA_PACING : null;
   return { name, directory, output: join(directory, "playback-qualification.json"),
-    receipt: { ...receiptBase, environment: { ...receiptBase.environment }, plan: { ...plan, warmAhead }, trials: [], failures: [] } };
-});
+    receipt: { ...receiptBase, environment: { ...receiptBase.environment }, plan: { ...plan, warmAhead, originMedia, originMediaPacing }, trials: [], failures: [] } };
+}));
 const serialise = receipt => JSON.stringify(receipt, null, 2) + "\n";
 async function save({ output, receipt }) {
   const staging = output + ".staging";
@@ -490,7 +555,7 @@ try {
       for (const mode of [...MODES.slice(offset), ...MODES.slice(0, offset)]) {
         for (const run of paired) {
           abort.signal.throwIfAborted();
-          const row = await runTrial(browser, fixture, regime, mode, trial, abort.signal, run.receipt.plan.warmAhead);
+          const row = await runTrial(browser, fixture, regime, mode, trial, abort.signal, run.receipt.plan);
           run.receipt.trials.push(row);
           await save(run);
           console.error("[playback-qualification]", run.name, trial, regime.id, mode, row.failures.join(" | ") || "measured");

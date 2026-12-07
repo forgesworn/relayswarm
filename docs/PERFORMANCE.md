@@ -34,6 +34,7 @@ run the smoke used in CI or collect more samples on one reference machine.
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
 npm run test:playback:qualification -- --repeats 20 --warm-ahead off
 npm run test:playback:qualification -- --repeats 20 --warm-ahead both
+npm run test:playback:qualification -- --repeats 1 --warm-ahead off --origin-media both --regime simultaneous --regime ahead-seeder
 npm run test:playback:qualification -- --headed --repeats 1 --regime cold
 npm run test:playback:runtime -- --attempts 3
 ```
@@ -87,6 +88,18 @@ against one encoding, with a separate receipt for each profile and the same
 asset hash. Use `--warm-ahead off` to match the SDK and demo defaults, or
 `--warm-ahead on` to measure the opt-in behaviour. VOD live latency and
 transport-level wire bytes are unavailable in this fixture.
+
+Use `--origin-media both` to pair unpaced and paced HTTP against the same
+encoding, or `--origin-media paced` to run the paced profile alone. The default
+is unpaced. The paced profile uses a Chromium DevTools rule for the fixture's
+HTTP `.ts` segment URLs. It sets a 60 ms minimum response latency and an
+aggregate download cap of 8,000,000 bytes/s on matching requests. Playlists,
+commitments, relays and WebRTC keep their normal timing. Each viewer's room
+capture checks the applied rule and records headers, first data and completion
+times for its largest completed media body. Each origin-only viewer provides
+a throughput sample even when a peer-assisted viewer uses mostly peers. Read
+each profile's receipt separately when comparing playback and byte outcomes.
+The HTTP rule models a slower origin on loopback.
 
 The initial healthy-cohort targets are p95 first frame within 2,000 ms and a
 p95 matched peer-minus-origin difference within 100 ms. The comparison also
