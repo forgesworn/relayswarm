@@ -16,7 +16,8 @@ const MEDIA_FIELDS = [
 const ROOM_HTTP_FIELDS = ["originBodyBytes", "originIncompleteBytes", "originOverlappingBodyBytes", "originUnlocatedBodyBytes",
   "originRequests", "originIncompleteRequests", "originFailedRequests"];
 const DELIVERY_FIELDS = ["verifiedPeerBytes", "consumedMediaBytes", "uploadedBytes", ...ROOM_HTTP_FIELDS, "firstOriginRequestMs", "firstOriginResponseMs"];
-const METRICS = [...MEDIA_FIELDS, ...DELIVERY_FIELDS, "rawFourKShare", "fourKShare", "firstFrameTo4kMs", "firstFrameToSustained4kMs",
+const NAVIGATION_FIELDS = ["navigationToReadyMs", "clientResponseEndMs", "clientEncodedBodyBytes", "clientDecodedBodyBytes"];
+const METRICS = [...MEDIA_FIELDS, ...DELIVERY_FIELDS, ...NAVIGATION_FIELDS, "rawFourKShare", "fourKShare", "firstFrameTo4kMs", "firstFrameToSustained4kMs",
   "rawDroppedFrameShare", "droppedFrameShare", "verifiedPeerShare"];
 const REQUIRED = ["firstFrameMs", "stalledMs", "droppedFrames", "presentedFrames", "totalVideoFrames", "fatalErrors", "fourKMediaMs", "elapsedMediaMs"];
 
@@ -50,6 +51,14 @@ export function hasUsableVideoVisibility(visibility) {
     sample?.documentState === "visible" && sample.videoCssVisible === true && sample.videoIntersection === 1);
 }
 
+function navigationValues(navigation) {
+  const { navigationToReadyMs, clientResponseEndMs, clientEncodedBodyBytes, clientDecodedBodyBytes } = navigation ?? {};
+  if (!nonnegative(clientResponseEndMs) || !nonnegative(navigationToReadyMs) || clientResponseEndMs > navigationToReadyMs ||
+      !Number.isSafeInteger(clientEncodedBodyBytes) || clientEncodedBodyBytes <= 0 ||
+      !Number.isSafeInteger(clientDecodedBodyBytes) || clientDecodedBodyBytes < clientEncodedBodyBytes) return null;
+  return { navigationToReadyMs, clientResponseEndMs, clientEncodedBodyBytes, clientDecodedBodyBytes };
+}
+
 function valuesOf(viewer, observationMs) {
   const values = Object.fromEntries([...MEDIA_FIELDS, ...DELIVERY_FIELDS].map(name => [name, nonnegative(viewer[name]) ? viewer[name] : null]));
   const { firstFrameMs, timeTo4kMs, timeToSustained4kMs, fourKMediaMs, elapsedMediaMs,
@@ -61,6 +70,7 @@ function valuesOf(viewer, observationMs) {
   const afterFirstFrame = time => firstFrameMs !== null && time !== null && time >= firstFrameMs ? time - firstFrameMs : null;
   return {
     ...values,
+    ...navigationValues(viewer.navigation),
     rawFourKShare: fourKMediaMs !== null && elapsedMediaMs > 0 && fourKMediaMs <= elapsedMediaMs ? fourKMediaMs / elapsedMediaMs : null,
     fourKShare,
     firstFrameTo4kMs: afterFirstFrame(timeTo4kMs),
@@ -206,6 +216,7 @@ export function summarizePlaybackQualification({ v, plan, trials, failures }) {
             issues.push(`${id}: incomplete playback or fatal error for ${role}`);
           }
           if (values.firstFrameMs !== null && values.firstFrameMs > plan.startupTimeoutMs) issues.push(`${id}: first-frame deadline missed by ${role}`);
+          if (v >= 4 && values.navigationToReadyMs === undefined) issues.push(`${id}: incomplete navigation sample for ${role}`);
           if (values.elapsedMediaMs !== null && values.elapsedMediaMs < plan.observationMs * MIN_MEDIA_PROGRESS_SHARE) {
             issues.push(`${id}: insufficient rendered media progress for ${role}`);
           }

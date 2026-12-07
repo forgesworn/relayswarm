@@ -41,6 +41,48 @@ function receiptWithRoomHttp() {
   return record;
 }
 
+function receiptWithNavigation() {
+  const record = receiptWithRoomHttp();
+  record.v = 4;
+  for (const { mode, viewers } of record.trials) {
+    for (const viewer of viewers) {
+      const extra = mode === steadyOn && viewer.role === "joiner" ? 12 : 0;
+      viewer.navigation = { navigationToReadyMs: 60 + extra, clientResponseEndMs: 30,
+        clientEncodedBodyBytes: 200_000, clientDecodedBodyBytes: 800_000 };
+    }
+  }
+  return record;
+}
+
+test("reports paired navigation readiness and JavaScript body sizes by viewer role", () => {
+  const { execution, cohorts: [leader, joiner] } = summarizePlaybackQualification(receiptWithNavigation());
+  assert.equal(execution.ok, true);
+  assert.equal(joiner.metrics[origin].clientEncodedBodyBytes.p50, 200_000);
+  assert.equal(joiner.metrics[origin].clientDecodedBodyBytes.p50, 800_000);
+  assert.equal(joiner.metrics[origin].clientResponseEndMs.p50, 30);
+  assert.equal(joiner.metrics[steadyOn].navigationToReadyMs.p50, 72);
+  assert.equal(joiner.againstOrigin[steadyOn].navigationToReadyMs.p95, 12);
+  assert.equal(leader.againstOrigin[steadyOn].navigationToReadyMs.p95, 0);
+});
+
+test("rejects missing and invalid v4 navigation samples without excluding v3 receipts", () => {
+  const record = receiptWithNavigation();
+  const [missing, empty, late, inconsistent] = record.trials.map(({ viewers }) => viewers[1]);
+  delete missing.navigation;
+  empty.navigation.clientEncodedBodyBytes = 0;
+  late.navigation.clientResponseEndMs = late.navigation.navigationToReadyMs + 1;
+  inconsistent.navigation.clientDecodedBodyBytes = inconsistent.navigation.clientEncodedBodyBytes - 1;
+  const { execution, cohorts: [leader, joiner] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, false);
+  assert.equal(execution.completeAttempts, 2);
+  assert.equal(execution.issues.filter(issue => issue.endsWith("incomplete navigation sample for joiner")).length, 4);
+  assert.equal(joiner.againstOrigin[steadyOn].navigationToReadyMs.n, 0);
+  assert.equal(leader.againstOrigin[steadyOn].navigationToReadyMs.n, 0);
+  const prior = summarizePlaybackQualification(receiptWithRoomHttp());
+  assert.equal(prior.execution.ok, true);
+  assert.equal(prior.cohorts[0].metrics[origin].navigationToReadyMs.n, 0);
+});
+
 test("compares both roles at the room cutoff, including partial bodies received after the seeder's own sample", () => {
   const record = receiptWithRoomHttp();
   record.trials.reverse();
