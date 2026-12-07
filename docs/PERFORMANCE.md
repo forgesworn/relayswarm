@@ -76,9 +76,11 @@ The initial healthy-cohort targets are p95 first frame within 2,000 ms and a
 p95 matched peer-minus-origin difference within 100 ms. The comparison also
 tracks regressions in stalls, dropped frames and 4K viewing time, and the
 existing 5% minimum per participating viewer in the designated sharing cohorts.
-Fewer than 20 complete paired runs per cohort give an observation. A hosted
-one-repeat smoke checks playback and measurement. A loopback result applies to
-its recorded fixture and host.
+Fewer than 20 complete paired runs per cohort give an observation. Read
+`summary.cohorts` in the receipt for paired startup, quality and sharing results.
+The exit status reports `summary.execution`, which checks whether the runner
+completed its playback and measurement work. A loopback result applies to its
+recorded fixture and host.
 
 The runtime command writes to `artifacts/playback-runtime-qualification/`. It
 runs the real-clock six-MiB cases with committed WASM serially and requires each
