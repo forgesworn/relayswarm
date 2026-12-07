@@ -258,30 +258,36 @@ try {
   }
 
   log(`running for ${DURATION_S}s`);
-  const churn = [], observationAt = Date.now(), observationUntil = observationAt + DURATION_S * 1000;
-  let nextChurn = CHURN_EVERY_S ? observationAt + CHURN_EVERY_S * 1000 : Infinity, churnIndex = 0;
-  while (Date.now() < observationUntil) {
-    await sleep(Math.min(30000, observationUntil - Date.now(), nextChurn - Date.now()));
-    if (Date.now() >= nextChurn && nextChurn + 30000 <= observationUntil) {
-      // Keep v0/v1 and the corrupt seeder for deterministic integrity probes.
-      const eligible = pages.filter(({ role }) => role.swarm && !role.corrupt && role.wave > 0);
-      for (let i = 0; i < Math.min(CHURN_COUNT, eligible.length); i++) {
-        const leaving = eligible[(churnIndex + i) % eligible.length];
-        const final = await leaving.tab.evaluate(() => window.__viewer.report());
-        const stopped = await leaving.tab.evaluate(() => window.__viewer.stop());
-        if (stopped.metrics.peers.connected || stopped.metrics.peers.dialling || stopped.metrics.relays.connected || stopped.metrics.bytes.held || !stopped.loaderRestored
-          || stopped.peerConnectionCount || stopped.observedConnectionCount) throw new Error("Churn departure retained swarm or fixture resources.");
-        await leaving.context.close(); pages.splice(pages.indexOf(leaving), 1);
-        churn.push({ elapsedMs: Date.now() - observationAt, viewer: leaving.role.viewer,
-          player: { stalls: final.player.stalls, fatalErrors: final.player.fatalErrors, currentTime: final.player.currentTime },
-          resourceHighWater: final.resourceHighWater, bytes: final.swarm.bytes, swarmErrors: stopped.metrics.errors,
-          originSegmentRequests: leaving.network.originSegmentRequests, cleanStop: true });
-        await joinViewer(leaving.role);
-      }
-      churnIndex += CHURN_COUNT;
-      log(`churn departures/rejoins: ${churn.length}`);
-      nextChurn += CHURN_EVERY_S * 1000;
-    } else if (Date.now() >= nextChurn) nextChurn = Infinity;
+  const churn = [], observationAt = performance.now(), observationUntil = observationAt + DURATION_S * 1000;
+  // Keep v0/v1 and the corrupt seeder for deterministic integrity probes.
+  const eligibleForChurn = () => pages.filter(({ role }) => role.swarm && !role.corrupt && role.wave > 0);
+  const departuresPerRound = Math.min(CHURN_COUNT, eligibleForChurn().length);
+  // Rejoining viewers need at least 30 seconds before the final sample.
+  const plannedRounds = CHURN_EVERY_S && departuresPerRound ? Math.max(0, Math.floor((DURATION_S - 30) / CHURN_EVERY_S)) : 0;
+  const expectedDepartures = plannedRounds * departuresPerRound;
+  let completedRounds = 0;
+  for (let now = performance.now(); now < observationUntil; now = performance.now()) {
+    const nextChurn = completedRounds < plannedRounds ? observationAt + (completedRounds + 1) * CHURN_EVERY_S * 1000 : Infinity;
+    if (now < nextChurn) {
+      await sleep(Math.ceil(Math.min(30000, observationUntil - now, nextChurn - now)));
+      continue;
+    }
+    const eligible = eligibleForChurn();
+    for (let i = 0; i < Math.min(CHURN_COUNT, eligible.length); i++) {
+      const leaving = eligible[(completedRounds * CHURN_COUNT + i) % eligible.length];
+      const final = await leaving.tab.evaluate(() => window.__viewer.report());
+      const stopped = await leaving.tab.evaluate(() => window.__viewer.stop());
+      if (stopped.metrics.peers.connected || stopped.metrics.peers.dialling || stopped.metrics.relays.connected || stopped.metrics.bytes.held || !stopped.loaderRestored
+        || stopped.peerConnectionCount || stopped.observedConnectionCount) throw new Error("Churn departure retained swarm or fixture resources.");
+      await leaving.context.close(); pages.splice(pages.indexOf(leaving), 1);
+      churn.push({ elapsedMs: Math.round(performance.now() - observationAt), viewer: leaving.role.viewer,
+        player: { stalls: final.player.stalls, fatalErrors: final.player.fatalErrors, currentTime: final.player.currentTime },
+        resourceHighWater: final.resourceHighWater, bytes: final.swarm.bytes, swarmErrors: stopped.metrics.errors,
+        originSegmentRequests: leaving.network.originSegmentRequests, cleanStop: true });
+      await joinViewer(leaving.role);
+    }
+    completedRounds++;
+    log(`churn departures/rejoins: ${churn.length}`);
   }
 
   const reports = [];
@@ -347,7 +353,7 @@ try {
       credentialScope: ICE_CONFIG?.iceServersByViewer ? "per-viewer" : ICE_CONFIG ? "shared" : "none", testTlsCertificateBypass: TEST_TLS_BYPASS },
     shape: { liveSyncDurationCount: MODE === "peer-first" ? 4 : 3, ...(MODE === "peer-first" ? { maxBufferLength: 4, maxMaxBufferLength: 6 } : {}), viewers: VIEWERS, waves: WAVES, waveGapMs: WAVE_GAP_MS, maxPeers: MAX_PEERS, corruptPeer: CORRUPT_PEER, plusCorruptPeer: CORRUPT_PEER ? 1 : 0, plusBaselineWithoutSwarm: 1, durationS: DURATION_S, staggerMs: STAGGER_MS, segmentSeconds: 2, videoKbps: 1500, originFallbackMs: FALLBACK_MS, multiHolder: MULTI },
     waves: waveRows,
-    churn: { intervalSeconds: CHURN_EVERY_S, countPerInterval: CHURN_COUNT, departures: churn, observationMs: Date.now() - observationAt },
+    churn: { intervalSeconds: CHURN_EVERY_S, countPerInterval: CHURN_COUNT, expectedDepartures, departures: churn, observationMs: Math.round(performance.now() - observationAt) },
     aggregate: {
       originLoaded: sum("originLoaded"),
       peerFirstLoaded: sum("peerFirstLoaded"),
@@ -449,6 +455,7 @@ try {
   if ([...reports.filter((report) => report.swarm), ...churn].some(({ resourceHighWater: sample }) => sample.activePeers > MAX_PEERS
     || sample.heldBytes > 64 * 1024 * 1024 || sample.relays > 1)) failures.push("a whole-run resource high-water measurement exceeded the configured limit");
   if (churn.some(({ player }) => player.fatalErrors > 0)) failures.push("a departed viewer had a fatal playback error");
+  if (churn.length !== expectedDepartures) failures.push(`churn completed ${churn.length} of ${expectedDepartures} scheduled departures`);
   summary.ok = failures.length === 0;
   summary.failures = failures;
 
