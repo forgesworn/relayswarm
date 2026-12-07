@@ -7901,23 +7901,31 @@ test('known whole-unfit demand refresh measures faster actual flow after the exi
     f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4,
       playbackRate: 1, buffered: { length: 0 } };
     const wants = f.channels[0].wants.length, sources = f.wholeLoads.length;
+    const initialTrace = f.swarm.trace().rows.length;
     const initial = beginCountedMultiLoad(f);
     assert.equal(f.wholeLoads.length, sources + 1, 'ordinary HTTP starts synchronously');
-    await clock.advance(100);
+    // Native key hashing can hold the logical clock. Observe this demand's
+    // decision before reading the model left by the preceding training load.
+    const initialFinish = () => f.swarm.trace().rows.slice(initialTrace).find(row => row.k === 'xferFinish');
+    await clock.advanceUntil(initialFinish, 100);
+    assert.equal(initialFinish().reason, 'whole-peer-capacity');
     const old = f.swarm.metrics().core.multiHolder.peerFlow.lastModel;
-    assert(old.firstByteMs + f.pieceSize / old.rateBytesPerSecond * 1000 < 2500);
-    assert(old.firstByteMs + f.bytes.length / old.rateBytesPerSecond * 1000 > 2500);
+    assert(Number.isFinite(old?.firstByteMs) && old.rateBytesPerSecond > 0 &&
+      old.firstByteMs + f.pieceSize / old.rateBytesPerSecond * 1000 < 2500,
+    'the measured model fits one signed piece: ' + JSON.stringify(old));
+    assert(old.firstByteMs + f.bytes.length / old.rateBytesPerSecond * 1000 > 2500,
+      'the measured model cannot deliver the whole object: ' + JSON.stringify(old));
     assert.equal(f.channels[0].wants.length, wants, 'the existing cooldown keeps the known whole-fit rejection');
     const source = f.wholeLoads.at(-1);
     source.callbacks.onSuccess({ data: f.bytes.slice().buffer }, source.loader.stats, multiContext, null);
     sameBytes(await clock.settle(initial.response), f.bytes);
-    await clock.advance(10001); // Original ten-second refresh cooldown; still inside 30s model TTL.
+    const afterCooldown = performance.now() + 10001;
+    await clock.advanceUntil(() => performance.now() >= afterCooldown, 10001);
     f.channels[0].rate = 4 * 1024 * 1024; f.channels[0].firstByteMs = 20;
     const before = f.swarm.metrics(), from = f.swarm.trace().rows.length, sourceCount = f.wholeLoads.length;
     const at = performance.now(), refreshed = beginCountedMultiLoad(f);
     assert.equal(f.wholeLoads.length, sourceCount + 1, 'refresh never postpones or duplicates whole HTTP');
-    await clock.advance(100);
-    assert(f.channels[0].wants.length > wants, 'a whole-fit miss may issue one explicit bounded refresh after cooldown');
+    await clock.advanceUntil(() => f.channels[0].wants.length > wants, 100);
     assert.equal(f.swarm.metrics().bytes.peerFirst, before.bytes.peerFirst, 'partial calibration cannot claim accepted media');
     const start = f.swarm.trace().rows.slice(from).find(row => row.k === 'xfer' && row.op === 'start');
     assert(start?.peerOnly && start.wholeFitRefresh);
