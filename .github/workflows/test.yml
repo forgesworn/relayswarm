@@ -52,6 +52,7 @@ jobs:
       - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
       - run: npm run test:playback -- --chrome /opt/google/chrome/chrome --resultsDir playback-receipts
+      - run: node test/playback-origin-startup-browser.mjs --chrome /opt/google/chrome/chrome
       - run: npm run test:playback:resume -- --chrome /opt/google/chrome/chrome --resultsDir playback-receipts
       - run: npm run test:operator -- --chrome /opt/google/chrome/chrome --resultsDir playback-receipts
       - run: CHROME_PATH=/opt/google/chrome/chrome npm run test:media-browser

@@ -42,15 +42,23 @@ const swarmTrace = () => fieldOptions.traceRequests && swarm ? { trace: swarm.tr
 let deliveryPolicy = { mode: null, revision: 0, telemetry: false }, policyUnavailable = true;
 const archivedTotals = { peerFirstBytes: 0, uploaded: 0, peerFirstLoads: 0, sessions: 0 };
 let session, hls, swarm, initialLoader, startRequestedAt = null, stallAt = null, seekAt = null, native = false, playerHasPlayed = false, activeConfig, needsViewerApply = false, suspensionGeneration = 0;
-let accountActionPending = false;
+let accountActionPending = false, pendingSettings, initialPlay;
 const status = (message) => { byId("status").textContent = message; };
+function setResumeStatus(message) {
+  if (initialPlay?.rejected) initialPlay.resumeHint = message;
+  else byId("resume-status").textContent = message;
+}
+function clearInitialPlay() {
+  if (initialPlay?.rejected) byId("resume-status").textContent = initialPlay.resumeHint;
+  initialPlay = undefined;
+}
 const accountBudget = createAccountBudgetClient({ secretKey: admissionKey, origin: location.origin,
-  onRevoke() { suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false; },
+  onRevoke() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false; },
 });
 const turnCredentials = createTurnCredentials({ origin: location.origin,
   onRefresh() { if (swarm && activeConfig.mode !== "off" && peerAuthorityFresh(session)) configure(); },
   onUnavailable() {
-    suspensionGeneration++; needsViewerApply = true; byId("upload").checked = false; stopSwarm();
+    cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; byId("upload").checked = false; stopSwarm();
     status("Peer relay credentials unavailable · origin playback; apply settings to rejoin.");
   },
 });
@@ -58,7 +66,7 @@ const iceTransportPolicy = value => value?.iceTransportPolicy === undefined ? "a
 const turnDescriptor = value => normalizeTurnCredentialDescriptor(value?.turnCredentials);
 const turnIdentity = value => JSON.stringify([value?.swarmId, value?.streamEvent?.id, value?.admission?.issuer, value?.admission?.epoch, turnDescriptor(value)?.urlProjection ?? "issued"]);
 const mediaRecovery = createMediaRecovery({ media: video, getHls: () => hls, getSession: () => session, now: elapsed,
-  revokeContribution() { stopSwarm(); byId("mode").value = "off"; byId("upload").checked = false; },
+  revokeContribution() { clearInitialPlay(); cancelSettingsApply(); stopSwarm(); byId("mode").value = "off"; byId("upload").checked = false; },
   status(message) {
     status(message);
     const active = mediaRecovery.active();
@@ -69,6 +77,7 @@ const mediaRecovery = createMediaRecovery({ media: video, getHls: () => hls, get
 
 video.addEventListener("playing", () => {
   playerHasPlayed = true;
+  clearInitialPlay();
   if (player.firstPlayingAtMs === null) { player.firstPlayingAtMs = elapsed(); player.startupMs = startRequestedAt === null ? null : player.firstPlayingAtMs - startRequestedAt; }
   if (seekAt !== null) { push(player.seekRecoveryMs, elapsed() - seekAt); seekAt = null; }
   if (stallAt !== null) { player.stallMs += elapsed() - stallAt; stallAt = null; }
@@ -113,18 +122,30 @@ function stopSwarm() {
   }
   swarm = null;
 }
+function cancelSettingsApply() {
+  if (!pendingSettings) return;
+  const applying = pendingSettings; pendingSettings = undefined;
+  applying.controller.abort();
+  if (applying.acquiringTurn) turnCredentials.setActive(false);
+  if (applying.first && applying.mode !== "off") needsViewerApply = true;
+  byId("start").disabled = mediaRecovery.active() || accountActionPending;
+  if (swarm && activeConfig.mode === "off" && !mediaRecovery.active()) {
+    byId("kill").disabled = true;
+    if (applying.tryPeers) status("Origin playback · apply settings to join peers.");
+  }
+}
 function configure() {
-  if (mediaRecovery.active() || accountActionPending) return;
+  if (mediaRecovery.active() || accountActionPending || (pendingSettings?.first && swarm)) return;
   policyRenewal.fresh();
   const account = accountBudget.snapshot(), turnReady = turnCredentials.fresh();
   stopSwarm();
   const configuredSession = session, configuredCredential = admissionCredential;
   const chosenMode = byId("mode").value;
-  const requestedMode = native || policyUnavailable || needsViewerApply || !turnReady || chosenMode === "off" ? "off" : deliveryPolicy.mode ?? chosenMode;
-  const mode = session.admission && !admissionCredential ? "off" : requestedMode;
+  const requestedMode = native || pendingSettings?.first || policyUnavailable || needsViewerApply || !turnReady || chosenMode === "off" ? "off" : deliveryPolicy.mode ?? chosenMode;
+  const admissionReady = ownCredentialFresh(configuredSession);
+  const mode = admissionReady ? requestedMode : "off";
   const budget = uploadBudget.snapshot(), allowance = budget.limit;
   const remaining = account.required ? Math.min(budget.remaining, account.available ? account.remaining : 0) : budget.remaining;
-  const admissionReady = ownCredentialFresh(session);
   const iceServers = session.turnCredentials ? turnCredentials.servers() : session.iceServers;
   const upload = byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady;
   const swarmOptions = { ...fieldOptions };
@@ -157,8 +178,9 @@ function configure() {
   turnCredentials.setActive(mode !== "off" && admissionReady);
   if (hls) swarm.attach(hls);
   const metrics = swarm.metrics();
-  byId("kill").disabled = mode === "off";
-  status(native ? "Native HLS playback · origin only; peer delivery is unavailable in this browser." : metrics.mode === "off" && mode !== "off" ? `Origin playback · peer delivery unavailable (${metrics.disabledReason}).` : `${mode === "off" ? "Origin only" : mode === "shadow" ? "Shadow measurement" : "Verified peer-first"} · ${metrics.serving ? "uploading enabled" : "uploading off"}`);
+  const preparingPeers = pendingSettings?.first && pendingSettings.tryPeers;
+  byId("kill").disabled = mode === "off" && !preparingPeers;
+  status(native ? "Native HLS playback · origin only; peer delivery is unavailable in this browser." : preparingPeers ? "Origin playback · preparing peer delivery." : metrics.mode === "off" && mode !== "off" ? `Origin playback · peer delivery unavailable (${metrics.disabledReason}).` : `${mode === "off" ? "Origin only" : mode === "shadow" ? "Shadow measurement" : "Verified peer-first"} · ${metrics.serving ? "uploading enabled" : "uploading off"}`);
   render();
 }
 function render() {
@@ -283,42 +305,114 @@ function mountPlayer({ reloadNative = false } = {}) {
     } else { player.engine = "unsupported"; status("This browser cannot play the test stream."); return false; }
   return true;
 }
+function resetFailedStart(submittedMode) {
+  const failedHls = hls;
+  hls = undefined;
+  native = false;
+  startRequestedAt = null;
+  player.engine = "pending";
+  clearInitialPlay();
+  // A partially mounted player must not own callbacks, media or peer state on retry.
+  const cleanupSteps = [
+    () => mediaRecovery.cancel("start-failed"), stopSwarm, () => failedHls?.destroy(),
+    () => video.pause(), () => video.removeAttribute("src"), () => video.load(),
+  ];
+  for (const cleanup of cleanupSteps) {
+    try { cleanup(); } catch { /* Complete the remaining cleanup after a failed mount. */ }
+  }
+  byId("mode").value = submittedMode;
+  byId("mode").disabled = false; byId("upload").disabled = false;
+  byId("quality").disabled = true; byId("kill").disabled = true;
+  status("Playback could not be started. Use Start to try again.");
+}
 
 byId("settings").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!session || mediaRecovery.active() || accountActionPending || document.visibilityState !== "visible") return;
+  if (!session || pendingSettings || mediaRecovery.active() || accountActionPending || document.visibilityState !== "visible") return;
+  const settings = () => ({
+    mode: byId("mode").value, upload: byId("upload").checked, allowance: Number(byId("allowance").value),
+    limit: byId("limit").value, cellular: byId("cellular").checked,
+  });
+  const submitted = settings(), submittedSession = session, priorCredential = admissionCredential;
+  const submittedGeneration = suspensionGeneration, submittedPolicyMode = deliveryPolicy.mode;
+  const first = startRequestedAt === null;
+  const tryPeers = Hls.isSupported() && submitted.mode !== "off" && policyRenewal.fresh() && deliveryPolicy.mode !== "off";
+  const applying = { first, tryPeers, mode: submitted.mode, controller: new AbortController(), acquiringTurn: false };
+  pendingSettings = applying;
   byId("start").disabled = true;
-  const submittedSession = session, priorCredential = admissionCredential;
-  const submittedGeneration = suspensionGeneration;
-  let turnReady = true;
-  const applyIsCurrent = () => submittedGeneration === suspensionGeneration && document.visibilityState === "visible";
+  const samePlayback = () => submittedGeneration === suspensionGeneration && session === submittedSession && document.visibilityState === "visible";
+  const applyIsCurrent = () => pendingSettings === applying && samePlayback() && !mediaRecovery.active() && !accountActionPending;
+  const peerApplyIsCurrent = () => policyRenewal.fresh() && deliveryPolicy.mode === submittedPolicyMode && applyIsCurrent();
+  let credential = priorCredential, peersReady = false, controlFailed = false;
   try {
-    await uploadBudget.setLimit(Number(byId("allowance").value));
+    if (first) {
+      startRequestedAt = elapsed();
+      try {
+        if (!mountPlayer()) { startRequestedAt = null; return; }
+      } catch {
+        resetFailedStart(submitted.mode);
+        return;
+      }
+      byId("start").textContent = "Apply settings"; byId("download").disabled = false; byId("resume").disabled = false;
+      // Start media in the viewer's gesture, before the allowance or peer control I/O.
+      const attempt = { rejected: false };
+      initialPlay = attempt;
+      const playRejected = () => {
+        if (initialPlay !== attempt || playerHasPlayed || mediaRecovery.snapshot().attempted) return;
+        const resumeStatus = byId("resume-status");
+        attempt.rejected = true;
+        attempt.resumeHint = resumeStatus.textContent;
+        resumeStatus.textContent = "Press play on the video to begin, or use Resume playback to reload from origin.";
+      };
+      try { Promise.resolve(video.play()).catch(playRejected); }
+      catch { playRejected(); }
+    }
+    await uploadBudget.setLimit(submitted.allowance, { signal: applying.controller.signal });
     if (!applyIsCurrent()) return;
-    if (byId("mode").value !== "off" && policyRenewal.fresh() && deliveryPolicy.mode !== "off") {
-      const credential = await obtainAdmission(submittedSession, priorCredential);
-      if (applyIsCurrent() && session === submittedSession && admissionCredential === priorCredential && policyRenewal.fresh()) admissionCredential = credential;
-      if (applyIsCurrent() && session === submittedSession && policyRenewal.fresh() && Hls.isSupported() && session.turnCredentials) {
-        turnReady = await turnCredentials.acquire();
-        if (!turnReady && applyIsCurrent()) byId("upload").checked = false;
+    if (tryPeers && peerApplyIsCurrent()) {
+      credential = await obtainAdmission(submittedSession, priorCredential, applying.controller.signal);
+      if (!peerApplyIsCurrent()) return;
+      if (submittedSession.turnCredentials) {
+        applying.acquiringTurn = true;
+        if (!await turnCredentials.acquire()) {
+          controlFailed = true;
+          return;
+        }
+      }
+      peersReady = peerApplyIsCurrent() && turnCredentials.fresh();
+      if (!peersReady) return;
+    }
+  } catch { controlFailed = true; }
+  finally {
+    if (pendingSettings === applying) {
+      const current = applyIsCurrent();
+      const edited = !native && Object.entries(settings()).some(([key, value]) => value !== submitted[key]);
+      pendingSettings = undefined;
+      byId("start").disabled = mediaRecovery.active() || accountActionPending;
+      if (current && !edited && peersReady && admissionCredential === priorCredential) admissionCredential = credential;
+      const activated = current && !edited && peersReady && ownCredentialFresh(session);
+      if (!activated && applying.acquiringTurn) turnCredentials.setActive(false);
+      if (current && startRequestedAt !== null) {
+        if (activated) needsViewerApply = false;
+        else if (edited || (submitted.mode !== "off" && (first || tryPeers))) needsViewerApply = true;
+        if (controlFailed && !applying.acquiringTurn && admissionCredential === priorCredential) admissionCredential = null;
+        if (controlFailed) byId("upload").checked = false;
+        if (!first || activated || activeConfig?.uploadAllowance !== uploadBudget.snapshot().limit || applying.tryPeers) configure();
+        if (controlFailed) status(applying.acquiringTurn ? "Peer relay credentials unavailable · origin playback remains available." : "Peer admission unavailable · origin playback remains available.");
       }
     }
-  } catch { if (applyIsCurrent() && session === submittedSession && admissionCredential === priorCredential) { admissionCredential = null; status("Peer admission unavailable · origin playback remains available."); } }
-  finally { byId("start").disabled = mediaRecovery.active(); }
-  if (mediaRecovery.active() || !applyIsCurrent()) return;
-  needsViewerApply = !turnReady;
-  if (startRequestedAt === null) {
-    startRequestedAt = elapsed();
-    if (!mountPlayer()) { startRequestedAt = null; return; }
-    byId("start").textContent = "Apply settings"; byId("download").disabled = false; byId("resume").disabled = false;
-    video.play().catch(() => { if (applyIsCurrent() && session === submittedSession && !playerHasPlayed && !mediaRecovery.snapshot().attempted) status("Press play on the video to begin."); });
-  } else configure();
+  }
+});
+// An edit during Start must be applied explicitly before it can grant peer access.
+for (const id of ["mode", "upload", "allowance", "limit", "cellular"]) byId(id).addEventListener("change", () => {
+  if (pendingSettings?.first) cancelSettingsApply();
 });
 // Rebuild only after an explicit gesture. Safari's native Play can otherwise
 // keep retrying the resource that failed or was suspended in the background.
 byId("resume").addEventListener("click", () => {
   if (!session || startRequestedAt === null || accountActionPending || document.visibilityState !== "visible") return;
-  suspensionGeneration++; needsViewerApply = true; stopSwarm();
+  clearInitialPlay();
+  cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; stopSwarm();
   policyRenewal.resume(); mediaRecovery.cancel("viewer-resume");
   byId("upload").checked = false; byId("telemetry").checked = false;
   const generation = suspensionGeneration, resumedSession = session;
@@ -350,13 +444,14 @@ byId("resume").addEventListener("click", () => {
 });
 
 byId("reset-allowance")?.addEventListener("click", async () => {
-  stopSwarm(); byId("upload").checked = false;
+  cancelSettingsApply(); stopSwarm(); byId("upload").checked = false;
   await uploadBudget.reset(Number(byId("allowance").value));
   if (startRequestedAt !== null) configure(); render();
 });
 async function accountAction(action, reset = false) {
   if (mediaRecovery.active() || accountActionPending || document.visibilityState !== "visible") return;
   accountActionPending = true; byId("start").disabled = true;
+  cancelSettingsApply();
   suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false;
   const methods = action === "link" ? ["nostr", "website"] : [byId("account-method").value];
   try {
@@ -375,6 +470,7 @@ byId("account-connect").addEventListener("click", () => accountAction("grant"));
 byId("account-disconnect").addEventListener("click", async () => {
   if (mediaRecovery.active() || accountActionPending || document.visibilityState !== "visible") return;
   accountActionPending = true; byId("start").disabled = true;
+  cancelSettingsApply();
   let confirmed = false;
   try { const operation = accountBudget.disconnect(); renderAccount(); confirmed = await operation; }
   catch { /* Unknown server revocation never restores page authority. */ }
@@ -389,17 +485,17 @@ byId("account-link").addEventListener("click", () => accountAction("link"));
 byId("account-settings").addEventListener("click", () => accountAction("settings"));
 byId("account-reset").addEventListener("click", () => accountAction("settings", true));
 byId("quality").addEventListener("change", () => { if (hls) { const level = Number(byId("quality").value); if (!playerHasPlayed) hls.loadLevel = level; else hls.nextLevel = level; } });
-byId("kill").addEventListener("click", () => { if (mediaRecovery.active()) { mediaRecovery.cancel(); return; } byId("mode").value = "off"; configure(); });
+byId("kill").addEventListener("click", () => { if (mediaRecovery.active()) { mediaRecovery.cancel(); return; } cancelSettingsApply(); byId("mode").value = "off"; byId("upload").checked = false; configure(); });
 byId("download").addEventListener("click", () => {
   const url = URL.createObjectURL(new Blob([`${JSON.stringify(report(), null, 2)}\n`], { type: "application/json" }));
   const link = document.createElement("a"); link.href = url; link.download = `relayswarm-field-${new Date().toISOString().replace(/[:.]/gu, "-")}.json`; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-function suspendPeerAuthority() { suspensionGeneration++; needsViewerApply = true; accountBudget.suspend(); policyRenewal.suspend(); turnCredentials.suspend(); stopSwarm(); }
+function suspendPeerAuthority() { cancelSettingsApply(); suspensionGeneration++; needsViewerApply = true; accountBudget.suspend(); policyRenewal.suspend(); turnCredentials.suspend(); stopSwarm(); }
 window.addEventListener("pagehide", () => { suspendPeerAuthority(); mediaRecovery.cancel("page-hidden"); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { suspendPeerAuthority(); mediaRecovery.cancel("page-hidden"); } else policyRenewal.resume(); });
-window.addEventListener("pageshow", () => { policyRenewal.resume(); if (startRequestedAt !== null && !swarm) { byId("kill").disabled = true; status("Peer delivery stopped while this page was inactive. Apply settings to rejoin."); byId("resume-status").textContent = "If playback stopped, use Resume playback to reload the stream from origin. Uploading remains off."; } });
-window.relaySwarmDemo = { report, stop: () => { mediaRecovery.cancel(); stopSwarm(); render(); }, ready: () => Boolean(session), turnLeaseObservation: () => turnCredentials.leaseObservation(), media: video };
+window.addEventListener("pageshow", () => { policyRenewal.resume(); if (startRequestedAt !== null && !swarm) { byId("kill").disabled = true; status("Peer delivery stopped while this page was inactive. Apply settings to rejoin."); setResumeStatus("If playback stopped, use Resume playback to reload the stream from origin. Uploading remains off."); } });
+window.relaySwarmDemo = { report, stop: () => { cancelSettingsApply(); mediaRecovery.cancel(); stopSwarm(); render(); }, ready: () => Boolean(session), turnLeaseObservation: () => turnCredentials.leaseObservation(), media: video };
 function reportingAvailability(available, message, switchedOff = false) {
   byId("telemetry").disabled = !available;
   if (!available) byId("telemetry").checked = false;
@@ -407,6 +503,7 @@ function reportingAvailability(available, message, switchedOff = false) {
   byId("telemetry-status").textContent = message;
 }
 function policyUnavailableNow(reason, policy) {
+  cancelSettingsApply();
   if (reason === "operator-off") {
     deliveryPolicy = { ...deliveryPolicy, ...policy }; policyUnavailable = false;
     byId("upload").checked = false;
@@ -449,7 +546,7 @@ const policyRenewal = createPolicyRenewal({
       catch { invalidate("invalid-session"); throw new Error("Publisher session changed incompatibly."); }
       const identityChanged = !sameIdentity(current, base);
       if (identityChanged) invalidate("publisher-session-changed");
-      const renewAdmission = Boolean(current.admission && startRequestedAt !== null && byId("mode").value !== "off" && next.mode !== "off" && (identityChanged || !credential || credential.expiresAt * 1000 - Date.now() <= 20000));
+      const renewAdmission = Boolean(current.admission && startRequestedAt !== null && !needsViewerApply && !pendingSettings?.first && byId("mode").value !== "off" && next.mode !== "off" && (identityChanged || !credential || credential.expiresAt * 1000 - Date.now() <= 20000));
       const candidateCredential = renewAdmission ? await obtainAdmission(current, identityChanged ? null : credential, signal) : identityChanged ? null : credential;
       const nextPolicySnapshot = inline ? { v: next.v, mode: next.mode, revision: next.revision, telemetry: next.telemetry } : next;
       return { base, next: nextPolicySnapshot, current, candidateCredential, priorCredential: credential, renewAdmission };
@@ -466,6 +563,9 @@ const policyRenewal = createPolicyRenewal({
     const transportPolicyChanged = iceTransportPolicy(current) !== iceTransportPolicy(session);
     const projectionChanged = turnDescriptor(current)?.urlProjection !== turnDescriptor(session)?.urlProjection;
     const changed = policyUnavailable || next.mode !== deliveryPolicy.mode || identityChanged || configurationChanged;
+    if (pendingSettings && (configurationChanged || next.mode !== deliveryPolicy.mode)) {
+      cancelSettingsApply(); byId("upload").checked = false;
+    }
     accountBudget.configure(current.accountBudget);
     if (transportPolicyChanged || projectionChanged) { suspensionGeneration++; needsViewerApply = true; stopSwarm(); byId("upload").checked = false; }
     if (identityChanged) { mediaRecovery.cancel("publisher-session-changed"); stopSwarm(); }

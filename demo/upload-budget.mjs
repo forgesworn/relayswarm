@@ -36,7 +36,10 @@ export function createPersistentUploadBudget({ storage, locks, defaultLimit = 10
   return {
     snapshot,
     // Only an explicit viewer settings submission may change the limit.
-    setLimit(limit) { if (!validLimit(limit)) return Promise.resolve(false); return transaction((current) => ({ ...current, limit })); },
+    setLimit(limit, options) {
+      if (!validLimit(limit)) return Promise.resolve(false);
+      return transaction((current) => ({ ...current, limit }), options);
+    },
     async reset(limit = state.limit) {
       if (!validLimit(limit) || !storage || typeof locks?.request !== "function") return false;
       try {
