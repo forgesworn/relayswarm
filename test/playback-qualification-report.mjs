@@ -13,10 +13,9 @@ const MEDIA_FIELDS = [
   "firstFrameMs", "timeTo4kMs", "timeToSustained4kMs", "stalls", "stalledMs", "droppedFrames", "presentedFrames", "totalVideoFrames",
   "fatalErrors", "fourKMediaMs", "elapsedMediaMs", "liveLatencyMs",
 ];
-const DELIVERY_FIELDS = [
-  "verifiedPeerBytes", "consumedMediaBytes", "uploadedBytes", "originBodyBytes", "originIncompleteBytes", "originOverlappingBodyBytes", "originUnlocatedBodyBytes",
-  "originRequests", "originIncompleteRequests", "originFailedRequests", "firstOriginRequestMs", "firstOriginResponseMs",
-];
+const ROOM_HTTP_FIELDS = ["originBodyBytes", "originIncompleteBytes", "originOverlappingBodyBytes", "originUnlocatedBodyBytes",
+  "originRequests", "originIncompleteRequests", "originFailedRequests"];
+const DELIVERY_FIELDS = ["verifiedPeerBytes", "consumedMediaBytes", "uploadedBytes", ...ROOM_HTTP_FIELDS, "firstOriginRequestMs", "firstOriginResponseMs"];
 const METRICS = [...MEDIA_FIELDS, ...DELIVERY_FIELDS, "rawFourKShare", "fourKShare", "firstFrameTo4kMs", "firstFrameToSustained4kMs",
   "rawDroppedFrameShare", "droppedFrameShare", "verifiedPeerShare"];
 const REQUIRED = ["firstFrameMs", "stalledMs", "droppedFrames", "presentedFrames", "totalVideoFrames", "fatalErrors", "fourKMediaMs", "elapsedMediaMs"];
@@ -72,6 +71,19 @@ function valuesOf(viewer, observationMs) {
   };
 }
 
+function roomHttpValues(room, roles) {
+  if (!Number.isSafeInteger(room?.captureEpochMs) || room.captureEpochMs <= 0 || !Array.isArray(room.viewers) || room.viewers.length !== roles.length) return null;
+  const byRole = new Map(room.viewers.map(viewer => [viewer?.role, viewer]));
+  if (!roles.every(role => byRole.has(role))) return null;
+  const viewers = roles.map(role => byRole.get(role));
+  if (!viewers.every(viewer => ROOM_HTTP_FIELDS.every(field => Number.isSafeInteger(viewer[field]) && viewer[field] >= 0) &&
+      viewer.originIncompleteBytes <= viewer.originBodyBytes && viewer.originOverlappingBodyBytes <= viewer.originBodyBytes &&
+      viewer.originUnlocatedBodyBytes <= viewer.originBodyBytes && viewer.originIncompleteRequests <= viewer.originRequests &&
+      viewer.originFailedRequests <= viewer.originIncompleteRequests)) return null;
+  const totals = Object.fromEntries(ROOM_HTTP_FIELDS.map(field => [field, viewers.reduce((sum, viewer) => sum + viewer[field], 0)]));
+  return Object.values(totals).every(Number.isSafeInteger) ? totals : null;
+}
+
 function describe(samples) {
   const sorted = samples.filter(Number.isFinite).sort((a, b) => a - b);
   if (!sorted.length) return { n: 0, min: null, p50: null, p95: null, max: null };
@@ -90,13 +102,13 @@ function bound(distribution, expected, limit, { lower = false, applicable = true
   return { status, statistic, limit, observed, withinTarget: applicable ? withinTarget : null, samples: distribution.n, expected };
 }
 
-function describeByMetric(samples) {
-  return Object.fromEntries(METRICS.map(name => [name, describe(samples.map(row => row?.[name]))]));
+function describeByMetric(samples, fields = METRICS) {
+  return Object.fromEntries(fields.map(name => [name, describe(samples.map(row => row?.[name]))]));
 }
 
-function describeDeltas(mode, reference) {
-  return Object.fromEntries(METRICS.map(name => [name, describe(mode.map((viewer, index) => {
-    const left = viewer?.[name];
+function describeDeltas(mode, reference, fields = METRICS) {
+  return Object.fromEntries(fields.map(name => [name, describe(mode.map((row, index) => {
+    const left = row?.[name];
     const right = reference[index]?.[name];
     return Number.isFinite(left) && Number.isFinite(right) ? left - right : null;
   }))]));
@@ -131,7 +143,7 @@ function roleCohort({ id, healthyStart, sharingRoles }, role, samples, expected,
 
 // A loopback manifest defines every expected attempt and role before playback.
 // A receipt keeps the raw records. This summary pairs them without reusing samples from a failed attempt or a retry.
-export function summarizePlaybackQualification({ plan, trials, failures }) {
+export function summarizePlaybackQualification({ v, plan, trials, failures }) {
   const targets = validatePlan(plan);
   const issues = [];
   const attemptsByKey = new Map();
@@ -152,6 +164,7 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
   }
 
   const samplesByKey = new Map();
+  const roomSamplesByKey = new Map();
   let completeAttempts = 0;
   for (const regime of plan.regimes) {
     for (const mode of PLAYBACK_MODES) {
@@ -165,7 +178,7 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
           }
           continue;
         }
-        const [{ viewers, failures: attemptFailures }] = records;
+        const [{ viewers, roomHttp, failures: attemptFailures }] = records;
         if (!Array.isArray(viewers) || !Array.isArray(attemptFailures)) {
           issues.push(`${id}: missing viewer or failure records`);
           continue;
@@ -199,8 +212,11 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
           if (mode === ORIGIN && values.verifiedPeerBytes > 0) issues.push(`${id}: origin-only viewer ${role} consumed peer media`);
         }
         for (const role of regime.roles) if (!attemptSamples.has(role)) issues.push(`${id}: missing viewer ${role}`);
+        const roomSample = roomHttpValues(roomHttp, regime.roles);
+        if (v >= 3 && !roomSample) issues.push(`${id}: incomplete room HTTP sample`);
         if (issues.length !== issuesBefore) continue;
         for (const [role, values] of attemptSamples) samplesByKey.set(key(trial, regime.id, mode, role), values);
+        if (roomSample) roomSamplesByKey.set(id, roomSample);
         completeAttempts++;
       }
     }
@@ -210,6 +226,12 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
     const samples = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, Array.from({ length: plan.repeats }, (_, index) => samplesByKey.get(key(index + 1, regime.id, mode, role)))]));
     return roleCohort(regime, role, samples, plan.repeats, targets);
   }));
+  const rooms = plan.regimes.map(({ id }) => {
+    const samples = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, Array.from({ length: plan.repeats }, (_, index) => roomSamplesByKey.get(key(index + 1, id, mode)))]));
+    const metrics = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, describeByMetric(samples[mode], ROOM_HTTP_FIELDS)]));
+    const againstOrigin = Object.fromEntries([STEADY_OFF, STEADY_ON].map(mode => [mode, describeDeltas(samples[mode], samples[ORIGIN], ROOM_HTTP_FIELDS)]));
+    return { regime: id, metrics, againstOrigin };
+  });
 
   return {
     profile: plan.profile,
@@ -218,5 +240,6 @@ export function summarizePlaybackQualification({ plan, trials, failures }) {
     execution: { ok: issues.length === 0, expectedAttempts: plan.repeats * plan.regimes.length * PLAYBACK_MODES.length, completeAttempts, issues },
     acceptance: { product: "not-assessed", servingCost: "not-assessed", reason: "Loopback playback and payload measurements do not measure physical devices, public paths, wire egress or cost." },
     cohorts,
+    rooms,
   };
 }

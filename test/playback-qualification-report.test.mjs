@@ -25,11 +25,60 @@ function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthySta
   return { v: 2, plan: { profile: "loopback", repeats, observationMs: 5000, startupTimeoutMs: 25_000, regimes }, trials, failures: [] };
 }
 
+function receiptWithRoomHttp() {
+  const record = receipt(2, [{ id: "ahead-seeder", roles: ["leader", "joiner"], healthyStart: true, sharingRoles: ["leader", "joiner"] }]);
+  record.v = 3;
+  for (const attempt of record.trials) {
+    const extraSeederBytes = attempt.mode === steadyOff ? 350 : 100;
+    const joinerBytes = attempt.mode === origin ? 1100 : 900;
+    attempt.roomHttp = { captureEpochMs: 10000, viewers: [
+      { role: "joiner", originBodyBytes: joinerBytes, originIncompleteBytes: 100, originOverlappingBodyBytes: 50,
+        originUnlocatedBodyBytes: 0, originRequests: 4, originIncompleteRequests: 1, originFailedRequests: 0 },
+      { role: "leader", originBodyBytes: 1100 + extraSeederBytes, originIncompleteBytes: 100 + extraSeederBytes, originOverlappingBodyBytes: 50,
+        originUnlocatedBodyBytes: 0, originRequests: 5, originIncompleteRequests: 2, originFailedRequests: 1 },
+    ] };
+  }
+  return record;
+}
+
+test("compares both roles at the room cutoff, including partial bodies received after the seeder's own sample", () => {
+  const record = receiptWithRoomHttp();
+  record.trials.reverse();
+  const { execution, acceptance, rooms: [room] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, true);
+  assert.equal(room.regime, "ahead-seeder");
+  assert.equal(room.metrics[origin].originBodyBytes.p50, 2300);
+  assert.equal(room.metrics[steadyOff].originIncompleteBytes.p50, 550);
+  assert.equal(room.metrics[steadyOff].originFailedRequests.p50, 1);
+  assert.deepEqual(room.againstOrigin[steadyOff].originBodyBytes, { n: 2, min: 50, p50: 50, p95: 50, max: 50 });
+  assert.equal(room.againstOrigin[steadyOn].originBodyBytes.p50, -200);
+  assert.equal(acceptance.servingCost, "not-assessed");
+});
+
+test("omits room pairs when a role, counter or successful attempt is missing", () => {
+  const record = receiptWithRoomHttp();
+  const attempt = (trial, mode) => record.trials.find(row => row.trial === trial && row.mode === mode);
+  delete attempt(1, origin).roomHttp;
+  attempt(2, steadyOff).roomHttp.viewers[0].originBodyBytes = -1;
+  attempt(2, steadyOn).roomHttp.viewers[1].role = "joiner";
+  const { execution: missingMeasurements } = summarizePlaybackQualification(record);
+  assert.equal(missingMeasurements.ok, false);
+  assert.equal(missingMeasurements.issues.filter(message => message.endsWith("incomplete room HTTP sample")).length, 3);
+  attempt(1, steadyOff).failures.push("fixture closed early");
+  const { execution, rooms: [room] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, false);
+  assert.equal(room.metrics[origin].originBodyBytes.n, 1);
+  assert.equal(room.metrics[steadyOn].originBodyBytes.n, 1);
+  assert.equal(room.metrics[steadyOff].originBodyBytes.n, 0);
+  for (const mode of [steadyOff, steadyOn]) assert.equal(room.againstOrigin[mode].originBodyBytes.n, 0);
+});
+
 test("summarises nearest-rank timing and coverage without turning loopback into product acceptance", () => {
   const record = receipt(20);
   for (const { mode, viewers } of record.trials) if (mode === steadyOn) viewers[0].firstFrameMs += 73;
-  const { execution, acceptance, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  const { execution, acceptance, cohorts: [cohort], rooms: [room] } = summarizePlaybackQualification(record);
   assert.deepEqual(execution, { ok: true, expectedAttempts: 60, completeAttempts: 60, issues: [] });
+  assert.equal(room.metrics[origin].originBodyBytes.n, 0);
   assert.equal(acceptance.product, "not-assessed");
   assert.equal(acceptance.servingCost, "not-assessed");
   assert.deepEqual(cohort.metrics[origin].firstFrameMs, { n: 20, min: 310, p50: 400, p95: 490, max: 500 });
