@@ -31,8 +31,8 @@ With the repository dependencies, Chrome and FFmpeg with `libx264` installed,
 run the smoke used in CI or collect more samples on one reference machine.
 
 ```sh
-npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000
-npm run test:playback:qualification -- --repeats 20
+npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
+npm run test:playback:qualification -- --repeats 20 --warm-ahead off
 npm run test:playback:qualification -- --repeats 20 --warm-ahead both
 npm run test:playback:qualification -- --headed --repeats 1 --regime cold
 npm run test:playback:runtime -- --attempts 3
@@ -82,11 +82,11 @@ difference means less observed HTTP media traffic. Check the paired playback
 quality before interpreting the difference. Version 3 receipts require a room
 sample for every completed attempt.
 
-Use `--warm-ahead both` to interleave
-the on and off profiles against one encoding, with a separate receipt for each
-profile and the same asset hash. This measures speculative origin work with
-other options held fixed. VOD live latency and transport-level wire
-bytes are unavailable in this fixture.
+The hosted smoke uses `--warm-ahead both` to interleave the on and off profiles
+against one encoding, with a separate receipt for each profile and the same
+asset hash. Use `--warm-ahead off` to match the SDK and demo defaults, or
+`--warm-ahead on` to measure the opt-in behaviour. VOD live latency and
+transport-level wire bytes are unavailable in this fixture.
 
 The initial healthy-cohort targets are p95 first frame within 2,000 ms and a
 p95 matched peer-minus-origin difference within 100 ms. The comparison also

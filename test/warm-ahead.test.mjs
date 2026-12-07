@@ -59,13 +59,14 @@ async function fixture(t, options = {}) {
         if (row.aborted || row.completed) return;
         clearTimeout(row.parentTimer); row.completed = true;
         callbacks.onError(error, context, null, this.stats);
-      } };
-      this.row = row; requests.push(row);
-      if (options.parentDeadlineMs) row.parentTimer = setTimeout(() => {
+      }, timeout: () => {
         if (row.aborted || row.completed) return;
+        clearTimeout(row.parentTimer);
         row.completed = true; row.timedOut = true; this.stats.aborted = true;
         callbacks.onTimeout(this.stats, context, null);
-      }, config.loadPolicy.maxLoadTimeMs);
+      } };
+      this.row = row; requests.push(row);
+      if (options.parentDeadlineMs) row.parentTimer = setTimeout(row.timeout, config.loadPolicy.maxLoadTimeMs);
       if (!options.held?.includes(context.frag.sn)) row.finish();
     }
     abort() { if (this.row && !this.row.completed && !this.row.aborted) { clearTimeout(this.row.parentTimer); this.row.aborted = true; this.stats.aborted = true; this.row.callbacks.onAbort?.(this.stats, this.context, null); } }
@@ -191,6 +192,34 @@ test('warm ahead reuses one verified HTTP object locally without duplicate netwo
   assert(after.bytes.held >= f.bytes.length, 'verified cache also remains in the peer-serving held map');
   assert(after.warmAhead.cacheBytes <= after.bytes.held, 'warm cache is a subset of held bytes');
   assert(f.requests.every(row => row.context.type === LoaderContextType.MEDIA_FRAGMENT && row.context.headers), 'speculation preserves the real fragment-loader context kind');
+});
+
+for (const terminal of ['error', 'timeout']) test(`a current fragment ${terminal} retires optional futures and leaves the next genuine load usable`, async t => {
+  let entered = false, release;
+  const firstPermit = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const f = await fixture(t, { held: [0, 1], beforeCommitment(context) {
+    if (context.frag.sn !== 1) return;
+    entered = true;
+    return firstPermit;
+  } });
+  const first = f.load(0);
+  const failure = terminal === 'error' ? assert.rejects(first.result, { code: 503 }) : assert.rejects(first.result);
+  await until(() => entered && f.requests.length === 1);
+  if (terminal === 'error') f.requests[0].fail({ code: 503, text: 'Unavailable' });
+  else f.requests[0].timeout();
+  await failure;
+  assert.equal(first.calls[terminal], 1);
+  release();
+  await until(() => f.requests.length > 1 || f.swarm.metrics().warmAhead.active === 0);
+  assert.deepEqual(f.requests.map(row => row.context.frag.sn), [0], 'the retired plan cannot open a source body');
+
+  const next = f.load(1);
+  const genuine = f.requests.filter(row => row.context.frag.sn === 1);
+  assert.equal(genuine.length, 1);
+  genuine[0].finish();
+  assert.deepEqual(await next.result, f.bytes);
+  assert.deepEqual(next.calls, { success: 1, abort: 0, error: 0, timeout: 0 });
 });
 
 test('latePeerRace joins a newly accepted exact-HAVE peer after genuine promotion and wins the same HTTP owner', async t => {

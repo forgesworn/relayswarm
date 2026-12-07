@@ -82,8 +82,8 @@
         {"op":"play","log":[{"load":0,"request":0},{"authorise":1},{"prefetch":1,"reconsidered":false,"decision":true},{"reserve":4},{"load":1,"request":1}],"calls":{"allowed":6,"next":1},"changed":{"queued":1,"active":1,"promoted":0,"trackedObjects":1,"cacheObjects":0,"cacheBytes":0,"reservationBytes":4,"started":1,"verified":0,"rejected":0,"cancelled":0,"coalesced":0,"promotions":0,"sourceYielded":0,"declinedSourceObjects":0,"haveReconsidered":0,"consumedPeerBytes":0,"localReuseBytes":0,"startupState":"off","startupReason":null,"heldObjects":0,"heldBytes":0,"verifiedStart":null,"verifiedEnd":null,"released":0,"releaseBasis":null},"timers":[8000]},
         {"op":"respond","log":[{"player":0,"onSuccess":0,"bytes":4}],"calls":{"allowed":0,"next":0},"changed":{},"timers":[8000]},
         {"op":"play","log":[],"calls":{"allowed":1,"next":1},"changed":{"queued":2,"active":0,"promoted":1,"coalesced":1,"promotions":1},"timers":[]},
-        {"op":"respond","log":[{"player":1,"onError":1},{"authorise":2},{"prefetch":2,"reconsidered":false,"decision":true},{"reserve":4},{"load":2,"request":2}],"calls":{"allowed":6,"next":0},"changed":{"queued":1,"active":1,"promoted":0,"started":2,"rejected":1},"timers":[8000]},
-        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[7900]}
+        {"op":"respond","log":[{"player":1,"onError":1}],"calls":{"allowed":1,"next":0},"changed":{"queued":0,"promoted":0,"trackedObjects":0,"reservationBytes":0,"rejected":1},"timers":[]},
+        {"op":"advance","log":[],"calls":{"allowed":0,"next":0},"changed":{},"timers":[]}
       ]
     },
     {
