@@ -2323,9 +2323,10 @@ The unreleased experimental `warmAhead: true` option requires peer-first and
 explicit `serve: true`. It observes this player's actual parsed main-media
 fragments, loads at most the next two, and keeps one speculative object
 transport in flight. By default this uses a whole-object HTTP arm. Existing demanded whole/range request limits still apply;
-this is not a two-request global HTTP limit. Demand starts immediately and
-joins already-running exact-object work instead of downloading it again.
-That work becomes genuine demand and frees the single speculative slot, so
+this is not a two-request global HTTP limit. Steady demand joins an exact
+object already dispatched to the inner loader. If the optional job is still
+in setup, steady demand retires it and starts its own load immediately.
+Joined work becomes genuine demand and frees the single speculative slot, so
 the following object can load concurrently only while the promoted demand has
 measured source-recovery headroom. Missing headroom defers the next speculative
 request, including after an awaited authority check or reservation callback;

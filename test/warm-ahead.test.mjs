@@ -4675,7 +4675,7 @@ for (const ending of ['clear', 'stop']) test(`warm speculative owner callback ca
   assert.equal(f.engine.snapshot().active, 0); assert.equal(f.engine.snapshot().reservationBytes, 0);
 });
 
-test('warm speculative owner decision cannot deny a genuine promotion awaiting authority', async t => {
+test('genuine steady demand dispatches while its optional future still awaits authority', async t => {
   let release, held = false;
   const checks = [];
   const f = startupFixture(t, { startup: false, steady: true, reuseBudget: () => 25,
@@ -4688,10 +4688,14 @@ test('warm speculative owner decision cannot deny a genuine promotion awaiting a
   t.after(() => release?.());
   f.load(0, 12000); f.requests[0].finish(); await flushStartup();
   assert.equal(typeof release, 'function');
-  const demand = f.load(1, 12000); release(); await flushStartup();
-  const promoted = f.requests.find(row => row.context.frag.sn === 1);
-  assert(promoted); assert(!checks.includes(1), 'the speculative policy is bypassed after real promotion');
-  promoted.finish(); await flushStartup();
+  const demand = f.load(1, 3000);
+  const source = f.requests.find(row => row.context.frag.sn === 1);
+  assert(source, 'the genuine loader must dispatch before the optional authority resolves');
+  assert.equal(source.context, demand.context);
+  assert.equal(source.config.loadPolicy.maxLoadTimeMs, 3000);
+  release(); await flushStartup();
+  assert(!checks.includes(1), 'a retired optional job cannot evaluate the speculative policy');
+  source.finish(); await flushStartup();
   assert.equal(demand.calls.success, 1); assert.equal(demand.calls.error, 0);
   assert.equal(f.requests.filter(row => row.context.frag.sn === 1).length, 1);
 });

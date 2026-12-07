@@ -195,7 +195,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
     const controller = new AbortController(), cfg = config, policy = loaderConfig;
     const workContext = item.context, workFragment = workContext.frag, workIdentity = metadataOnly(item);
     let loader, timer, finish, permit;
-    const row = { ...item, deadline, waiters: new Set(), genuineAt: null, projection: admission === 'authorise',
+    const row = { ...item, deadline, waiters: new Set(), genuineAt: null, dispatched: false, projection: admission === 'authorise',
       promise: new Promise(resolve => { finish = resolve; }),
       noteDemand(at) {
         row.genuineAt ??= at;
@@ -271,8 +271,8 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         }
         if (deferSpeculation()) return null;
         // Only optional steady work may yield to another contributor. Startup
-        // coverage and a genuine demand promoted during authorisation retain
-        // their existing source path, without a wait or a renewed deadline.
+        // coverage and genuine work retain their existing source path and
+        // deadline.
         if ((startup.state === 'off' || startup.state === 'ready') && !row.genuine()) {
           let proceed = false, yielded = false, lease = false;
           try {
@@ -340,6 +340,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
         };
         loader = new Loader(cfg);
         if (!ledger.jobCurrent(row.id) || !reconsiderCurrent()) return null;
+        row.dispatched = true;
         counters.started++;
         const requestEntry = performance.now();
         const response = await new Promise(resolve => loader.load(item.context, policy, {
@@ -945,7 +946,11 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       if (!beginStartup(this, terminal, own, policy)) return;
       const pendingRow = !cached && own && rows.get(ledger.jobFor(own.key));
       const demandAt = performance.now();
-      if (pendingRow && live(pendingRow) && !pendingRow.genuine() && demandAt >= pendingRow.deadline) {
+      // Steady demand can join work dispatched to the inner loader. Optional
+      // setup alone cannot hold the player's first dispatch.
+      const steadyDemand = startup.state === 'off' || startup.state === 'ready';
+      if (pendingRow && live(pendingRow) && !pendingRow.genuine() &&
+          (demandAt >= pendingRow.deadline || steadyDemand && !pendingRow.dispatched)) {
         cancelJob(pendingRow);
         if (token !== this.token || this.pendingTerminal !== terminal || terminal.settled) return;
       }
