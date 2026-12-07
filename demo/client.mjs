@@ -11,6 +11,7 @@ import { createAccountBudgetClient } from "./account-budget-client.mjs";
 import { createTurnCredentials, normalizeTurnCredentialDescriptor } from "./turn-credentials.mjs";
 
 const fetchDiagnostics = createFetchDiagnostics();
+const inlinePolicyEndpoint = typeof RELAYSWARM_INLINE_POLICY_ENDPOINT === "undefined" ? null : RELAYSWARM_INLINE_POLICY_ENDPOINT;
 
 let persistentStorage; try { persistentStorage = globalThis.localStorage; } catch { /* Upload stays off when storage is blocked. */ }
 const uploadBudget = createPersistentUploadBudget({ storage: persistentStorage, locks: navigator.locks });
@@ -70,6 +71,9 @@ const turnCredentials = createTurnCredentials({ origin: location.origin,
 const iceTransportPolicy = value => value?.iceTransportPolicy === undefined ? "all" : value.iceTransportPolicy;
 const turnDescriptor = value => normalizeTurnCredentialDescriptor(value?.turnCredentials);
 const turnIdentity = value => JSON.stringify([value?.swarmId, value?.streamEvent?.id, value?.admission?.issuer, value?.admission?.epoch, turnDescriptor(value)?.urlProjection ?? "issued"]);
+const validPolicySession = value => value?.v === 1 && typeof value.swarmId === "string" && typeof value.streamEvent?.id === "string" &&
+  Array.isArray(value.relays) && ["all", "relay"].includes(iceTransportPolicy(value));
+const demoManifest = value => typeof value === "string" && value.startsWith("/media/");
 const mediaRecovery = createMediaRecovery({ media: video, getHls: () => hls, getSession: () => session, now: elapsed,
   revokeContribution() { clearInitialPlay(); cancelSettingsApply(); stopSwarm(); byId("mode").value = "off"; revokeUploadConsent(); },
   status(message) {
@@ -539,13 +543,14 @@ function policyUnavailableNow(reason, policy) {
 const policyRenewal = createPolicyRenewal({
   async load({ signal, policy, invalidate }) {
     const base = session, credential = admissionCredential;
-    const inline = base.deliveryPolicySession === "inline-v1";
-    if (base.deliveryPolicySession !== undefined && !inline) { invalidate("invalid-session"); throw new Error("Unsupported policy session snapshot."); }
+    const inline = !base || base.deliveryPolicySession === "inline-v1";
+    if (base?.deliveryPolicySession !== undefined && !inline) { invalidate("invalid-session"); throw new Error("Unsupported policy session snapshot."); }
     const pair = new AbortController();
     const requestSignal = () => AbortSignal.any([signal, pair.signal, AbortSignal.timeout(5000)]);
     // Legacy reads stay parallel/no-store. Negotiated inline snapshots need
     // only the policy request; never downgrade a malformed advertised snapshot.
-    const nextPolicy = fetchDiagnostics.json("policy", base.deliveryPolicyEndpoint || "/delivery-policy.json", { cache: "no-store", signal: requestSignal() });
+    const endpoint = base ? base.deliveryPolicyEndpoint || "/delivery-policy.json" : inlinePolicyEndpoint;
+    const nextPolicy = fetchDiagnostics.json("policy", endpoint, { cache: "no-store", signal: requestSignal(), ...(!base ? { redirect: "error" } : {}) });
     const sessionResult = inline ? null : fetchDiagnostics.json("session", "/session.json", { cache: "no-store", signal: requestSignal() }).then(
       current => ({ ok: true, current }), error => ({ ok: false, error }));
     try {
@@ -555,13 +560,15 @@ const policyRenewal = createPolicyRenewal({
       const result = inline ? { ok: true, current: next.session } : await sessionResult;
       if (!result.ok) throw result.error;
       const current = result.current;
-      if (current?.v !== 1 || typeof current.swarmId !== "string" || !current.streamEvent || typeof current.streamEvent.id !== "string" || !Array.isArray(current.relays) || !["all", "relay"].includes(iceTransportPolicy(current)) || current.manifest !== base.manifest
+      const compatible = base ? current?.manifest === base.manifest : next.v === 1 &&
+        current?.deliveryPolicyEndpoint === inlinePolicyEndpoint && demoManifest(current.manifest);
+      if (!compatible || !validPolicySession(current)
         || current.deliveryPolicySession !== undefined && current.deliveryPolicySession !== "inline-v1" || inline && current.deliveryPolicySession !== "inline-v1") {
         invalidate("invalid-session"); throw new Error("Publisher session changed incompatibly.");
       }
       try { turnDescriptor(current); }
       catch { invalidate("invalid-session"); throw new Error("Publisher session changed incompatibly."); }
-      const identityChanged = !sameIdentity(current, base);
+      const identityChanged = base && !sameIdentity(current, base);
       if (identityChanged) invalidate("publisher-session-changed");
       const renewAdmission = Boolean(current.admission && startRequestedAt !== null && !needsViewerApply && !pendingSettings?.first && byId("mode").value !== "off" && next.mode !== "off" && (identityChanged || !credential || credential.expiresAt * 1000 - Date.now() <= 20000));
       const candidateCredential = renewAdmission ? await obtainAdmission(current, identityChanged ? null : credential, signal) : identityChanged ? null : credential;
@@ -575,10 +582,10 @@ const policyRenewal = createPolicyRenewal({
   eligible: ({ base, current }) => sameIdentity(base, session) || sameIdentity(current, session),
   commit({ next, current, candidateCredential, priorCredential, renewAdmission }) {
     const keepOriginOnly = Boolean(swarm && activeConfig.mode === "off" && session.swarmId === current.swarmId && session.streamEvent.id === current.streamEvent.id && session.streamEvent.pubkey === current.streamEvent.pubkey && session.manifest === current.manifest);
-    const identityChanged = !sameIdentity(current, session);
+    const identityChanged = session && !sameIdentity(current, session);
     const configurationChanged = !samePeerConfiguration(current, session);
-    const transportPolicyChanged = iceTransportPolicy(current) !== iceTransportPolicy(session);
-    const projectionChanged = turnDescriptor(current)?.urlProjection !== turnDescriptor(session)?.urlProjection;
+    const transportPolicyChanged = session && iceTransportPolicy(current) !== iceTransportPolicy(session);
+    const projectionChanged = session && turnDescriptor(current)?.urlProjection !== turnDescriptor(session)?.urlProjection;
     const changed = policyUnavailable || next.mode !== deliveryPolicy.mode || identityChanged || configurationChanged;
     if (pendingSettings && (configurationChanged || next.mode !== deliveryPolicy.mode)) {
       cancelSettingsApply(); revokeUploadConsent();
@@ -586,7 +593,7 @@ const policyRenewal = createPolicyRenewal({
     accountBudget.configure(current.accountBudget);
     if (transportPolicyChanged || projectionChanged) { suspensionGeneration++; needsViewerApply = true; stopSwarm(); revokeUploadConsent(); }
     if (identityChanged) { mediaRecovery.cancel("publisher-session-changed"); stopSwarm(); }
-    if (identityChanged || configurationChanged) session = current;
+    if (!session || identityChanged || configurationChanged) session = current;
     turnCredentials.configure(current.turnCredentials, turnIdentity(current));
     const credentialInstalled = identityChanged || admissionCredential === priorCredential;
     if (credentialInstalled) admissionCredential = candidateCredential;
@@ -606,8 +613,8 @@ const policyRenewal = createPolicyRenewal({
   },
   revoke: policyUnavailableNow,
 });
-async function refreshPolicy() {
-  if (!session) return false;
+async function refreshPolicy(bootstrap = false) {
+  if (!session && !bootstrap) return false;
   const result = await policyRenewal.renew();
   if (result && document.visibilityState === "visible") await accountBudget.maintain();
   renderAccount(); return result;
@@ -623,9 +630,17 @@ setInterval(sendReport, 15000);
 setInterval(render, 1000);
 setInterval(() => { if (swarm) push(snapshots, { atMs: elapsed(), metrics: swarm.metrics() }, 60); }, 5000);
 try {
-  session = await fetchDiagnostics.json("session", "/session.json", { cache: "no-store" });
-  if (!["all", "relay"].includes(iceTransportPolicy(session))) throw new Error("Invalid ICE transport policy.");
-  turnDescriptor(session);
-  accountBudget.configure(session.accountBudget); turnCredentials.configure(session.turnCredentials, turnIdentity(session)); byId("allowance").value = String(uploadBudget.snapshot().limit); await refreshPolicy(); byId("start").disabled = false;
+  if (!inlinePolicyEndpoint || !await refreshPolicy(true)) {
+    // A failed bootstrap may still start origin playback using its session.
+    const initial = await fetchDiagnostics.json("session", "/session.json", { cache: "no-store", ...(inlinePolicyEndpoint ? { signal: AbortSignal.timeout(5000) } : {}) });
+    if (!["all", "relay"].includes(iceTransportPolicy(initial)) ||
+        inlinePolicyEndpoint && (!validPolicySession(initial) || !demoManifest(initial.manifest))) throw new Error("Invalid initial session.");
+    turnDescriptor(initial);
+    session = initial;
+    accountBudget.configure(session.accountBudget); turnCredentials.configure(session.turnCredentials, turnIdentity(session));
+    if (!inlinePolicyEndpoint) await refreshPolicy();
+  }
+  byId("allowance").value = String(uploadBudget.snapshot().limit);
+  byId("start").disabled = false;
   status(isSecureContext ? "Ready · choose a delivery mode and start playback." : "This address needs HTTPS for peer delivery. Origin playback is available.");
 } catch { status("The publisher is unavailable. Reload after it has started."); }

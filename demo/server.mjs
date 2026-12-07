@@ -33,6 +33,7 @@ function sendBufferedResponse(request, response, status, type, body) {
 
 const compressBrotli = promisify(brotliCompress), compressGzip = promisify(gzip);
 const CODINGS = ["br", "gzip", "identity"];
+const INLINE_POLICY_ENDPOINT = "/delivery-policy.json?session=1";
 
 /** Fixed page assets, encoded once at startup with a strong ETag per coding. */
 export async function staticAsset(type, body) {
@@ -117,7 +118,8 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   const [page, css, coreWasm, bundle] = await Promise.all([
     readFile(join(here, "index.html")), readFile(join(here, "style.css")), readFile(join(here, "../src/browser/relayswarm-core.wasm")),
     build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
-      define: { RELAYSWARM_PLAYBACK_QUALIFICATION: playbackQualification === true ? "true" : "false" } }),
+      define: { RELAYSWARM_PLAYBACK_QUALIFICATION: playbackQualification === true ? "true" : "false",
+        RELAYSWARM_INLINE_POLICY_ENDPOINT: JSON.stringify(policySessionSnapshot ? INLINE_POLICY_ENDPOINT : null) } }),
   ]);
   const staticAssets = new Map(await Promise.all([["/", "text/html; charset=utf-8", page], ["/style.css", "text/css; charset=utf-8", css],
     ["/client.js", "text/javascript; charset=utf-8", bundle.outputFiles[0].contents], ["/relayswarm-core.wasm", "application/wasm", coreWasm]]
@@ -132,7 +134,7 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     iceTransportPolicy, ...(iceServers ? { iceServers } : {}), ...(turnControls ? { turnCredentials: turnControls.descriptor() } : {}), ...(accountControls ? { accountBudget: accountControls.descriptor() } : {}), ...(publisher.delegation ? { delegation: publisher.delegation } : {}),
     ...(revokedDelegationIds.length ? { revokedDelegationIds } : {}), ...(delegationRevocations.length ? { delegationRevocations } : {}),
     admission: admission.descriptor(), mediaCapabilities: { ...mediaCapabilities }, streamAdvertisementEndpoint: "/stream.json", commitmentEndpoint: "/commitment",
-    deliveryPolicyEndpoint: policySessionSnapshot ? "/delivery-policy.json?session=1" : "/delivery-policy.json", ...(policySessionSnapshot ? { deliveryPolicySession: "inline-v1" } : {}), experimental: true });
+    deliveryPolicyEndpoint: policySessionSnapshot ? INLINE_POLICY_ENDPOINT : "/delivery-policy.json", ...(policySessionSnapshot ? { deliveryPolicySession: "inline-v1" } : {}), experimental: true });
   const signingBudget = { count: 0, since: Date.now() };
   const handler = async (request, response) => {
     const requestStartedAt = performance.now();
