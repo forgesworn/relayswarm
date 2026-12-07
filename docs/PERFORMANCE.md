@@ -66,7 +66,15 @@ also report first-frame-to-4K timings alongside the Start-to-4K checks.
 Chrome records media body bytes received from HTTP, including
 observed partial bodies. The receipt distinguishes failed and incomplete
 requests from completed ones, counts overlap at known byte offsets, and records
-bytes without a known offset separately. Use `--warm-ahead both` to interleave
+bytes without a known offset separately. The room sample captures every viewer
+together once the last observation ends, before teardown. It includes any seeder
+traffic after that seeder's own playback sample. Read `summary.rooms` for the
+total media-body bytes and paired differences. A negative peer-minus-origin
+difference means less observed HTTP media traffic. Check the paired playback
+quality before interpreting the difference. Version 3 receipts require a room
+sample for every completed attempt.
+
+Use `--warm-ahead both` to interleave
 the on and off profiles against one encoding, with a separate receipt for each
 profile and the same asset hash. This measures speculative origin work with
 other options held fixed. VOD live latency and transport-level wire

@@ -58,14 +58,14 @@ const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDe
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
-  v: 2,
+  v: 3,
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
   source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
   environment: { platform: platform(), kernel: release(), arch: arch(), browser: `${values.headed ? "headed" : "headless"} Chromium`, viewport: VIEWPORT,
     topology: "single host, loopback origin and Nostr relay, no configured TURN",
     isolation: "new demo server, browser context and media cache per mode; same fixture and browser across modes",
-    accounting: "CDP HTTP media response-body bytes include bytes observed on unfinished requests; excludes transport overhead and TURN",
+    accounting: "CDP media response bodies include bytes observed on unfinished requests. Room capture samples all roles before teardown, after the last observation. Excludes headers, signalling and TURN.",
     mediaTiming: "frame submission callback timestamps; 4K share uses the requested fixed media-time window from the first frame",
     videoVisibility: "Video viewport intersection and document visibility sampled at Start and capture; frame drops are Chromium pipeline counters.",
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
@@ -420,6 +420,9 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, warmAhead
     row.failures.push(error.message);
   } finally {
     await Promise.all(operations);
+    if (viewers.every(viewer => viewer.http)) {
+      row.roomHttp = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role, ...viewer.http() })) };
+    }
     await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
     row.viewers = viewers.map(({ role, result }) => result ?? { role });
     await server?.close().catch(error => row.failures.push("Server close: " + error.message));
