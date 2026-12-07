@@ -2796,9 +2796,41 @@ test("impolite glare keeps the lower-key offer and waits for its admitted answer
   f.offer(); pc.localChannel.open(); await glareFlush();
   assert.equal(f.swarm.metrics().peers.connected, 0); assert.equal(pc.closes, 0);
   assert.equal(pc.trace.includes("local:rollback"), false); assert.equal(f.received.some(value => value.type === "answer"), false);
+  assert.equal(f.received.filter(value => value.type === "offer").length, 1);
   f.signal("answer", outgoing.requestId); f.signal("answer", outgoing.requestId); await glareFlush();
   assert.equal(f.connections.length, 1); assert.equal(f.swarm.metrics().peers.connected, 1);
   assert.equal(pc.trace.filter(value => value === "remote:answer").length, 1);
+});
+
+test("late glare refreshes the still-pending lower-key offer once without renewing its slot", async t => {
+  let clock = 100;
+  t.mock.method(performance, "now", () => clock);
+  const f = await glareFixture(t, { polite: false }), pc = await f.start();
+  const outgoing = f.received.find(value => value.type === "offer");
+  assert.ok(outgoing);
+  clock += 4000;
+  await f.tick(4000);
+  f.offer(); await glareFlush();
+  assert.deepEqual(f.received.filter(value => value.type === "offer").map(value => value.requestId), [outgoing.requestId, outgoing.requestId]);
+  f.offer(); f.offer("second-collision"); await glareFlush();
+  assert.equal(f.received.filter(value => value.type === "offer").length, 2);
+  assert.equal(f.connections.length, 1);
+  assert.equal(pc.trace.filter(value => value === "createOffer").length, 1);
+  assert.equal(pc.trace.includes("local:rollback"), false);
+  await f.tick(7999); assert.equal(pc.closes, 0);
+  await f.tick(1); assert.equal(pc.closes, 1);
+  assert.equal(f.swarm.metrics().peers.dialsTimedOut, 1);
+});
+
+test("late glare cannot resend after the deadline while the timeout callback is pending", async t => {
+  let clock = 100;
+  t.mock.method(performance, "now", () => clock);
+  const f = await glareFixture(t, { polite: false });
+  await f.start();
+  clock += 12_000;
+  f.offer(); await glareFlush();
+  assert.equal(f.received.filter(value => value.type === "offer").length, 1);
+  assert.equal(f.swarm.metrics().peers.dialling, 1, "the timeout callback has not run");
 });
 
 for (const phase of ["createOffer", "local:offer", "gather"]) test(`polite glare fences an abandoned ${phase} continuation without overlapping native mutations`, async t => {
