@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { chromium } from "playwright-core";
+import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
 import { hasUsableVideoVisibility, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
@@ -21,6 +21,7 @@ const REGIMES = [
 ];
 const SUSTAINED_4K_MS = 2000;
 const SIMULTANEOUS_START_MS = 250;
+const UHD_FINAL_FRAME_GRACE_MS = 100;
 const VIEWPORT = { width: 1280, height: 1440 };
 const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
 const { values } = parseArgs({ options: {
@@ -57,7 +58,7 @@ const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDe
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
-  v: 1,
+  v: 2,
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
   source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
@@ -65,12 +66,12 @@ const receiptBase = {
     topology: "single host, loopback origin and Nostr relay, no configured TURN",
     isolation: "new demo server, browser context and media cache per mode; same fixture and browser across modes",
     accounting: "CDP HTTP media response-body bytes include bytes observed on unfinished requests; excludes transport overhead and TURN",
-    mediaTiming: "frame submission callback timestamps; 4K share uses observed media time",
+    mediaTiming: "frame submission callback timestamps; 4K share uses the requested fixed media-time window from the first frame",
     videoVisibility: "Video viewport intersection and document visibility sampled at Start and capture; frame drops are Chromium pipeline counters.",
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
-function installFrameProbe(sustained4kMs) {
+function installFrameProbe({ sustained4kMs, observationMs }) {
   function viewportIntersection(rect, { width, height }) {
     const overlapWidth = Math.max(0, Math.min(width, rect.right) - Math.max(0, rect.left));
     const overlapHeight = Math.max(0, Math.min(height, rect.bottom) - Math.max(0, rect.top));
@@ -93,6 +94,9 @@ function installFrameProbe(sustained4kMs) {
     const visibilityAtClick = sampleVisibility(video, startControl);
     let firstFrame = null, timeTo4kMs = null, timeToSustained4kMs = null;
     let previousMediaTime = null, previous4k = false, fourKRunMs = 0, fourKMediaMs = 0, elapsedMediaMs = 0;
+    // Score in whole microseconds so the same media interval has the same weight in every arm.
+    const observationUs = observationMs * 1000;
+    let observedUs = 0, observed4kUs = 0;
     let waitingSince = null, stalledMs = 0, stalls = 0, presentedFrames = 0;
     video.addEventListener("waiting", () => {
       if (firstFrame && !video.seeking && !video.paused && waitingSince === null) {
@@ -112,6 +116,7 @@ function installFrameProbe(sustained4kMs) {
           fourKMediaMs, elapsedMediaMs, liveLatencyMs: null, supportsFrameCallback: typeof video.requestVideoFrameCallback === "function" };
       },
       visibility: () => ({ atClick: visibilityAtClick, atCapture: sampleVisibility(video) }),
+      fourKWindow: () => ({ horizonMs: observationMs, coveredMs: observedUs / 1000, fourKMs: observed4kUs / 1000 }),
     };
     const frame = (now, metadata) => {
       const { width, height, mediaTime } = metadata;
@@ -123,6 +128,12 @@ function installFrameProbe(sustained4kMs) {
       presentedFrames = metadata.presentedFrames;
       const is4k = width >= 3840 && height >= 2160;
       const intervalMs = previousMediaTime === null ? 0 : Math.max(0, (mediaTime - previousMediaTime) * 1000);
+      if (previousMediaTime !== null && observedUs < observationUs) {
+        const intervalUs = Math.max(0, Math.round(mediaTime * 1_000_000) - Math.round(previousMediaTime * 1_000_000));
+        const scoredUs = Math.min(intervalUs, observationUs - observedUs);
+        observedUs += scoredUs;
+        if (previous4k && is4k) observed4kUs += scoredUs;
+      }
       elapsedMediaMs += intervalMs;
       if (is4k) {
         timeTo4kMs ??= now - start;
@@ -239,7 +250,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, w
       }
     }, { times: 1 });
   }
-  await page.addInitScript(installFrameProbe, SUSTAINED_4K_MS);
+  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
@@ -272,6 +283,7 @@ async function captureViewer(viewer) {
       : null;
     return {
       ...(window.playbackQualification?.snapshot() ?? {}), visibility: window.playbackQualification?.visibility(),
+      fourKWindow: window.playbackQualification?.fourKWindow(),
       engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
       consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
@@ -322,6 +334,19 @@ async function observeViewer(viewer, mode, warmAhead) {
   }, observationMs, { polling: 100, timeout: observationMs + 1000 });
   viewer.result = await captureViewer(viewer);
   validateViewer(viewer.result, mode, warmAhead);
+  if (viewer.result.fourKWindow?.coveredMs < observationMs) {
+    // Give the callback spanning the UHD endpoint a bounded grace without recapturing wall-window evidence.
+    try {
+      const witness = await viewer.page.waitForFunction(ms => {
+        const score = window.playbackQualification?.fourKWindow();
+        return score?.coveredMs === ms ? score : false;
+      }, observationMs, { polling: 20, timeout: UHD_FINAL_FRAME_GRACE_MS });
+      viewer.result.fourKWindow = await witness.jsonValue();
+      await witness.dispose();
+    } catch (error) {
+      if (!(error instanceof errors.TimeoutError)) throw error;
+    }
+  }
 }
 
 async function closeViewer(viewer, failures) {

@@ -11,7 +11,8 @@ function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthySta
     for (const { id: regime, roles } of regimes) {
       for (const mode of PLAYBACK_MODES) {
         trials.push({ trial, regime, mode, failures: [], viewers: roles.map(role => ({
-          role, firstFrameMs: 300 + trial * 10, elapsedMediaMs: 5000, fourKMediaMs: 4000, timeTo4kMs: 1000,
+          role, firstFrameMs: 300 + trial * 10, elapsedMediaMs: 5000, fourKMediaMs: 4000, timeTo4kMs: 1000, timeToSustained4kMs: 3000,
+          fourKWindow: { horizonMs: 5000, coveredMs: 5000, fourKMs: 4000 },
           stalledMs: 0, droppedFrames: 1, presentedFrames: 120, totalVideoFrames: 125, fatalErrors: 0, liveLatencyMs: null,
           visibility: { atClick: { ...visibleVideo }, atCapture: { ...visibleVideo } },
           verifiedPeerBytes: mode === origin ? 0 : 50, consumedMediaBytes: 1000,
@@ -21,7 +22,7 @@ function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthySta
       }
     }
   }
-  return { plan: { profile: "loopback", repeats, observationMs: 5000, startupTimeoutMs: 25_000, regimes }, trials, failures: [] };
+  return { v: 2, plan: { profile: "loopback", repeats, observationMs: 5000, startupTimeoutMs: 25_000, regimes }, trials, failures: [] };
 }
 
 test("summarises nearest-rank timing and coverage without turning loopback into product acceptance", () => {
@@ -36,6 +37,61 @@ test("summarises nearest-rank timing and coverage without turning loopback into 
   assert.deepEqual(cohort.startup[steadyOn].added, { status: "pass", statistic: "p95", limit: 100, observed: 73, withinTarget: true, samples: 20, expected: 20 });
   assert.equal(cohort.quality[steadyOff].liveLatencyMs.status, "not-applicable");
   assert.equal(cohort.sharing[steadyOn].status, "not-applicable");
+});
+
+test("scores UHD share at the planned media-time horizon across uneven raw capture endpoints", () => {
+  const record = receipt(20);
+  const elapsedByMode = { [origin]: 5033.333, [steadyOff]: 4933.333, [steadyOn]: 5000 };
+  for (const { mode, viewers: [viewer] } of record.trials) {
+    viewer.elapsedMediaMs = elapsedByMode[mode];
+    viewer.fourKMediaMs = viewer.elapsedMediaMs - 2000;
+    viewer.fourKWindow.fourKMs = 3000;
+    if (mode === steadyOn) {
+      viewer.firstFrameMs += 33;
+      viewer.timeTo4kMs += 33;
+      viewer.timeToSustained4kMs += 33;
+    }
+  }
+  const { execution, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, true);
+  assert.equal(cohort.metrics[steadyOff].fourKMediaMs.p95, elapsedByMode[steadyOff] - 2000);
+  assert.equal(cohort.metrics[steadyOff].elapsedMediaMs.p95, elapsedByMode[steadyOff]);
+  assert.ok(cohort.againstOrigin[steadyOff].rawFourKShare.p95 < 0);
+  for (const mode of PLAYBACK_MODES) assert.equal(cohort.metrics[mode].fourKShare.p95, 0.6);
+  assert.equal(cohort.quality[steadyOff].fourKShare.status, "pass");
+  assert.equal(cohort.quality[steadyOn].fourKShare.status, "pass");
+  assert.equal(cohort.quality[steadyOn].timeTo4kMs.status, "fail");
+  assert.equal(cohort.quality[steadyOn].timeToSustained4kMs.status, "fail");
+  assert.equal(cohort.againstOrigin[steadyOn].firstFrameTo4kMs.p95, 0);
+  assert.equal(cohort.againstOrigin[steadyOn].firstFrameToSustained4kMs.p95, 0);
+});
+
+test("partial, mismatched or impossible UHD window evidence leaves matched quality incomplete", () => {
+  const record = receipt(20);
+  const score = (trial, mode) => record.trials.find(attempt => attempt.trial === trial && attempt.mode === mode).viewers[0].fourKWindow;
+  score(1, origin).coveredMs = 4999.999;
+  score(2, steadyOff).horizonMs = 4999;
+  score(2, steadyOn).fourKMs = 5000.001;
+  const { execution, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, true);
+  for (const mode of [steadyOff, steadyOn]) {
+    assert.equal(cohort.quality[mode].fourKShare.status, "incomplete");
+    assert.equal(cohort.quality[mode].fourKShare.samples, 18);
+    assert.equal(cohort.againstOrigin[mode].rawFourKShare.n, 20);
+  }
+  assert.equal(cohort.startup[steadyOn].added.status, "pass");
+});
+
+test("legacy receipts preserve raw UHD observations without qualifying fixed-window shares", () => {
+  const record = receipt(20);
+  record.v = 1;
+  for (const { viewers: [viewer] } of record.trials) delete viewer.fourKWindow;
+  const { execution, cohorts: [cohort] } = summarizePlaybackQualification(record);
+  assert.equal(execution.ok, true);
+  assert.equal(cohort.metrics[origin].rawFourKShare.p95, 0.8);
+  assert.equal(cohort.metrics[origin].fourKShare.n, 0);
+  assert.deepEqual(cohort.quality[steadyOn].fourKShare,
+    { status: "incomplete", statistic: "min", limit: 0, observed: null, withinTarget: null, samples: 0, expected: 20 });
 });
 
 test("requires visible in-viewport video at both samples on both sides of a drop-rate pair", () => {
