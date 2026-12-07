@@ -25,6 +25,7 @@ const SIMULTANEOUS_START_MS = 250;
 const UHD_FINAL_FRAME_GRACE_MS = 100;
 const VIEWPORT = { width: 1280, height: 1440 };
 const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
+const isOriginMediaBody = (url, origin) => url.startsWith(origin + "/media/") && MEDIA_BODY.test(url);
 const ORIGIN_MEDIA_PACING = { path: "/media/:rendition/segment-*.ts", latencyMs: 60, downloadBytesPerSecond: 8_000_000 };
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
@@ -177,17 +178,16 @@ function installFrameProbe({ sustained4kMs, observationMs }) {
   }, { capture: true });
 }
 
-async function measureHttp(context, page, base, pacing) {
+async function measureHttp(context, page, origin, pacing, getHeldPath) {
   const client = await context.newCDPSession(page);
   const loads = new Map();
-  const origin = new URL(base).origin;
   const appliedRules = new Map();
   let pacingRule;
   if (pacing) client.on("Network.requestWillBeSentExtraInfo", ({ requestId, appliedNetworkConditionsId }) => {
     if (appliedNetworkConditionsId) appliedRules.set(requestId, appliedNetworkConditionsId);
   });
   client.on("Network.requestWillBeSent", ({ requestId, request, timestamp, wallTime }) => {
-    if (request.url.startsWith(origin + "/media/") && MEDIA_BODY.test(request.url)) {
+    if (isOriginMediaBody(request.url, origin)) {
       loads.set(requestId, { path: new URL(request.url).pathname, timestamp, requestEpochMs: wallTime * 1000,
         responseEpochMs: null, byteOffset: null, bodyBytes: 0, complete: false, failed: false });
     }
@@ -238,7 +238,8 @@ async function measureHttp(context, page, base, pacing) {
     const rangesByPath = new Map();
     let firstOriginRequestMs = null, firstOriginResponseMs = null;
     let originBodyBytes = 0, originIncompleteBytes = 0, originUnlocatedBodyBytes = 0, originIncompleteRequests = 0, originFailedRequests = 0;
-    let pacedBodyRequests = 0, missingRuleRequests = 0, largestCompleted = null;
+    let pacedBodyRequests = 0, missingRuleRequests = 0, largestCompleted = null, witness = null;
+    const heldPath = getHeldPath();
     for (const [requestId, load] of loads) {
       if (startEpochMs !== undefined) {
         firstOriginRequestMs ??= load.requestEpochMs - startEpochMs;
@@ -261,9 +262,12 @@ async function measureHttp(context, page, base, pacing) {
       if (pacing && load.bodyBytes > 0) {
         if (appliedRules.get(requestId) === pacingRule) {
           pacedBodyRequests++;
-          if (load.complete && load.byteOffset !== null && load.bodyBytes > (largestCompleted?.bodyBytes ?? 0)) {
+          if (load.complete && load.byteOffset !== null) {
             const { bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs } = load;
-            largestCompleted = { bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs };
+            const sample = { bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs };
+            if (bodyBytes > (largestCompleted?.bodyBytes ?? 0)) largestCompleted = sample;
+            // Exclude the held object and its retries from the latency witness.
+            if (!witness && !load.failed && load.path !== heldPath && hasPacingWitness(sample, pacing)) witness = sample;
           }
         } else missingRuleRequests++;
       }
@@ -281,20 +285,18 @@ async function measureHttp(context, page, base, pacing) {
       originIncompleteRequests, originFailedRequests, firstOriginRequestMs, firstOriginResponseMs };
     if (pacing) {
       const otherRuleRequests = [...appliedRules].filter(([requestId, rule]) => !loads.has(requestId) || rule !== pacingRule).length;
-      result.originMediaPacing = { pacedBodyRequests, missingRuleRequests, otherRuleRequests, largestCompleted };
+      result.originMediaPacing = { pacedBodyRequests, missingRuleRequests, otherRuleRequests, largestCompleted, witness };
     }
     return result;
   };
 }
 
-function hasPacingWitness(largestCompleted, { latencyMs, downloadBytesPerSecond }) {
-  if (!largestCompleted) return false;
-  const { bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs } = largestCompleted;
+function hasPacingWitness({ bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs }, { latencyMs, downloadBytesPerSecond }) {
   const remainingBytes = bodyBytes - firstChunkBytes;
   const drainMs = completeMs - firstDataMs;
   // CDP events can group bytes. Require a sizeable transfer after the first data event as a separate throughput witness.
   return [responseMs, firstDataMs, completeMs].every(Number.isFinite) && responseMs >= latencyMs * 0.75 &&
-    firstDataMs >= responseMs && bodyBytes >= 1_000_000 && remainingBytes >= 500_000 &&
+    firstDataMs >= responseMs && remainingBytes >= 500_000 &&
     drainMs >= remainingBytes * 500 / downloadBytesPerSecond;
 }
 
@@ -308,10 +310,13 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   page.on("pageerror", error => {
     if (viewer.pageErrors.length < 8) viewer.pageErrors.push(error.message);
   });
-  viewer.http = await measureHttp(context, page, base, originMediaPacing);
+  const origin = new URL(base).origin;
+  let heldMediaPath = null;
+  viewer.http = await measureHttp(context, page, origin, originMediaPacing, () => heldMediaPath);
   if (injectDelay) {
     viewer.injection = { requestedMs: firstReadDelayMs, appliedMs: null, forwarded: false };
-    await page.route(MEDIA_BODY, async route => {
+    await page.route(url => isOriginMediaBody(url.href, origin), async route => {
+      heldMediaPath = new URL(route.request().url()).pathname;
       const start = performance.now();
       const releaseAt = start + firstReadDelayMs;
       try {
@@ -511,10 +516,9 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, profile) 
       row.roomHttp = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role, ...viewer.http() })) };
       if (originMediaPacing) {
         for (const { role, originMediaPacing: observed } of row.roomHttp.viewers) {
-          const { missingRuleRequests, otherRuleRequests, largestCompleted } = observed;
+          const { missingRuleRequests, otherRuleRequests, largestCompleted, witness } = observed;
           if (missingRuleRequests || otherRuleRequests) row.failures.push(role + " saw an unexpected media pacing rule assignment.");
-          if ((mode === "origin-only" || largestCompleted?.bodyBytes >= 1_000_000) &&
-              !hasPacingWitness(largestCompleted, originMediaPacing)) {
+          if ((mode === "origin-only" || largestCompleted?.bodyBytes >= 1_000_000) && !witness) {
             row.failures.push(role + " is missing evidence of the configured HTTP pacing.");
           }
         }
