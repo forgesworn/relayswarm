@@ -22,6 +22,8 @@ function safeNumber(value) {
 function readWindow(window, arm, quality) {
   requireValid(positive(window?.startMs) && positive(window.endMs) && window.endMs > window.startMs &&
     Array.isArray(window.viewers) && window.viewers.length > 0, `Invalid ${arm} window`);
+  requireValid(typeof window.mediaSha256 === "string" && /^[a-f0-9]{64}$/u.test(window.mediaSha256),
+    `Expected a SHA-256 input media digest for ${arm}`);
   const durationMs = window.endMs - window.startMs;
   const viewers = new Map();
   for (const viewer of window.viewers) {
@@ -32,13 +34,14 @@ function readWindow(window, arm, quality) {
       BigInt(atTargetMs) * 1000n >= BigInt(viewerMs) * BigInt(quality.minTargetPermille), `Unusable ${arm} quality or lag witness`);
     viewers.set(viewer.role, viewer);
   }
-  return { startMs: window.startMs, endMs: window.endMs, durationMs, viewers };
+  return { startMs: window.startMs, endMs: window.endMs, durationMs, mediaSha256: window.mediaSha256, viewers };
 }
 
 function readPair(windows, quality) {
   requireValid(onlyKeys(windows, arms), "Expected origin-only and peer-first windows");
   const origin = readWindow(windows.originOnly, "originOnly", quality);
   const peer = readWindow(windows.peerFirst, "peerFirst", quality);
+  requireValid(origin.mediaSha256 === peer.mediaSha256, "Unmatched input media digest");
   requireValid(origin.durationMs === peer.durationMs && (origin.endMs <= peer.startMs || peer.endMs <= origin.startMs),
     "Playback windows must be equally long and disjoint");
   requireValid(origin.viewers.size === peer.viewers.size, "Unmatched viewer roles");

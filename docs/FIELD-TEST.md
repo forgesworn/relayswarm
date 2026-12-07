@@ -323,7 +323,6 @@ transfer in the receipts through the committed module and reports holder
 shares, request timing and buffer ahead; `--what-if 1,2,3` adds an estimate
 for other holder limits. Loopback traces test the tool only; they do not set scheduler defaults.
 
-
 ### Compare provider egress and incremental cost
 
 ```bash
@@ -331,7 +330,11 @@ node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json
 ```
 
 Use the same exact source, media, viewer roles and matched viewing experience
-for complete origin-only and peer-first room windows. Choose the displayed
+for complete origin-only and peer-first room windows. Supply the lowercase
+SHA-256 digest of the recorded or encoded input asset in each window's
+`mediaSha256`. A matching digest identifies the operator-supplied input.
+Use browser playback evidence to establish which live media was presented.
+The digest stays in the private input receipt. Choose the displayed
 resolution, minimum target share and live-lag tolerances before the run.
 Include every viewer, including seeders. Record each role's elapsed exposure
 (`viewerMs`), including startup and stalls while the viewer is present, and
@@ -365,6 +368,7 @@ This synthetic input shows a tier crossing and bundled signalling.
   "windows": {
     "originOnly": {
       "startMs": 100000000, "endMs": 101800000,
+      "mediaSha256": "08cc5e7fd4ea0dcbd6415ba3d3e4caee67bcb3a32c45c2ebbef078c42d982960",
       "viewers": [
         {"role": "seeder", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000},
         {"role": "receiver", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000}
@@ -372,6 +376,7 @@ This synthetic input shows a tier crossing and bundled signalling.
     },
     "peerFirst": {
       "startMs": 102000000, "endMs": 103800000,
+      "mediaSha256": "08cc5e7fd4ea0dcbd6415ba3d3e4caee67bcb3a32c45c2ebbef078c42d982960",
       "viewers": [
         {"role": "seeder", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000},
         {"role": "receiver", "viewerMs": 1800000, "qualitySampleMs": 1800000, "atTargetMs": 1750000, "liveLagP95Ms": 3000}

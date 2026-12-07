@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { reportFieldCost } from "../scripts/field-cost-report.mjs";
 
 const durationMs = 1800000;
+const mediaSha256 = "08cc5e7fd4ea0dcbd6415ba3d3e4caee67bcb3a32c45c2ebbef078c42d982960";
 const window = startMs => ({
-  startMs, endMs: startMs + durationMs,
+  startMs, endMs: startMs + durationMs, mediaSha256,
   viewers: ["seeder", "receiver"].map(role => ({
     role, viewerMs: durationMs, qualitySampleMs: durationMs, atTargetMs: 1750000, liveLagP95Ms: 3000,
   })),
@@ -55,6 +56,7 @@ test("matches the full room, counts unbundled egress once and prices crossed tar
     estimatedMicrosPerViewerHour: { originOnly: 500, peerFirst: 700, delta: 200 },
   });
   assert.doesNotMatch(JSON.stringify(report), /https-egress|turn-egress|meter-epoch/u);
+  assert.equal(JSON.stringify(report).includes(mediaSha256), false);
 });
 
 test("rounds cost after summing and normalises by the whole matched exposure", () => {
@@ -88,6 +90,9 @@ test("missing providers and rates are explicitly unassessed", () => {
 
 const failures = [
   ["revision", input => { input.revision = "e536132"; }, /exact source revision/u],
+  ["missing media digest", input => { delete input.windows.peerFirst.mediaSha256; }, /SHA-256 input media digest/u],
+  ["malformed media digest", input => { input.windows.originOnly.mediaSha256 = "6c61"; }, /SHA-256 input media digest/u],
+  ["different source media", input => { input.windows.peerFirst.mediaSha256 = "f".repeat(64); }, /Unmatched input media digest/u],
   ["duplicated meter", input => { input.boundaries.turn.meterId = input.boundaries.origin.meterId; }, /counted more than once/u],
   ["shared audience", input => { input.boundaries.turn.audience = "shared"; }, /exclusive provider/u],
   ["counter regression", input => { input.boundaries.origin.snapshots.peerFirst.end.egressBytes = 1; }, /counter reset/u],
