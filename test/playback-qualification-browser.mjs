@@ -373,6 +373,11 @@ async function captureViewer(viewer) {
       heldBytes: metrics?.bytes.held ?? null, steadyPeerWindow: current?.steadyPeerWindow === true,
       steadyCounters: metrics?.steadyPeerWindow ?? null, core: metrics?.core.state ?? null,
       eligibilityCounters: metrics?.peerEligibilityDiagnostics.counters ?? null,
+      peerTimeline: metrics?.mode === "peer-first" ? {
+        transport: metrics.transportDiagnostics,
+        eligibility: metrics.peerEligibilityDiagnostics,
+        requests: metrics.peerRequestDiagnostics,
+      } : null,
       warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
     };
   });
