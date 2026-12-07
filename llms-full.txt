@@ -8997,6 +8997,13 @@ difference means less observed HTTP media traffic. Check the paired playback
 quality before interpreting the difference. Version 3 receipts require a room
 sample for every completed attempt.
 
+Peer-first viewer samples include `peerTimeline` with transport, eligibility
+and request diagnostics from the active swarm. Their `atMs` values share the
+same monotonic clock, starting at swarm construction. Compare accepted channel
+opens with nearby eligibility decisions and request outcomes in that viewer.
+Each series retains up to 64 records and reports how many older records it
+dropped. Use the drop count before drawing conclusions from missing events.
+
 The hosted smoke uses `--warm-ahead both` to interleave the on and off profiles
 against one encoding, with a separate receipt for each profile and the same
 asset hash. Use `--warm-ahead off` to match the SDK and demo defaults, or
