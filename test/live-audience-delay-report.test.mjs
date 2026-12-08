@@ -234,7 +234,7 @@ test("two sustained repeats require four serial arms in reversed order on one Ch
   assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
 });
 
-test("projection comparison requires the two pinned WASM builds to drive selection", () => {
+function projectionReceipt() {
   const input = sustainedReceipt(2);
   input.kind = PROJECTION_COMPARISON_KIND;
   input.source = { commit: "b".repeat(40), dirty: false };
@@ -266,6 +266,11 @@ test("projection comparison requires the two pinned WASM builds to drive selecti
       ] } };
     }
   }
+  return input;
+}
+
+test("projection comparison requires the two pinned WASM builds to drive selection", () => {
+  const input = projectionReceipt();
   const score = () => summarizeLiveEngineComparison(input);
   const passing = score();
   assert.deepEqual(passing.execution, { ok: true, expectedArms: 4, completeArms: 4, issues: [] });
@@ -325,6 +330,60 @@ test("projection comparison requires the two pinned WASM builds to drive selecti
   candidate.droppedFrames++;
   assert.equal(score().execution.ok, true);
   assert.equal(score().sustainedOutcome, "fail");
+});
+
+test("sustained publication cohorts distinguish opening-only and later savings on the same accepted media", () => {
+  const input = projectionReceipt();
+  const bytes = 6_000_000;
+  // Sequence 7 is primed. The later UHD objects are nominally available at
+  // exactly 60 and 120 seconds, even though their publication timers run late.
+  const firstLaterId = input.media.objects.push([1, 37, bytes]) - 1;
+  const secondLaterId = input.media.objects.push([1, 67, bytes]) - 1;
+  const otherRendition = input.media.objects.push([0, 37, bytes]) - 1;
+  for (const row of input.trials) {
+    for (const viewer of row.roomHttp.viewers) {
+      const media = viewer.matchedMedia;
+      const ids = [...(viewer.role === "audience" && row.projectionPolicy === "size-scoped" ? [otherRendition] : []),
+        firstLaterId, secondLaterId];
+      for (const id of ids) {
+        media.accepted.push([id, bytes]);
+        media.http.push([id, bytes, 1]);
+        viewer.originBodyBytes += bytes;
+        viewer.originRequests++;
+      }
+      if (ids.includes(otherRendition)) {
+        media.http[1][1] -= bytes;
+        viewer.originBodyBytes -= bytes;
+      }
+      media.acceptedBefore = media.acceptedAfter = media.accepted.length;
+    }
+  }
+
+  const score = () => summarizeLiveEngineComparison(input);
+  const cohorts = result => result.comparisons[0].controls["size-scoped"].matchedOriginBodies.publicationCohorts;
+  const roleDeltas = (result, role) => cohorts(result).viewers.find(viewer => viewer.role === role).cohorts
+    .map(row => [row.startMs, row.commonObjects, row.deltaBytes]);
+  const opening = score();
+  // Keep aggregate and matched totals equal while moving savings to later media.
+  for (const row of input.trials.filter(row => row.projectionPolicy === "size-scoped")) {
+    const { http } = row.roomHttp.viewers.find(viewer => viewer.role === "audience").matchedMedia;
+    http[0][1] += 1_000_000;
+    http.find(([id]) => id === firstLaterId)[1] -= 750_000;
+    http.find(([id]) => id === secondLaterId)[1] -= 250_000;
+  }
+  const distributed = score();
+  assert.equal(opening.sustainedOutcome, "pass");
+  assert.equal(distributed.sustainedOutcome, opening.sustainedOutcome);
+  assert.equal(cohorts(distributed).timeBasis, "nominal-publication");
+  assert.deepEqual(roleDeltas(opening, "audience"), [[0, 1, -2_000_000], [60_000, 1, 0], [120_000, 1, 0], [180_000, 0, 0], [240_000, 0, 0]]);
+  assert.deepEqual(roleDeltas(distributed, "audience"),
+    [[0, 1, -1_000_000], [60_000, 1, -750_000], [120_000, 1, -250_000], [180_000, 0, 0], [240_000, 0, 0]]);
+  assert.deepEqual(roleDeltas(distributed, "donor"), [[0, 1, 0], [60_000, 1, 0], [120_000, 1, 0], [180_000, 0, 0], [240_000, 0, 0]]);
+  // A common ID outside the witnessed playlist cannot be assigned a cohort.
+  input.media.objects[secondLaterId][1] = 159;
+  const unwitnessed = score();
+  assert.equal(unwitnessed.sustainedOutcome, "pass");
+  assert.equal(cohorts(unwitnessed), null);
 });
 
 function horizonReceipt(sustained = false) {
@@ -459,6 +518,9 @@ test("sustained audience horizon verifies reversed serial arms, one Chrome and r
     ({ ...load, sequence: load.sequence + index, atEpochMs: load.atEpochMs - (119 - index) * 2000 }));
   assert.deepEqual(score().execution, { ok: true, issues: [], expectedArms: 4, completeArms: 4 });
   assert.equal(score().comparison.status, "pass");
+  const { publicationCohorts } = score().comparison.pairs[0].matched;
+  assert.equal(publicationCohorts.timeBasis, "nominal-publication");
+  assert.equal(publicationCohorts.viewers.find(viewer => viewer.role === "audience").cohorts[0].deltaBytes, -1_000_000);
   probe.dropped = 1;
   assert.equal(score().execution.ok, false);
   probe.dropped = 0;

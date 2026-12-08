@@ -5339,6 +5339,13 @@ increase verified audience peer bytes. The peer-byte comparison covers the
 audience capture as a whole. An individual projection evaluation does not
 identify which transfer supplied the bytes.
 
+The five-minute reports also break out matched HTTP body bytes for donor and
+audience in `publicationCohorts`. Each 60-second cohort groups common accepted
+objects by their nominal fixture availability, with the initial playlist in
+the first cohort. Bytes are counted through the same full-run cutoff, so
+the cohort shows which content saved HTTP traffic. Request and transfer
+timing would require separate evidence. The verdict uses the whole window.
+
 ## Publish your own media
 
 ```bash

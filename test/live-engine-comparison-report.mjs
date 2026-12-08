@@ -67,16 +67,20 @@ function novageWholePeerMedia(row, sizes) {
   return bytes <= novage.downloadedBytes ? { objects: objects.length, bytes } : null;
 }
 
-function compareLivePair(control, candidate, sizes, referenceOriginOnly) {
+function compareLivePair(control, candidate, sizes, referenceOriginOnly, sustainedMedia) {
   if (!control || !candidate) return null;
-  const matched = compareMatchedMedia(control.row.roomHttp, candidate.row.roomHttp, ROLES, sizes, { referenceOriginOnly });
+  const phase = control.arm.publication;
+  const comparablePublication = sameLivePublication(phase, candidate.arm.publication);
+  const matched = compareMatchedMedia(control.row.roomHttp, candidate.row.roomHttp, ROLES, sizes, { referenceOriginOnly,
+    ...(sustainedMedia && { nominalPublication: { media: sustainedMedia, phase: comparablePublication ? phase : null,
+      observationMs: SUSTAINED_LIVE_WINDOW_MS } }) });
   const lag = Object.fromEntries(ROLES.map(role => {
     const origin = control.arm.viewers[role].lag, peer = candidate.arm.viewers[role].lag;
     return [role, origin && peer ? { p50DifferenceMs: peer.p50Ms - origin.p50Ms, p95DifferenceMs: peer.p95Ms - origin.p95Ms } : null];
   }));
   const viewers = [...Object.values(control.arm.viewers), ...Object.values(candidate.arm.viewers)];
   return {
-    comparablePublication: sameLivePublication(control.arm.publication, candidate.arm.publication),
+    comparablePublication,
     comparableLag: Object.values(lag).every(sample => sample && Object.values(sample).every(value => Math.abs(value) <= LAG_TOLERANCE_MS)),
     lag, playbackQuality: viewers.every(viewer => viewer.quality === "pass" && viewer.targetStatus === "pass" && viewer.visibleThroughout),
     roomOriginBodyDeltaBytes: candidate.arm.roomHttp.originBodyBytes - control.arm.roomHttp.originBodyBytes,
@@ -173,7 +177,7 @@ export function summarizeLiveEngineComparison({ kind, source, media, plan, trial
     }));
     const [control, candidate] = engines;
     const controls = Object.fromEntries(engines.slice(1)
-      .map(engine => [engine, compareLivePair(arms[control], arms[engine], sizes, !projection)]));
+      .map(engine => [engine, compareLivePair(arms[control], arms[engine], sizes, !projection, sustained ? media : null)]));
     for (const [engine, result] of Object.entries(controls)) {
       if (result && result.matchedOriginBodies.status !== "complete") issues.push(`${trial}/${engine}: incomplete matched media`);
     }
