@@ -83,6 +83,23 @@ difference means less observed HTTP media traffic. Check the paired playback
 quality before interpreting the difference. Version 3 receipts require a room
 sample for every completed attempt.
 
+Version 5 adds the diagnostic `summary.matchedMedia`. For each paired role it
+compares received HTTP media bytes for the exact fixture objects accepted by
+both players. The fixture catalogue uses opaque indices for rendition, HLS
+sequence and payload size. The stock hls.js callback ledger must be complete
+and unchanged across the room sample. Chrome counts every observed body byte
+for those objects, including partial, failed and retried requests. Bytes for
+all other objects stay in the residual. A player can accept another segment
+ahead of the measured 4K horizon, so the matched-object and whole-room deltas
+can differ.
+
+An ambiguous callback, missing room, empty intersection or unmatched HTTP
+counter leaves that comparison incomplete. Older versions show the diagnostic
+as unavailable. This comparison leaves the whole-room counters and acceptance
+checks as recorded. It describes HTTP response bodies on the shared synthetic
+fixture. The matched-object difference alone establishes neither lower room
+traffic nor provider savings.
+
 Peer-first viewer samples include `peerTimeline` with transport, eligibility
 and request diagnostics from the active swarm. Their `atMs` values share the
 same monotonic clock, starting at swarm construction. Compare accepted channel

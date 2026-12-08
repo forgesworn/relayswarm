@@ -27,6 +27,18 @@ function encode({ name, width, height, bitrate }, durationSeconds) {
     "-hls_segment_filename", `${name}/segment-%05d.ts`, `${name}/index.m3u8`];
 }
 
+export function fixturePlaylistSegments(playlist) {
+  const lines = playlist.split(/\r?\n/u);
+  const sequenceTags = lines.filter(line => line.startsWith("#EXT-X-MEDIA-SEQUENCE"));
+  const first = sequenceTags.length === 0 ? 0 : Number(/^#EXT-X-MEDIA-SEQUENCE:(\d+)$/u.exec(sequenceTags[0])?.[1]);
+  const paths = lines.filter(line => line && !line.startsWith("#"));
+  if (!paths.length || sequenceTags.length > 1 || !Number.isSafeInteger(first) || !Number.isSafeInteger(first + paths.length - 1) ||
+      new Set(paths).size !== paths.length || !paths.every(path => /^segment-\d{5}\.ts$/u.test(path))) {
+    throw new Error("Invalid synthetic segment playlist.");
+  }
+  return paths.map((path, index) => ({ path, sequence: first + index }));
+}
+
 export async function createPlaybackQualificationFixture({ durationSeconds = 48, signal } = {}) {
   if (!Number.isSafeInteger(durationSeconds) || durationSeconds < 24 || durationSeconds > 120 || durationSeconds % segmentSeconds) {
     throw new RangeError("Playback fixture duration must be an even number of seconds from 24 to 120.");
@@ -43,26 +55,33 @@ export async function createPlaybackQualificationFixture({ durationSeconds = 48,
     ])].join("\n") + "\n";
     await writeFile(join(directory, manifest), master);
     sha256.update(master);
-    const encodedRenditions = [];
-    for (const rendition of renditions) {
+    const encodedRenditions = [], objects = [];
+    const objectIdsByPath = new Map(), objectIdsByFragment = new Map();
+    for (const [level, rendition] of renditions.entries()) {
       const { name } = rendition;
       await mkdir(join(directory, name));
       await run("ffmpeg", encode(rendition, durationSeconds), { cwd: directory, signal, timeout: 180000 });
       const playlist = await readFile(join(directory, name, "index.m3u8"), "utf8");
-      const segments = playlist.split("\n").filter(line => /^segment-\d{5}\.ts$/u.test(line));
+      const segments = fixturePlaylistSegments(playlist);
       if (segments.length !== durationSeconds / segmentSeconds) throw new Error(`Unexpected ${name} segment count ${segments.length}.`);
       sha256.update(playlist);
       const sizes = [];
-      for (const segment of segments) {
+      for (const { path: segment, sequence } of segments) {
         const path = join(directory, name, segment);
-        sizes.push((await stat(path)).size);
+        const { size } = await stat(path);
+        if (!Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid synthetic segment size.");
+        const id = objects.length;
+        objects.push([level, sequence, size]);
+        objectIdsByPath.set("/media/" + name + "/" + segment, id);
+        objectIdsByFragment.set(JSON.stringify(["/media/" + name + "/index.m3u8", level, sequence]), id);
+        sizes.push(size);
         for await (const bytes of createReadStream(path, { signal })) sha256.update(bytes);
       }
       encodedRenditions.push({ ...rendition, segments: segments.length, minSegmentBytes: Math.min(...sizes), maxSegmentBytes: Math.max(...sizes) });
     }
     const media = { kind: "vod", durationSeconds, segmentSeconds, frameRate, renditions: encodedRenditions,
-      sha256: sha256.digest("hex"), encoder: stdout.split("\n", 1)[0] };
-    return { directory, manifest, media, close };
+      sha256: sha256.digest("hex"), encoder: stdout.split("\n", 1)[0], objects };
+    return { directory, manifest, media, objectIdsByPath, objectIdsByFragment, close };
   } catch (error) {
     await close();
     throw error;

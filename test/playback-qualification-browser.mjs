@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
+import { projectAcceptedMedia } from "./playback-qualification-media.mjs";
 import {
   evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
 } from "./playback-qualification-report.mjs";
@@ -73,7 +74,7 @@ const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDe
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
-  v: 4,
+  v: 5,
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
   source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
@@ -178,23 +179,30 @@ function installFrameProbe({ sustained4kMs, observationMs }) {
   }, { capture: true });
 }
 
-async function measureHttp(context, page, origin, pacing, getHeldPath) {
+async function measureHttp(context, page, origin, pacing, getHeldPath, objectIdsByPath) {
   const client = await context.newCDPSession(page);
   const loads = new Map();
   const appliedRules = new Map();
-  let pacingRule;
+  let pacingRule, attributable = true;
   if (pacing) client.on("Network.requestWillBeSentExtraInfo", ({ requestId, appliedNetworkConditionsId }) => {
     if (appliedNetworkConditionsId) appliedRules.set(requestId, appliedNetworkConditionsId);
   });
-  client.on("Network.requestWillBeSent", ({ requestId, request, timestamp, wallTime }) => {
+  client.on("Network.requestWillBeSent", ({ requestId, request, timestamp, wallTime, redirectResponse }) => {
+    if (loads.has(requestId)) attributable = false;
     if (isOriginMediaBody(request.url, origin)) {
-      loads.set(requestId, { path: new URL(request.url).pathname, timestamp, requestEpochMs: wallTime * 1000,
+      const url = new URL(request.url), id = objectIdsByPath.get(url.pathname);
+      if (redirectResponse || request.method !== "GET" || id === undefined || url.search || url.hash) attributable = false;
+      loads.set(requestId, { path: url.pathname, id, timestamp, requestEpochMs: wallTime * 1000,
         responseEpochMs: null, byteOffset: null, bodyBytes: 0, complete: false, failed: false });
     }
+  });
+  client.on("Network.requestServedFromCache", ({ requestId }) => {
+    if (loads.has(requestId)) attributable = false;
   });
   client.on("Network.responseReceived", ({ requestId, response, timestamp }) => {
     const load = loads.get(requestId);
     if (!load) return;
+    if (response.fromDiskCache || response.fromServiceWorker || response.fromPrefetchCache) attributable = false;
     const responseMs = (timestamp - load.timestamp) * 1000;
     load.responseEpochMs = load.requestEpochMs + responseMs;
     if (pacing) load.responseMs = responseMs;
@@ -234,8 +242,9 @@ async function measureHttp(context, page, origin, pacing, getHeldPath) {
     assert.ok(ruleIds.length === 1 && ruleIds[0], "Chrome did not report a single media pacing rule.");
     [pacingRule] = ruleIds;
   }
-  return startEpochMs => {
+  return (startEpochMs, includeObjects = false) => {
     const rangesByPath = new Map();
+    const objects = includeObjects && attributable ? new Map() : null;
     let firstOriginRequestMs = null, firstOriginResponseMs = null;
     let originBodyBytes = 0, originIncompleteBytes = 0, originUnlocatedBodyBytes = 0, originIncompleteRequests = 0, originFailedRequests = 0;
     let pacedBodyRequests = 0, missingRuleRequests = 0, largestCompleted = null, witness = null;
@@ -254,6 +263,12 @@ async function measureHttp(context, page, origin, pacing, getHeldPath) {
       }
       if (load.byteOffset === null) originUnlocatedBodyBytes += load.bodyBytes;
       originBodyBytes += load.bodyBytes;
+      if (objects) {
+        const row = objects.get(load.id) ?? [load.id, 0, 0];
+        row[1] += load.bodyBytes;
+        row[2]++;
+        objects.set(load.id, row);
+      }
       if (!load.complete) {
         originIncompleteRequests++;
         originIncompleteBytes += load.bodyBytes;
@@ -283,6 +298,7 @@ async function measureHttp(context, page, origin, pacing, getHeldPath) {
     }
     const result = { originBodyBytes, originIncompleteBytes, originOverlappingBodyBytes, originUnlocatedBodyBytes, originRequests: loads.size,
       originIncompleteRequests, originFailedRequests, firstOriginRequestMs, firstOriginResponseMs };
+    if (includeObjects) result.matchedMedia = { http: objects ? [...objects.values()] : null };
     if (pacing) {
       const otherRuleRequests = [...appliedRules].filter(([requestId, rule]) => !loads.has(requestId) || rule !== pacingRule).length;
       result.originMediaPacing = { pacedBodyRequests, missingRuleRequests, otherRuleRequests, largestCompleted, witness };
@@ -300,7 +316,7 @@ function hasPacingWitness({ bodyBytes, firstChunkBytes, responseMs, firstDataMs,
     drainMs >= remainingBytes * 500 / downloadBytesPerSecond;
 }
 
-async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, { warmAhead, originMediaPacing }) {
+async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, { warmAhead, originMediaPacing }, fixture) {
   const { role } = viewer;
   viewer.context = await browser.newContext({ viewport: VIEWPORT });
   viewer.page = await viewer.context.newPage();
@@ -312,7 +328,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   });
   const origin = new URL(base).origin;
   let heldMediaPath = null;
-  viewer.http = await measureHttp(context, page, origin, originMediaPacing, () => heldMediaPath);
+  viewer.http = await measureHttp(context, page, origin, originMediaPacing, () => heldMediaPath, fixture.objectIdsByPath);
   if (injectDelay) {
     viewer.injection = { requestedMs: firstReadDelayMs, appliedMs: null, forwarded: false };
     await page.route(url => isOriginMediaBody(url.href, origin), async route => {
@@ -467,6 +483,27 @@ async function closeViewer(viewer, failures) {
   }
 }
 
+async function captureRoomHttp(viewers, fixture) {
+  const capture = (viewer, withFragments) => viewer.page?.evaluate(include => {
+    const player = window.relaySwarmDemo?.report()?.player;
+    if (!player) return null;
+    return { count: player.fragmentsLoaded, timeOrigin: performance.timeOrigin, ...(include && { fragments: player.fragments }) };
+  }, withFragments).catch(() => null);
+  // The document and its monotonically increasing callback count must stay
+  // unchanged across the synchronous CDP sample, even if a page reloads.
+  const before = await Promise.all(viewers.map(viewer => capture(viewer, true)));
+  const room = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role, ...viewer.http(undefined, true) })) };
+  const after = await Promise.all(viewers.map(viewer => capture(viewer, false)));
+  for (const [index, viewer] of room.viewers.entries()) {
+    Object.assign(viewer.matchedMedia, {
+      acceptedBefore: before[index]?.count ?? null,
+      acceptedAfter: after[index]?.count ?? null,
+      accepted: projectAcceptedMedia(before[index], after[index], fixture),
+    });
+  }
+  return room;
+}
+
 async function runTrial(browser, fixture, regime, mode, trial, signal, profile) {
   const row = { trial, regime: regime.id, mode, viewers: [], failures: [] };
   const { warmAhead, originMediaPacing } = profile;
@@ -476,7 +513,7 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, profile) 
   try {
     server = await startDemoServer({ mediaDir: fixture.directory, manifest: fixture.manifest, playbackQualification: true,
       iceServers: [], pieceCommitments: true });
-    const setup = await Promise.allSettled(viewers.map(viewer => prepareViewer(browser, viewer, mode, server.base, regime.id === "delayed-first-read", signal, profile)));
+    const setup = await Promise.allSettled(viewers.map(viewer => prepareViewer(browser, viewer, mode, server.base, regime.id === "delayed-first-read", signal, profile, fixture)));
     for (const result of setup) if (result.status === "rejected") row.failures.push("Viewer setup: " + result.reason.message);
     if (!row.failures.length) {
       const observed = viewer => {
@@ -513,7 +550,7 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, profile) 
   } finally {
     await Promise.all(operations);
     if (viewers.every(viewer => viewer.http)) {
-      row.roomHttp = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role, ...viewer.http() })) };
+      row.roomHttp = await captureRoomHttp(viewers, fixture);
       if (originMediaPacing) {
         for (const { role, originMediaPacing: observed } of row.roomHttp.viewers) {
           const { missingRuleRequests, otherRuleRequests, largestCompleted, witness } = observed;

@@ -1,3 +1,5 @@
+import { compareMatchedMedia, matchedMediaCatalogue } from "./playback-qualification-media.mjs";
+
 export const PLAYBACK_MODES = Object.freeze([
   "origin-only",
   "peer-first-steady-off",
@@ -153,7 +155,7 @@ function roleCohort({ id, healthyStart, sharingRoles }, role, samples, expected,
 
 // A loopback manifest defines every expected attempt and role before playback.
 // A receipt keeps the raw records. This summary pairs them without reusing samples from a failed attempt or a retry.
-export function summarizePlaybackQualification({ v, plan, trials, failures }) {
+export function summarizePlaybackQualification({ v, media, plan, trials, failures }) {
   const targets = validatePlan(plan);
   const issues = [];
   const attemptsByKey = new Map();
@@ -175,6 +177,7 @@ export function summarizePlaybackQualification({ v, plan, trials, failures }) {
 
   const samplesByKey = new Map();
   const roomSamplesByKey = new Map();
+  const matchedRooms = new Map();
   let completeAttempts = 0;
   for (const regime of plan.regimes) {
     for (const mode of PLAYBACK_MODES) {
@@ -227,7 +230,10 @@ export function summarizePlaybackQualification({ v, plan, trials, failures }) {
         if (v >= 3 && !roomSample) issues.push(`${id}: incomplete room HTTP sample`);
         if (issues.length !== issuesBefore) continue;
         for (const [role, values] of attemptSamples) samplesByKey.set(key(trial, regime.id, mode, role), values);
-        if (roomSample) roomSamplesByKey.set(id, roomSample);
+        if (roomSample) {
+          roomSamplesByKey.set(id, roomSample);
+          if (v >= 5) matchedRooms.set(id, roomHttp);
+        }
         completeAttempts++;
       }
     }
@@ -244,6 +250,17 @@ export function summarizePlaybackQualification({ v, plan, trials, failures }) {
     return { regime: id, metrics, againstOrigin };
   });
 
+  const matchedMedia = { status: "unavailable" };
+  if (v >= 5) {
+    const sizes = matchedMediaCatalogue(media);
+    const comparisons = plan.regimes.flatMap(({ id: regime, roles }) => Array.from({ length: plan.repeats }, (_, index) => {
+      const trial = index + 1, reference = matchedRooms.get(key(trial, regime, ORIGIN));
+      return [STEADY_OFF, STEADY_ON].map(mode => ({ trial, regime, mode, ...compareMatchedMedia(
+        reference, matchedRooms.get(key(trial, regime, mode)), roles, sizes) }));
+    }).flat());
+    Object.assign(matchedMedia, { status: comparisons.every(row => row.status === "complete") ? "complete" : "incomplete", comparisons });
+  }
+
   return {
     profile: plan.profile,
     thresholds: { ...targets, minimumRepetitions: MIN_PAIRED_REPETITIONS, minVerifiedPeerShare: MIN_PEER_SHARE,
@@ -252,6 +269,7 @@ export function summarizePlaybackQualification({ v, plan, trials, failures }) {
     acceptance: { product: "not-assessed", servingCost: "not-assessed", reason: "Loopback playback and payload measurements do not measure physical devices, public paths, wire egress or cost." },
     cohorts,
     rooms,
+    matchedMedia,
   };
 }
 
