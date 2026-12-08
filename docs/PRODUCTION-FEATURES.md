@@ -137,6 +137,11 @@ fallback. Redirects are refused. Exact size and SHA-256 are checked before
 bytes are returned or a new output file is published. Cancellation does not
 start fallback, and existing output files are never replaced.
 
+The HyperDHT transport requires Node-API 10. On Node 22.13, a receiver
+with a trusted origin URL can still use verified HTTP fallback. Seeders and
+peer-only requests require a runtime with Node-API 10, such as Node 22.14 or
+Node 24.
+
 Connections require the expected Noise key and acknowledged handshake writes
 within one connection deadline. Final completion checks the absolute transfer
 deadline even when synchronous work delays an abort timer. Discovery accepts
