@@ -143,21 +143,38 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   assert.equal(score().execution.ok, false);
 });
 
-test("sustained engine comparison requires the complete capped pair and scores playback and savings separately", () => {
-  const input = receiptWithMatchedMedia(1, SUSTAINED_LIVE_WINDOW_MS);
-  const [, relayswarm] = input.trials;
-  const origin = { ...structuredClone(relayswarm), engine: "origin" };
-  Object.assign(relayswarm, { engine: "relayswarm" });
+function sustainedReceipt(repeats = 1) {
+  const input = receiptWithMatchedMedia(repeats, SUSTAINED_LIVE_WINDOW_MS);
   input.plan = { ...input.plan, sustained: true, profile: "equal-peer-egress", engines: ["origin", "relayswarm"] };
-  input.trials = [origin, relayswarm];
-  for (const row of input.trials) for (const viewer of row.viewers) viewer.visibleThroughout = true;
-  origin.egress = capReceipt(origin, false);
-  relayswarm.egress = capReceipt(relayswarm, true);
-  for (const viewer of origin.viewers) viewer.verifiedPeerBytes = 0;
-  const originAudience = origin.roomHttp.viewers.find(viewer => viewer.role === "audience");
-  originAudience.matchedMedia.http[0][1] += 4_000_000;
-  originAudience.originBodyBytes += 4_000_000;
+  input.trials = input.trials.filter(row => row.delaySeconds === 3).flatMap(relayswarm => {
+    const origin = { ...structuredClone(relayswarm), engine: "origin" };
+    relayswarm.engine = "relayswarm";
+    const originAudience = origin.roomHttp.viewers.find(viewer => viewer.role === "audience");
+    originAudience.matchedMedia.http[0][1] += 4_000_000;
+    originAudience.originBodyBytes += 4_000_000;
+    return relayswarm.trial % 2 ? [origin, relayswarm] : [relayswarm, origin];
+  });
+  const first = input.trials[0].publication.publicationEpochMs;
+  for (const [index, row] of input.trials.entries()) {
+    const peerRoom = row.engine === "relayswarm";
+    const offsetMs = first + index * (SUSTAINED_LIVE_WINDOW_MS + 1000) - row.publication.publicationEpochMs;
+    row.publication.publicationEpochMs += offsetMs;
+    row.cutoffEpochMs += offsetMs;
+    for (const tick of row.publication.timeline) tick.atEpochMs += offsetMs;
+    for (const viewer of row.viewers) {
+      viewer.visibleThroughout = true;
+      viewer.firstFrameEpochMs += offsetMs;
+      for (const sample of viewer.liveLagSamples) sample.atEpochMs += offsetMs;
+      if (!peerRoom) viewer.verifiedPeerBytes = 0;
+    }
+    row.egress = capReceipt(row, peerRoom);
+  }
+  return input;
+}
 
+test("sustained engine comparison requires the complete capped pair and scores playback and savings separately", () => {
+  const input = sustainedReceipt();
+  const [, relayswarm] = input.trials;
   const score = () => summarizeLiveEngineComparison(input);
   const passing = score();
   assert.deepEqual(passing.execution, { ok: true, expectedArms: 2, completeArms: 2, issues: [] });
@@ -177,6 +194,36 @@ test("sustained engine comparison requires the complete capped pair and scores p
   input.trials.pop();
   input.plan.observationMs = WINDOW_MS;
   assert.equal(score().sustainedOutcome, "incomplete");
+});
+
+test("two sustained repeats require four serial arms in reversed order on one Chrome build", () => {
+  const input = sustainedReceipt(2);
+  const [, , secondPeer, secondOrigin] = input.trials;
+  const score = () => summarizeLiveEngineComparison(input);
+  const passing = score();
+  assert.deepEqual(passing.execution, { ok: true, expectedArms: 4, completeArms: 4, issues: [] });
+  assert.equal(passing.sustainedOutcome, "pass");
+  assert.deepEqual(passing.comparisons.map(pair => pair.sustainedOutcome), ["pass", "pass"]);
+
+  secondPeer.viewers[1].droppedFrames++;
+  assert.equal(score().execution.ok, true);
+  assert.deepEqual(score().comparisons.map(pair => pair.sustainedOutcome), ["pass", "fail"]);
+  assert.equal(score().sustainedOutcome, "fail");
+  secondPeer.viewers[1].droppedFrames--;
+
+  input.trials.pop();
+  assert.equal(score().sustainedOutcome, "incomplete");
+  input.trials.push(secondOrigin);
+
+  for (const row of [secondPeer, secondOrigin]) row.egress.browserVersions = { donor: "159.0", audience: "159.0" };
+  assert.match(score().execution.issues.join("\n"), /different Chrome builds across repeats/u);
+  for (const row of [secondPeer, secondOrigin]) row.egress.browserVersions = { donor: "158.0", audience: "158.0" };
+
+  input.trials.splice(2, 2, secondOrigin, secondPeer);
+  assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+  input.trials.splice(2, 2, secondPeer, secondOrigin);
+  input.trials[1].cutoffEpochMs = secondPeer.publication.publicationEpochMs + 1;
+  assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
 });
 
 function horizonReceipt() {

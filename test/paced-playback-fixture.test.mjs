@@ -2,15 +2,47 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { verifySegmentCommitment } from "../src/browser/segment-commitment.mjs";
 import { createHlsPublisher } from "../src/hls-publisher.mjs";
-import { fixturePlaylistSegments } from "./playback-qualification-fixture.mjs";
+import { createPlaybackQualificationFixture, fixturePlaylistSegments } from "./playback-qualification-fixture.mjs";
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+
+test("qualification uses one explicit encoder for version and both renditions and records its digest", {
+  skip: process.platform === "win32",
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "relayswarm-encoder-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const executable = join(directory, "fixture ffmpeg.mjs");
+  const script = `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+if (process.argv[2] === "-version") {
+  console.log("ffmpeg version fixture-custom");
+} else {
+  const [segmentTemplate, playlist] = process.argv.slice(-2);
+  const lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:2"];
+  for (let index = 0; index < 12; index++) {
+    const path = segmentTemplate.replace("%05d", String(index).padStart(5, "0"));
+    writeFileSync(path, "custom encoder: " + path);
+    lines.push("#EXTINF:2,", path.split("/").at(-1));
+  }
+  writeFileSync(playlist, lines.join("\\n") + "\\n");
+}
+`;
+  await writeFile(executable, script, { mode: 0o700 });
+  const fixture = await createPlaybackQualificationFixture({ durationSeconds: 24, ffmpegPath: relative(process.cwd(), executable) });
+  t.after(() => fixture.close());
+  assert.equal(fixture.media.encoder, "ffmpeg version fixture-custom");
+  assert.equal(fixture.media.encoderBinarySha256, digest(script));
+  for (const name of ["hd", "uhd"]) {
+    const path = name + "/segment-00000.ts";
+    assert.equal(await readFile(join(fixture.directory, path), "utf8"), "custom encoder: " + path);
+  }
+});
 
 test("the paced fixture exposes and signs only media in its advancing playlists", async t => {
   const directory = await mkdtemp(join(tmpdir(), "relayswarm-paced-test-"));

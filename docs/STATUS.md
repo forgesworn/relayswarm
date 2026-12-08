@@ -128,6 +128,13 @@ prerelease of 21 October 2026, including failures recorded then, is in
   plain HLS. RelaySwarm's donor dropped three frames and its audience dropped
   one. Plain HLS dropped zero, so the strict playback gate failed.
   [Hosted five-minute run and receipt](https://github.com/forgesworn/relayswarm/actions/runs/48093925608)
+- **Instrumented five-minute repeat.** A second hosted pair on clean
+  `2ea9379` passed the strict gate. Lag percentiles differed by at most 20 ms.
+  Both arms rendered 99.23–99.58% visible UHD with zero dropped frames, stalls
+  or fatal errors. RelaySwarm used 2,654,208 B less matched and whole-room
+  origin traffic (0.13%). The two five-minute runs used Ubuntu FFmpeg
+  6.1.1-3ubuntu5 but ran on different hosts and used different media digests.
+  [Hosted frame timing receipt](https://github.com/forgesworn/relayswarm/actions/runs/48097228647)
 
 These runs use synthetic media and a single hosted machine per run. Physical devices,
 public NAT paths, sustained field rooms and provider egress remain under the
