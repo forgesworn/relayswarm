@@ -11,7 +11,7 @@ const readyTimeoutMs = 10_000;
 
 // Serialized into the loopback page by esbuild. All measured times use the
 // same renderer's monotonic clock. Compilation and payload creation are outside.
-async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain }) {
+async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill }) {
   const check = (condition, reason) => { if (!condition) throw new Error(reason); };
   const source = Uint8Array.from({ length: bytesLength }, (_, index) => (index * 31 + 7) & 255);
   const pcs = [new RTCPeerConnection({ iceServers: [] }), new RTCPeerConnection({ iceServers: [] })];
@@ -93,6 +93,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     let drain, recordLowRefill;
     if (traceDrain) {
       const sender = { queuedBinaryBytes: 0, lastEnqueueMs: null, lastEnqueueBufferedBytes: null,
+        peakBufferedAfterBinaryBytes: 0,
         lowEvents: 0, lastLowMs: null, lastLowBufferedBytes: null, lowEventsWithRefill: 0,
         lastLowRefillMs: null };
       const recipient = { deliveredBinaryBytes: 0, lastBinaryMs: null, maxBinaryGapMs: null };
@@ -104,6 +105,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
         sender.queuedBinaryBytes += data.byteLength;
         sender.lastEnqueueMs = performance.now() - requestAt;
         sender.lastEnqueueBufferedBytes = donorChannel.bufferedAmount;
+        sender.peakBufferedAfterBinaryBytes = Math.max(sender.peakBufferedAfterBinaryBytes, sender.lastEnqueueBufferedBytes);
       };
       donorChannel.addEventListener("bufferedamountlow", () => {
         sender.lowEvents++;
@@ -143,6 +145,11 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     receiver = cores[1].peerLink({ pubkey: "holder", pc: recipientPC, channel: recipientChannel,
       maxSegmentBytes: source.length, onClose });
     check([holder, receiver].every(link => link.kind === "wasm" && !link.closed), "WASM peer links did not initialise");
+    // The experiment changes only the native wakeup threshold. CorePeerLink
+    // sets the normal threshold in its constructor, before any upload starts.
+    if (earlierRefill) donorChannel.bufferedAmountLowThreshold = 96 * 1024;
+    const senderLowThresholdBytes = donorChannel.bufferedAmountLowThreshold;
+    check(senderLowThresholdBytes === (earlierRefill ? 96 : 32) * 1024, "Unexpected native sender low-buffer threshold");
 
     const controller = new AbortController();
     let report, drainTrace;
@@ -174,7 +181,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     await Promise.all(pcs.map(checkPath));
     check(!failures.length, failures.join(", "));
     const deadlineMet = verified && requestMs <= deadlineMs;
-    const sample = { readyMs, requestMs, verifiedBytes: deadlineMet ? source.length : 0, deadlineMet };
+    const sample = { readyMs, requestMs, verifiedBytes: deadlineMet ? source.length : 0, deadlineMet, senderLowThresholdBytes };
     if (traceDrain) {
       check(drainTrace && drainTrace.sender.queuedBinaryBytes <= source.length &&
         drainTrace.receiver.deliveredBinaryBytes <= drainTrace.sender.queuedBinaryBytes &&
@@ -252,7 +259,7 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
     assert.deepEqual(pageErrors, []);
     return {
       version: browser.version(),
-      async sample(bytesLength, sha256, deadlineMs) {
+      async sample(bytesLength, sha256, deadlineMs, { earlierRefill = false } = {}) {
         assert.ok(!closing && !active, "Browser samples must run serially in the open fixture");
         assert.ok(Number.isSafeInteger(bytesLength) && bytesLength > 0, "Invalid object size");
         assert.match(sha256, /^[a-f0-9]{64}$/u);
@@ -260,7 +267,7 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
         active = true;
         try {
           const result = await bounded(page.evaluate(input => window.sampleObjectBenchmark(input),
-            { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain }), readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
+            { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill }), readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
           assert.deepEqual(pageErrors, []);
           return result;
         } catch (error) {

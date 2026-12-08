@@ -9165,6 +9165,44 @@ during the transfer and credited zero bytes. The trace cannot identify why
 Chrome's native queue stayed above its low threshold. A separate 55 ms
 control delivered 1,835,008 B and also credited zero bytes.
 
+### Chrome low-buffer threshold comparison
+
+Run `node scripts/bench-loopback-object.mjs --compare-chrome-drain --samples 30`
+to compare 32 KiB (stock) and 96 KiB (earlier notification) on fresh Chrome
+channels. Each arm uses the same committed WASM, object, independent SHA-256
+and request deadline. The arm order alternates. The fixture reads back the
+sender threshold for every sample and checks for nominated UDP host
+candidates at both endpoints after the timed interval.
+
+The experiment changes when Chrome can notify the sender to refill. The
+WASM still uses a 128 KiB high-water mark and sends 16 KiB chunks. Add
+`--trace-chrome-drain` in a separate run to observe the number of refills
+and peak queued bytes immediately after a binary send. The trace measures
+sender queue depth while sending and at request settlement.
+
+On 8 December 2026, the untraced run on the Apple M1 used Chrome
+158.0.8127.108 and Node 24.21.0. Each arm had 30 attempts per size at the
+3,000 ms request deadline.
+
+| Object | On time at 32 KiB | On time at 96 KiB | Successful request p90, 32 / 96 KiB |
+|---|---:|---:|---:|
+| 200,000 B | 30/30 | 30/30 | 16.6 / 16.1 ms |
+| 670,000 B | 30/30 | 30/30 | 30.7 / 35.2 ms |
+| 6 MiB | 29/30 | 29/30 | 819.1 / 694.7 ms |
+
+Each 6 MiB arm credited 182,452,224 B. The 32 and 96 KiB misses delivered
+4,669,440 B and 5,439,488 B, respectively, and each earned zero verified
+byte credit. A separate 1 ms control credited zero verified bytes in both
+arms at all three sizes.
+
+In a separate traced run, both arms met all 90 deadlines. The 6 MiB
+transfers averaged 45.5 refills from native events at 32 KiB and 48.5 at
+96 KiB. Peak queue depth after a binary send was 147,490 B in both arms.
+The 6 MiB p90 was 261.3 ms at 32 KiB and 308.8 ms at 96 KiB. The higher
+threshold produced no additional timely verified bytes in either run,
+and the p90 moved in opposite directions. These measurements leave the
+shipping threshold at 32 KiB.
+
 ## 4K playback qualification
 
 Generate one synthetic H.264/AAC HLS asset with 720p and 2160p renditions, then

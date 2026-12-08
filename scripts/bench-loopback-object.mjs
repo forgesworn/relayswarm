@@ -15,6 +15,7 @@ import { openQuicObjectBenchmark } from "./bench-loopback-quic.mjs";
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
   "quic-binary": { type: "string" },
+  "compare-chrome-drain": { type: "boolean" },
   "trace-chrome-drain": { type: "boolean" },
   samples: { type: "string", default: "10" },
   "deadline-ms": { type: "string", default: "3000" },
@@ -27,6 +28,8 @@ function integer(value, name, max) {
 
 const samples = integer(values.samples, "--samples", 30);
 const deadlineMs = integer(values["deadline-ms"], "--deadline-ms", 30_000);
+const compareChromeDrain = values["compare-chrome-drain"];
+assert(!(compareChromeDrain && values["quic-binary"]), "--compare-chrome-drain compares Chrome arms only");
 const require = createRequire(import.meta.url);
 const localAddresses = new Set(Object.values(networkInterfaces()).flat().map(({ address }) => address));
 const sizes = [200_000, 670_000, 6 * 1024 * 1024];
@@ -101,17 +104,19 @@ function summarise(rows) {
 let quic, native, browser;
 try {
   if (values["quic-binary"]) quic = await openQuicObjectBenchmark(values["quic-binary"]);
-  native = await openNativeBenchmark();
+  if (!compareChromeDrain) native = await openNativeBenchmark();
   browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: values["trace-chrome-drain"] });
   const measurements = [];
   for (const size of sizes) {
     const bytes = Buffer.alloc(size);
     for (let index = 0; index < size; index++) bytes[index] = (index * 31 + 7) & 255;
     const sha256 = sha256Hex(bytes);
-    const modes = [
-      { name: "chromeWebRtc", measure: () => browser.sample(size, sha256, deadlineMs), rows: [] },
-      { name: "hyperDht", measure: () => native.sample(bytes, sha256), rows: [] },
-    ];
+    const modes = [{ name: "chromeWebRtc", measure: () => browser.sample(size, sha256, deadlineMs), rows: [] }];
+    if (compareChromeDrain) {
+      modes.push({ name: "chromeEarlierRefill", measure: () => browser.sample(size, sha256, deadlineMs, { earlierRefill: true }), rows: [] });
+    } else {
+      modes.push({ name: "hyperDht", measure: () => native.sample(bytes, sha256), rows: [] });
+    }
     if (quic) modes.push({ name: "nativeQuic", measure: () => quic.sample(size, sha256, deadlineMs), rows: [] });
     for (let index = 0; index < samples; index++) {
       // Each transport runs first once per cycle.
@@ -134,7 +139,7 @@ try {
     node: process.version,
     host: { platform: process.platform, arch: process.arch },
     chrome: browser.version,
-    hyperDht: require("hyperdht/package.json").version,
+    ...(native ? { hyperDht: require("hyperdht/package.json").version } : {}),
     ...(quic ? { nativeQuic: { implementation: "quic-go", version: quic.version, goVersion: quic.goVersion } } : {}),
     scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
     measurements,
