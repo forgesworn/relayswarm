@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import WebSocket from "ws";
 import { build } from "esbuild";
+import Hls from "hls.js";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
@@ -452,11 +453,24 @@ test("fixed page assets are encoded once, revalidate by strong ETag and keep sec
   t.after(() => agent.destroy());
   const wire = (path, options) => bufferedRoundtrip(demo.base, agent, path, options);
   const secured = (reply) => { assert.ok(reply.headers["content-security-policy"].includes("default-src 'self'")); assert.equal(reply.headers["x-content-type-options"], "nosniff"); assert.equal(reply.headers["referrer-policy"], "no-referrer"); };
-  for (const path of ["/", "/style.css", "/client.js", "/relayswarm-core.wasm"]) {
+  const workerPath = `/hls-transmuxer-${Hls.version}.js`;
+  for (const path of ["/", "/style.css", "/client.js", "/relayswarm-core.wasm", workerPath]) {
     const identity = await wire(path);
     assert.equal(identity.status, 200); assert.equal(identity.headers["content-encoding"], undefined); secured(identity);
     assert.equal(identity.headers["cache-control"], "no-cache"); assert.equal(identity.headers.vary, "accept-encoding");
     assert.match(identity.headers.etag, /^"[A-Za-z0-9_-]{43}"$/u);
+    if (path === "/" || path === workerPath) assert.match(identity.headers["content-security-policy"], /(?:^|; )worker-src 'self' blob:;/u);
+    if (path === workerPath) {
+      const workerUrl = new URL(import.meta.resolve("hls.js/dist/hls.worker.js"));
+      const installedWorker = await readFile(workerUrl);
+      assert.equal(identity.headers["content-type"], "text/javascript; charset=utf-8");
+      exactBufferedReply(identity, 200, installedWorker);
+      const licensePath = `/hls-transmuxer-${Hls.version}.LICENSE.txt`;
+      assert.equal(identity.headers.link, `<${licensePath}>; rel="license"`);
+      const license = await wire(licensePath);
+      assert.equal(license.headers["content-type"], "text/plain; charset=utf-8");
+      exactBufferedReply(license, 200, await readFile(new URL("../LICENSE", workerUrl)));
+    }
     const tags = new Set([identity.headers.etag]);
     for (const [coding, decode] of [["br", brotliDecompressSync], ["gzip", gunzipSync]]) {
       const headers = { "accept-encoding": `identity;q=0.5, ${coding}` }, reply = await wire(path, { headers });
@@ -475,6 +489,7 @@ test("fixed page assets are encoded once, revalidate by strong ETag and keep sec
     assert.equal(tags.size, 3);
     assert.equal((await wire(path, { headers: { "if-none-match": identity.headers.etag } })).status, 304);
   }
+  for (const path of ["/hls-transmuxer.js", "/hls-transmuxer-0.0.0.js"]) assert.equal((await wire(path)).status, 404);
   for (const path of ["/session.json", "/delivery-policy.json", "/media/shared.ts"]) {
     const reply = await wire(path, { headers: { "accept-encoding": "br, gzip", "if-none-match": "*" } });
     assert.equal(reply.status, 200); assert.equal(reply.headers["cache-control"], "no-store"); secured(reply);

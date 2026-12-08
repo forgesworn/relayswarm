@@ -5,9 +5,11 @@ import assert from "node:assert/strict";
 import { parseArgs } from "node:util";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import Hls from "hls.js";
 import { chromium } from "playwright-core";
 import { createMediaFixture } from "../demo/media-fixture.mjs";
 import { startDemoServer } from "../demo/server.mjs";
+import { observeTransmux, verifyTransmux } from "./support/hls-transmux-browser.mjs";
 
 const { values } = parseArgs({ options: { chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, resultsDir: { type: "string", default: "artifacts/playback" } } });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -20,7 +22,9 @@ try {
   demo = await startDemoServer({ mediaDir: fixture.directory, iceServers: [] });
   browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: ["--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
   receipt.shape.browserVersion = browser.version();
-  async function viewer(name, { mode = "peer-first", upload = false, level = 0 } = {}) {
+  const workerPath = `/hls-transmuxer-${Hls.version}.js`;
+  receipt.transmux = { workerPath, worker: {}, inlineRecovery: {} };
+  async function viewer(name, { mode = "peer-first", upload = false, level = 0, transmux = null, abortWorkerAsset = false } = {}) {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await context.newPage();
     const network = { mediaRequests: 0, rangedRequests: 0, fullRequests: 0, rangeFailures: 0 };
@@ -31,6 +35,7 @@ try {
       network.mediaRequests++; if (request.headers().range) network.rangedRequests++; else network.fullRequests++;
     });
     page.on("response", (response) => { if (response.request().headers().range && response.status() !== 206) network.rangeFailures++; });
+    if (transmux) await observeTransmux(page, context, demo.base + workerPath, abortWorkerAsset, transmux);
     await page.goto(demo.base);
     await page.waitForFunction(() => window.relaySwarmDemo?.ready());
     // This permission is a loopback harness accommodation only. The actual
@@ -49,7 +54,7 @@ try {
   await viewer("low-seeder", { upload: true, level: 0 });
   await viewer("high-seeder", { upload: true, level: 1 });
   await sleep(4500);
-  const baseline = await viewer("baseline", { mode: "off" });
+  const baseline = await viewer("baseline", { mode: "off", transmux: receipt.transmux.worker });
   const consumer = await viewer("consumer");
   await consumer.page.waitForFunction(() => window.relaySwarmDemo.report().current.metrics.peers.connected > 0);
   const checkpoint = async (name) => {
@@ -63,13 +68,14 @@ try {
   const verifiedPeerLevel = async (level, afterMs = -1) => {
     const started = Date.now();
     await consumer.page.waitForFunction(({ level, afterMs }) => window.relaySwarmDemo.report().player.fragments.some((frag) =>
-      frag.level === level && frag.atMs > afterMs && frag.source === "peer" && frag.statsLoaded === frag.size && frag.loadingMs > 0),
+      frag.level === level && frag.atMs > afterMs && frag.source === "peer" && frag.statsLoaded === frag.size && frag.size > 0 && frag.loadingMs > 0),
     { level, afterMs }, { timeout: 20000 });
     const report = await consumer.page.evaluate(() => window.relaySwarmDemo.report());
     const fragment = report.player.fragments.find((frag) => frag.level === level && frag.atMs > afterMs && frag.source === "peer");
     (receipt.verifiedQualityCheckpoints ??= []).push({ level, afterMs, waitedMs: Date.now() - started, fragment });
   };
   await sleep(5000); await verifiedPeerLevel(0); await checkpoint("initial-low-rendition");
+  await verifyTransmux(baseline.page, receipt.transmux.worker, false);
   const qualityChangeAtMs = await consumer.page.evaluate(() => window.relaySwarmDemo.report().durationMs);
   for (const viewer of [baseline, consumer]) await viewer.page.locator("#quality").selectOption("1");
   // The seeder's bounded cache can already have evicted the early high-quality
@@ -97,7 +103,7 @@ try {
   const peerFragments = beforeKill.player.fragments.filter((frag) => frag.source === "peer");
   assert.ok(peerFragments.some((frag) => frag.level === 0) && peerFragments.some((frag) => frag.level === 1), "peer delivery did not cover both renditions");
   assert.ok(peerFragments.some((frag) => frag.discontinuity === 1), "no peer fragment crossed the timestamp reset");
-  assert.ok(peerFragments.every((frag) => frag.statsLoaded === frag.size && frag.loadingMs > 0), "hls.js retained incomplete statistics for peer delivery");
+  assert.ok(peerFragments.every((frag) => frag.statsLoaded === frag.size && frag.size === frag.rangeEnd - frag.rangeStart && frag.loadingMs > 0), "hls.js retained incomplete statistics for peer delivery");
   assert.ok(consumer.network.mediaRequests < beforeKill.player.fragmentsLoaded, "peer delivery did not displace HTTP requests");
   await consumer.page.locator("#kill").click();
   await sleep(3500);
@@ -131,10 +137,20 @@ try {
   assert.ok(measured.startupMs <= reference.startupMs + 2000, "peer mode added more than two seconds to startup");
   assert.ok(measured.seeks >= 2 && measured.seekRecoveryMs.length >= 2, "seek recovery was not recorded");
   assert.ok(measured.seekRecoveryMs.slice(-2).every((time, index) => time <= reference.seekRecoveryMs.slice(-2)[index] + 2000), "peer mode added more than two seconds to a seek recovery");
+  await Promise.all(pages.map(({ page }) => page.context().close()));
+  const recovered = await viewer("worker-asset-failure", { mode: "off", transmux: receipt.transmux.inlineRecovery, abortWorkerAsset: true });
+  await verifyTransmux(recovered.page, receipt.transmux.inlineRecovery, true);
+  receipt.viewers.push({ name: recovered.name, network: recovered.network, receipt: await recovered.page.evaluate(() => window.relaySwarmDemo.report()) });
   for (const viewer of receipt.viewers) { assert.equal(viewer.network.fullRequests, 0, "entire shared media file was downloaded"); assert.equal(viewer.network.rangeFailures, 0, "HTTP range did not return 206"); }
   assert.equal(pageErrors.length, 0, "uncaught page errors");
   receipt.ok = true;
-} catch (error) { receipt.failures.push(error.stack || error.message); if (pages.length) receipt.viewers = await Promise.all(pages.map(async ({ name, page, network }) => ({ name, network, receipt: await page.evaluate(() => window.relaySwarmDemo.report()).catch(() => null) }))); }
+} catch (error) {
+  receipt.failures.push(error.stack || error.message);
+  const sampled = new Set(receipt.viewers?.map(({ name }) => name));
+  const pending = pages.filter(({ name }) => !sampled.has(name));
+  receipt.viewers = [...(receipt.viewers ?? []), ...await Promise.all(pending.map(async ({ name, page, network }) =>
+    ({ name, network, receipt: await page.evaluate(() => window.relaySwarmDemo.report()).catch(() => null) })))];
+}
 finally {
   receipt.pageErrors = pageErrors;
   await mkdir(values.resultsDir, { recursive: true });

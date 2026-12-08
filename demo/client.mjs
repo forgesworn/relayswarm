@@ -25,6 +25,14 @@ const startedAt = new Date().toISOString(), clockStart = performance.now();
 const elapsed = () => Math.round(performance.now() - clockStart);
 const push = (list, value, cap = 256) => { list.push(value); if (list.length > cap) list.shift(); };
 const bytes = (amount) => amount < 1000 ? `${amount} B` : amount < 1e6 ? `${(amount / 1000).toFixed(1)} kB` : `${(amount / 1e6).toFixed(1)} MB`;
+function fragmentPayloadBytes(payload, loaded) {
+  const size = payload.byteLength;
+  if (size > 0 || !Number.isSafeInteger(loaded) || loaded <= 0) return size;
+  // After ownership passes to the worker, recover the size from the loader's stats.
+  if (payload.detached !== undefined) return payload.detached ? loaded : 0;
+  try { payload.slice(0, 0); return 0; }
+  catch { return loaded; }
+}
 const player = { engine: "pending", firstPlayingAtMs: null, startupMs: null, stalls: 0, stallMs: 0, seeks: 0, seekRecoveryMs: [], fatalErrors: 0, errors: {}, fragmentsLoaded: 0, fragments: [], levelChanges: [], errorRecords: [], nativeErrors: [], resumeAttempts: 0, resumeRecords: [] };
 const network = { originMediaRequests: 0, encodedOriginMediaBytes: 0, transferOriginMediaBytes: 0 };
 const sessions = [], snapshots = [];
@@ -286,6 +294,7 @@ function mountPlayer({ reloadNative = false } = {}) {
         ErrorController: Hls.DefaultConfig.errorController, errorEvent: Hls.Events.ERROR,
         current: () => hls === mountedHls && document.visibilityState === "visible", live: () => mountedHls?.latestLevelDetails?.live === true });
       hls = mountedHls = new Hls({ ...(session.mediaCapabilities?.parts === true ? {} : { liveSyncDurationCount: 4 }), maxBufferLength: 20, maxMaxBufferLength: 30,
+        workerPath: `/hls-transmuxer-${Hls.version}.js`,
         playlistLoadPolicy: playlistRetry.loadPolicy, pLoader: playlistRetry.Loader, errorController: playlistRetry.ErrorController });
       initialLoader = hls.config.fLoader;
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -299,10 +308,14 @@ function mountPlayer({ reloadNative = false } = {}) {
       hls.on(Hls.Events.FRAG_LOADED, (_event, { frag, part, payload, networkDetails }) => {
         if (hls !== mountedHls) return;
         if (frag.sn === "initSegment") return;
+        const stats = part ? part.stats : frag.stats;
+        // An encrypted whole-object range can include bytes trimmed before transmuxing.
+        const encryptedRange = !part && frag.encrypted && Number.isFinite(frag.byteRangeEndOffset);
+        const size = fragmentPayloadBytes(payload, encryptedRange ? 0 : stats.loaded);
         player.fragmentsLoaded++;
-        push(player.fragments, { atMs: elapsed(), level: frag.level, sequence: frag.sn, part: part?.index ?? null, mediaType: frag.type ?? "video", playlist: segmentMediaContext({ frag, url: frag.url })?.playlist ?? null, discontinuity: frag.cc, rangeStart: frag.byteRangeStartOffset ?? null, rangeEnd: frag.byteRangeEndOffset ?? null, size: payload.byteLength,
-          source: networkDetails ? "origin" : activeConfig.mode === "peer-first" ? "peer" : "unknown", statsLoaded: frag.stats.loaded,
-          loadingMs: frag.stats.loading.end - frag.stats.loading.start,
+        push(player.fragments, { atMs: elapsed(), level: frag.level, sequence: frag.sn, part: part?.index ?? null, mediaType: frag.type ?? "video", playlist: segmentMediaContext({ frag, url: frag.url })?.playlist ?? null, discontinuity: frag.cc, rangeStart: frag.byteRangeStartOffset ?? null, rangeEnd: frag.byteRangeEndOffset ?? null, size,
+          source: networkDetails ? "origin" : activeConfig.mode === "peer-first" ? "peer" : "unknown", statsLoaded: stats.loaded,
+          loadingMs: stats.loading.end - stats.loading.start,
           // hls.js's estimate as this fragment arrives, before it samples this fragment's throughput.
           bandwidthEstimate: Number.isFinite(hls.bandwidthEstimate) ? Math.round(hls.bandwidthEstimate) : null });
         render();
