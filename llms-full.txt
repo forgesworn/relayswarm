@@ -5269,10 +5269,16 @@ The command saves the calibration and Chrome routing smoke alongside the
 five-minute playback receipts. Supply an upstream FFmpeg executable and an in-house
 executable from the team's verified build. Both need libx264, AAC and HLS
 support. Keep the builds and their dependencies fixed throughout the run.
+Record the in-house executable's SHA-256 in its build record, including for a
+reproducible build you make yourself. Set `IN_HOUSE_FFMPEG_SHA256` to that
+independently recorded digest. The launcher checks the digest before
+calibration or encoding. The build record establishes provenance and the
+digest identifies the executable measured in the qualification receipt.
 Use a new results directory under ignored `artifacts/` or outside the checkout.
 
 ```bash
 scripts/qualify-live-ffmpeg-builds.sh \
+  --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
   /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
   artifacts/live-ffmpeg-qualification
 ```

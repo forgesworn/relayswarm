@@ -8,10 +8,12 @@ case "${1:-}" in
     shift
     ;;
 esac
-if (( $# < 4 || $# > 5 )); then
-  echo 'Usage: scripts/qualify-live-ffmpeg-builds.sh [--audience-delay|--audience-horizon] STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]' >&2
+if [[ "${1:-}" != --in-house-sha256 || ! "${2:-}" =~ ^[0-9a-fA-F]{64}$ ]] || (( $# < 6 || $# > 7 )); then
+  echo 'Usage: scripts/qualify-live-ffmpeg-builds.sh [--audience-delay|--audience-horizon] --in-house-sha256 SHA256 STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]' >&2
   exit 2
 fi
+expected_in_house_sha=$(printf '%s' "$2" | tr 'A-F' 'a-f')
+shift 2
 
 repeats=${5:-2}
 if [[ "$profile" != sustained && "$repeats" != 2 ]]; then
@@ -38,6 +40,10 @@ hash_binary() {
 }
 stock_sha=$(hash_binary "$stock")
 in_house_sha=$(hash_binary "$in_house")
+if [[ "$in_house_sha" != "$expected_in_house_sha" ]]; then
+  echo 'The in-house FFmpeg executable does not match the SHA-256 supplied from its build record.' >&2
+  exit 2
+fi
 if [[ "$stock_sha" == "$in_house_sha" ]]; then
   echo 'Supply distinct stock and in-house FFmpeg binaries.' >&2
   exit 2
@@ -118,7 +124,7 @@ run_build() {
 
 status=0
 run_build stock "$stock" "$stock_sha" || status=1
-run_build in-house "$in_house" "$in_house_sha" || status=1
+run_build in-house "$in_house" "$expected_in_house_sha" || status=1
 (( status == 0 )) || exit "$status"
 
 receipts=("$results"/{stock,in-house}/"$receipt_name")
