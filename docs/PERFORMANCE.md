@@ -276,6 +276,43 @@ version line, executable SHA-256 and encoded media SHA-256. Each encoder
 gets a full plain HLS and RelaySwarm comparison on its own output. The public
 workflow uses Ubuntu's packaged FFmpeg.
 
+### Three-second audience demand offset
+
+Run the encoder-free Chrome loader comparison with the committed WASM and
+local Nostr relay. Set `CHROME_PATH` if Chrome is installed elsewhere.
+
+```sh
+mkdir -p artifacts
+npm run test:cached-peer-race:browser -- --audience-offset --receipt artifacts/audience-offset.json
+```
+
+Each invocation runs two pairs in opposite order. In a fresh two-browser room,
+the donor loads a separate object to establish a native WebRTC channel and
+advertise possession. Both arms then use the same signed 670,000-byte target.
+The donor's target HTTP body starts after a fixed 650 ms hold. The audience
+schedules its demand for the donor's start or 3,000 ms later without waiting for
+the target's HAVE. The ordinary peer-first loader sees the same simulated buffer
+range, 1,200 ms initial peer wait and 1,250,000-byte/s application upload
+allowance in both arms. The allowance permits bursts and leaves the peer
+network link unshaped.
+
+The receipt records exact target possession at audience demand, SHA-256
+acceptance and the verified peer bytes accepted by the loader. It reconciles
+HTTP body bytes read by the audience with fixture origin writes, including
+range responses. The room total includes the donor's preload and target
+requests. This experiment measures scheduled demand and HTTP payloads across
+local Chrome contexts using synthetic bytes. Playback quality, audience
+playhead delay and provider egress need separate evidence.
+
+On 8 December 2026, Chrome 158.0.8127.108 on an Apple M1 ran the fixture three
+times against loader revision `d0bd04c`. All twelve audience loads returned
+the exact target. All six delayed loads saw its HAVE at entry and accepted one
+65,536-byte verified peer piece. Three simultaneous loads saw HAVE after
+waiting and accepted the same piece. The other three began HTTP immediately.
+The offset therefore saved 65,536 HTTP body bytes in three of six pairs and
+zero in three. Across all six pairs that was 196,608 of 11,863,392 room HTTP
+body bytes (1.7%), or 196,608 of 3,823,392 audience HTTP body bytes (5.1%).
+
 ## Changes and measurements
 
 ### Peer links and the WebAssembly boundary

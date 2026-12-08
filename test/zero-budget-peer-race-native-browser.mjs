@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Native loopback protocol proof, not video, public-NAT or throughput qualification.
+// Native loopback protocol and audience demand fixtures use synthetic bytes.
 // Two independent browser contexts use the real HLS loader wrapper, Nostr
 // signalling, Rust/WASM scheduler and native SCTP. The explicit holder warms
 // its cache through ordinary prior HTTP loader requests.
@@ -122,23 +122,25 @@ function browserFixture(createHlsSwarm) {
   window.fixture = {
     async start(value) {
       role = value;
-      holdPresence = role === "receiver";
-      const bootstrap = await fetch("/bootstrap.json").then(response => response.json());
+      const bootstrap = await fetch(`/bootstrap.json${location.search}`).then(response => response.json());
+      const timing = bootstrap.timing;
+      holdPresence = !timing && role === "receiver";
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         for (const track of stream.getTracks()) track.stop();
       } catch {}
       hls = { config: { loader: HttpLoader, progressive: false }, media: { currentTime: 0, buffered: { length: 0, start() { throw new Error("empty"); }, end() { throw new Error("empty"); } } } };
+      if (timing) hls.media.buffered = { length: 1, start: () => 0, end: () => 10 };
       swarm = createHlsSwarm({ mode: "peer-first", swarmId: bootstrap.swarmId, relays: [bootstrap.relay], streamEvent: bootstrap.streamEvent,
-        coreWasm: "/core.wasm", multiHolder: true, zeroBudgetPeerRace: role === "receiver", serve: true,
+        coreWasm: "/core.wasm", multiHolder: true, zeroBudgetPeerRace: holdPresence, lateHaveRace: false, serve: true,
         maxPeers: 1, maxUploadPeers: 1, maxDialsInFlight: 1, iceServers: [], RTCPeerConnectionImpl: ObservedPC, WebSocketImpl: ObservedWebSocket,
-        maxPeerWaitMs: 5_000, originFallbackMs: 1_200, presenceIntervalMs: 1_000,
-        maxHeldBytes: 32 * 1024 * 1024, maxUploadBytesPerSecond: 64 * 1024 * 1024, traceRequests: 512,
+        maxPeerWaitMs: 5_000, originFallbackMs: timing?.initialPeerWaitMs ?? 1_200, presenceIntervalMs: 1_000,
+        maxHeldBytes: 32 * 1024 * 1024, maxUploadBytesPerSecond: timing?.maxUploadBytesPerSecond ?? 64 * 1024 * 1024, traceRequests: 512,
         segmentKey: url => new URL(url).pathname,
         getCommitment: async (context, { signal }) => {
           // A fast origin deterministically wins before metadata for that
           // object's peer arm is ready. No peer payload is fabricated.
-          if (context.frag.sn === 2 && role === "receiver") await new Promise((resolve, reject) => {
+          if (!timing && context.frag.sn === 2 && role === "receiver") await new Promise((resolve, reject) => {
             const timer = setTimeout(resolve, 300);
             signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("commitment cancelled")); }, { once: true });
           });
@@ -159,11 +161,18 @@ function browserFixture(createHlsSwarm) {
       for (const { socket, data } of pending) socket.dispatchEvent(new MessageEvent("message", { data }));
       return pending.length;
     },
-    async load(sn) {
+    async load(sn, scheduledAt) {
+      const epoch = () => performance.timeOrigin + performance.now();
+      if (scheduledAt !== undefined) {
+        while (epoch() < scheduledAt) await new Promise(resolve => setTimeout(resolve, scheduledAt - epoch()));
+      }
+      const enteredAt = epoch();
       currentLoad = `${role}-${sn}`;
       const label = currentLoad, before = swarm.metrics(), hookBefore = observations.length;
       const channelState = channels.map(({ channel, have }) => ({ readyState: channel.readyState, bufferedAmount: channel.bufferedAmount, have: [...have] }));
-      const url = `${location.origin}/media/segment-${sn}.m4s?role=${role}`;
+      const parameters = new URLSearchParams(location.search);
+      parameters.set("role", role);
+      const url = `${location.origin}/media/segment-${sn}.m4s?${parameters}`;
       const context = { url, responseType: "arraybuffer", part: null,
         frag: { sn, cc: 0, level: 0, type: "main", start: (sn - 1) * 2, duration: 2, url, baseurl: `${location.origin}/media/index.m3u8` } };
       const callbacks = { success: 0, error: 0, abort: 0 };
@@ -174,11 +183,12 @@ function browserFixture(createHlsSwarm) {
         onTimeout() { reject(new Error("loader timeout")); },
         onAbort() { callbacks.abort++; reject(new Error("unexpected player abort")); },
       }));
+      const completedAt = epoch();
       const hash = await digest(data);
       await new Promise(resolve => setTimeout(resolve, 80));
       const after = swarm.metrics();
       currentLoad = null;
-      return { label, size: data.byteLength, sha256: hash, callbacks, bufferedRanges: hls.media.buffered.length,
+      return { label, scheduledAt, enteredAt, completedAt, size: data.byteLength, sha256: hash, callbacks, bufferedRanges: hls.media.buffered.length,
         origin: loads.filter(load => load.name === label), trace: trace.filter(row => row.load === label),
         hook: observations.slice(hookBefore), peerBytes: after.bytes.peerFirst - before.bytes.peerFirst,
         races: after.segments.zeroBudgetPeerRaces - before.segments.zeroBudgetPeerRaces,
@@ -202,18 +212,31 @@ function browserFixture(createHlsSwarm) {
 }
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const payload = Uint8Array.from({ length: 6 * 1024 * 1024 }, (_, index) => (index * 131 + 17) % 251);
+const audienceOffset = process.argv.includes("--audience-offset");
+const timing = { donorOriginDelayMs: 650, initialPeerWaitMs: 1_200, maxUploadBytesPerSecond: 1_250_000 };
 const sha256 = value => createHash("sha256").update(value).digest("hex");
-const expectedHash = sha256(payload), pieceSize = commitmentPieceSize(payload.length), pieces = [];
-for (let at = 0; at < payload.length; at += pieceSize) pieces.push(sha256(payload.subarray(at, at + pieceSize)));
-const secret = generateSecretKey(), swarmId = `native-cached-race-${randomBytes(8).toString("hex")}`;
-const now = Math.floor(Date.now() / 1000);
-const streamEvent = finalizeEvent({ kind: 30311, created_at: now, tags: [["d", "native-cached-race"], ["relayswarm", "redistribute", "1"]], content: "" }, secret);
-const keys = [1, 2, 3].map(sn => sha256(`${swarmId}\n/media/segment-${sn}.m4s`));
-const commitments = keys.map((key, index) => finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: now, tags: [["x", swarmId], ["e", streamEvent.id]],
-  content: commitmentContent({ v: 3, streamEventId: streamEvent.id, swarmId, key, sequence: index + 1, discontinuity: 0, part: null,
-    rendition: "/media/index.m3u8", playlist: "/media/index.m3u8", mediaType: "main", encryption: null,
-    sha256: expectedHash, size: payload.length, expiresAt: now + 240, pieceSize, pieces }) }, secret));
+const payload = Uint8Array.from({ length: audienceOffset ? 670_000 : 6 * 1024 * 1024 }, (_, index) => (index * 131 + 17) % 251);
+const warmPayload = audienceOffset ? payload.map(byte => byte ^ 0xff) : payload;
+const bodies = [warmPayload, payload, payload];
+const bodyProofs = new Map([...new Set(bodies)].map(body => {
+  const pieceSize = commitmentPieceSize(body.length), pieces = [];
+  for (let at = 0; at < body.length; at += pieceSize) pieces.push(sha256(body.subarray(at, at + pieceSize)));
+  return [body, { sha256: sha256(body), size: body.length, pieceSize, pieces }];
+}));
+const { sha256: expectedHash, pieceSize } = bodyProofs.get(payload);
+function createRoom() {
+  const secret = generateSecretKey(), swarmId = `native-cached-race-${randomBytes(8).toString("hex")}`;
+  const now = Math.floor(Date.now() / 1000);
+  const streamEvent = finalizeEvent({ kind: 30311, created_at: now, tags: [["d", "native-cached-race"], ["relayswarm", "redistribute", "1"]], content: "" }, secret);
+  const keys = [1, 2, 3].map(sn => sha256(`${swarmId}\n/media/segment-${sn}.m4s`));
+  const commitments = keys.map((key, index) => finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: now, tags: [["x", swarmId], ["e", streamEvent.id]],
+    content: commitmentContent({ v: 3, streamEventId: streamEvent.id, swarmId, key, sequence: index + 1, discontinuity: 0, part: null,
+      rendition: "/media/index.m3u8", playlist: "/media/index.m3u8", mediaType: "main", encryption: null,
+      expiresAt: now + 240, ...bodyProofs.get(bodies[index]) }) }, secret));
+  return { swarmId, streamEvent, keys, commitments };
+}
+const defaultRoom = audienceOffset ? null : createRoom();
+const rooms = new Map();
 const wasm = await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url));
 const bundle = await build({ stdin: { contents: `import { createHlsSwarm } from './src/browser/hls-swarm.mjs';\n(${browserFixture.toString()})(createHlsSwarm);`, resolveDir: root }, bundle: true, platform: "browser", format: "esm", write: false, logLevel: "silent" });
 const requests = [], timers = new Set();
@@ -230,34 +253,138 @@ try {
     if (url.pathname === "/") return response.writeHead(200, { "content-type": "text/html" }).end('<!doctype html><title>Native cached race protocol fixture</title><script type="module" src="/fixture.mjs"></script>');
     if (url.pathname === "/fixture.mjs") return response.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0].contents);
     if (url.pathname === "/core.wasm") return response.writeHead(200, { "content-type": "application/wasm" }).end(wasm);
-    if (url.pathname === "/bootstrap.json") return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ swarmId, streamEvent, commitments, relay: relay.url }));
-    if (!/^\/media\/segment-[123]\.m4s$/u.test(url.pathname)) return response.writeHead(404).end();
-    const record = { path: url.pathname, role: url.searchParams.get("role"), range: request.headers.range ?? null, written: 0, closed: false, finished: false };
+    const roomName = url.searchParams.get("room");
+    if (url.pathname === "/bootstrap.json") {
+      const room = roomName === null ? defaultRoom : rooms.get(roomName);
+      if (!room) return response.writeHead(404).end();
+      return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        swarmId: room.swarmId, streamEvent: room.streamEvent, commitments: room.commitments, relay: relay.url, timing: roomName === null ? undefined : timing,
+      }));
+    }
+    const segment = /^\/media\/segment-([123])\.m4s$/u.exec(url.pathname);
+    if (!segment) return response.writeHead(404).end();
+    const object = bodies[Number(segment[1]) - 1];
+    const record = { room: roomName, path: url.pathname, role: url.searchParams.get("role"), range: request.headers.range ?? null, written: 0, closed: false, finished: false };
     requests.push(record);
-    response.writeHead(200, { "content-type": "application/octet-stream", "content-length": payload.length, "cache-control": "no-store" });
+    const headers = { "content-type": "application/octet-stream", "cache-control": "no-store" };
+    let body = object;
+    let status = 200;
+    if (roomName !== null && record.range !== null) {
+      const range = /^bytes=(\d+)-(\d+)$/u.exec(record.range);
+      const first = Number(range?.[1]), last = Number(range?.[2]);
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first > last || last >= object.length) {
+        return response.writeHead(416, { "content-range": `bytes */${object.length}` }).end();
+      }
+      body = object.subarray(first, last + 1);
+      headers["content-range"] = `bytes ${first}-${last}/${object.length}`;
+      status = 206;
+    }
+    record.status = status;
+    record.bodyLength = body.length;
+    response.writeHead(status, { ...headers, "content-length": body.length });
     response.on("finish", () => { record.finished = true; });
     response.on("close", () => { record.closed = true; if (record.timer) { clearTimeout(record.timer); timers.delete(record.timer); } });
-    if (record.role !== "receiver" || url.pathname.endsWith("-2.m4s")) { record.written = payload.length; return response.end(payload); }
+    const later = (send, delay) => {
+      const timer = setTimeout(() => { timers.delete(timer); if (!response.destroyed) send(); }, delay);
+      record.timer = timer;
+      timers.add(timer);
+    };
+    const sendAll = () => { record.written = body.length; response.end(body); };
+    if (roomName !== null) {
+      if (segment[1] === "3" && record.role === "holder") return later(sendAll, timing.donorOriginDelayMs);
+      return sendAll();
+    }
+    if (record.role !== "receiver" || segment[1] === "2") return sendAll();
     const send = () => {
       if (response.destroyed) return;
-      const end = Math.min(payload.length, record.written + 65_536);
-      response.write(payload.subarray(record.written, end)); record.written = end;
-      if (end === payload.length) return response.end();
-      const timer = setTimeout(() => { timers.delete(timer); send(); }, 24);
-      record.timer = timer; timers.add(timer);
+      const end = Math.min(body.length, record.written + 65_536);
+      response.write(body.subarray(record.written, end)); record.written = end;
+      if (end === body.length) return response.end();
+      later(send, 24);
     };
     send();
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true,
     args: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
-  const contexts = await Promise.all([browser.newContext({ permissions: ["microphone"] }), browser.newContext({ permissions: ["microphone"] })]);
-  pages = await Promise.all(contexts.map(context => context.newPage()));
-  pages.forEach(page => page.on("pageerror", error => errors.push(error.message)));
   const base = `http://127.0.0.1:${server.address().port}`;
-  await Promise.all(pages.map(page => page.goto(base)));
-  await Promise.all(pages.map(page => page.waitForFunction(() => !!window.fixture)));
+  const openRoom = async url => {
+    const contexts = await Promise.all([browser.newContext({ permissions: ["microphone"] }), browser.newContext({ permissions: ["microphone"] })]);
+    pages = await Promise.all(contexts.map(context => context.newPage()));
+    pages.forEach(page => page.on("pageerror", error => errors.push(error.message)));
+    await Promise.all(pages.map(page => page.goto(url)));
+    await Promise.all(pages.map(page => page.waitForFunction(() => !!window.fixture)));
+    return contexts;
+  };
+  const runAudienceOffsets = async () => {
+    for (const [index, offsetMs] of [0, 3_000, 3_000, 0].entries()) {
+      const roomName = String(index + 1);
+      const room = createRoom();
+      rooms.set(roomName, room);
+      const contexts = await openRoom(`${base}/?room=${roomName}`);
+      const [holder, audience] = pages;
+      await holder.evaluate(() => window.fixture.start("holder"));
+      const warm = await holder.evaluate(() => window.fixture.load(1));
+      assert.equal(warm.sha256, bodyProofs.get(warmPayload).sha256);
+      await audience.evaluate(() => window.fixture.start("receiver"));
+      await audience.waitForFunction(key => window.fixture.ready([key]), room.keys[0], { timeout: 15_000 });
+      assert.equal(await audience.evaluate(key => window.fixture.readiness([key]).cached, room.keys[2]), false);
+
+      const start = Date.now() + 250;
+      const load = (page, scheduledAt) => page.evaluate(at => window.fixture.load(3, at), scheduledAt);
+      const [donor, receiver] = await Promise.all([load(holder, start), load(audience, start + offsetMs)]);
+      const roomRequests = requests.filter(request => request.room === roomName).map(({ timer, ...request }) => request);
+      const haveAtDemand = receiver.channelState.some(channel => channel.readyState === "open" && channel.have.includes(room.keys[2]));
+      const sample = { room: roomName, offsetMs, observedOffsetMs: receiver.enteredAt - donor.enteredAt, haveAtDemand, warm, donor, receiver, requests: roomRequests,
+        audienceHttpBytes: receiver.origin.reduce((sum, record) => sum + record.bytes, 0),
+        roomHttpBodyBytes: roomRequests.reduce((sum, request) => sum + request.written, 0) };
+      results.push(sample);
+      for (const result of [donor, receiver]) {
+        assert.ok(Math.abs(result.enteredAt - result.scheduledAt) < 100, "loader demand starts near its scheduled time");
+        assert.equal(result.sha256, expectedHash);
+        assert.equal(result.size, payload.length);
+        assert.deepEqual(result.callbacks, { success: 1, error: 0, abort: 0 });
+        assert.equal(result.connected, 1);
+        assert.equal(result.core.links.wasm, 1);
+        assert.equal(result.core.links.js, 0);
+        assert.equal(result.races, 0);
+        assert.equal(result.bufferedRanges, 1);
+      }
+      assert.equal(haveAtDemand, offsetMs > 0, "audience demand crosses the same donor's exact HAVE");
+      assert.equal(donor.completedAt < receiver.enteredAt, offsetMs > 0);
+      assert.ok(receiver.channelState.some(channel => channel.readyState === "open"));
+      assert.equal(donor.peerBytes, 0);
+      assert.equal(donor.origin.length, 1);
+      assert.equal(donor.origin[0].bytes, payload.length);
+      assert.ok(roomRequests.every(request => request.closed && request.finished && request.written === request.bodyLength));
+      const audienceRequests = roomRequests.filter(request => request.role === "receiver");
+      assert.equal(roomRequests.filter(request => request.role === "holder").length, 2);
+      assert.equal(audienceRequests.length, receiver.origin.length);
+      assert.equal(audienceRequests.reduce((sum, request) => sum + request.written, 0), sample.audienceHttpBytes);
+      assert.equal(sample.roomHttpBodyBytes, warm.size + payload.length + sample.audienceHttpBytes);
+      assert.ok(receiver.peerBytes <= payload.length);
+      assert.ok(receiver.peerBytes + sample.audienceHttpBytes >= payload.length);
+      assert.equal(receiver.hook.reduce((sum, value) => sum + value.bytes, 0), receiver.peerBytes);
+      assert.ok(receiver.hook.every(value => value.native && value.connection >= 0));
+      await Promise.all(pages.map(page => page.evaluate(() => window.fixture.settled())));
+      const stopped = await Promise.all(pages.map(page => page.evaluate(() => window.fixture.stop())));
+      assert.ok(stopped.flat().every(state => state === "closed"));
+      await Promise.all(contexts.map(context => context.close()));
+    }
+    assert.deepEqual(errors, []);
+    return { ok: true, at: new Date().toISOString(), fixture: "Synthetic audience demand offset over native Chrome WebRTC and WASM",
+      configuration: timing,
+      browserVersion: browser.version(), payloadBytes: payload.length, sha256: expectedHash, pieceSize, results,
+      comparison: results.filter(row => row.offsetMs === 0).map((baseline, index) => {
+        const offset = results.filter(row => row.offsetMs > 0)[index];
+        return { baselineRoom: baseline.room, offsetRoom: offset.room, audienceHttpBytesSaved: baseline.audienceHttpBytes - offset.audienceHttpBytes,
+          roomHttpBodyBytesSaved: baseline.roomHttpBodyBytes - offset.roomHttpBodyBytes };
+      }) };
+  };
   const run = async () => {
+    if (audienceOffset) return runAudienceOffsets();
+    await openRoom(base);
+    const { keys } = defaultRoom;
     await pages[0].evaluate(() => window.fixture.start("holder"));
     for (const sn of [1, 2, 3]) {
       const warm = await pages[0].evaluate(sn => window.fixture.load(sn), sn);
@@ -322,7 +449,7 @@ try {
       browserVersion: browser.version(), payloadBytes: payload.length, sha256: expectedHash, pieceSize,
       presenceReadiness: { beforePresence, firstCompletionPresence, releasedPresence, afterPresence }, results, requests: requests.map(({ timer, ...record }) => record), stopped, pageErrors: errors };
   };
-  const result = await Promise.race([run(), new Promise((_, reject) => { guard = setTimeout(() => reject(new Error("Native cached race fixture exceeded 60 seconds.")), 60_000); })]);
+  const result = await Promise.race([run(), new Promise((_, reject) => { guard = setTimeout(() => reject(new Error("Native browser fixture exceeded its time limit.")), audienceOffset ? 90_000 : 60_000); })]);
   await saveReceipt(result);
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
