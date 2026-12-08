@@ -232,6 +232,14 @@ player's configured 20/30-second forward buffer limits. The treatment sets
 both limits to six seconds at the audience only. Playback uses automatic
 rendition selection in each arm.
 
+Use `--audience-horizon` with the
+[two-build launcher](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds) to
+run two five-minute pairs in reversed order on each FFmpeg build. The
+longer run keeps up to 384 HLS demand events per viewer, requires a single
+peer-first session per viewer, and uses the SDK's cumulative HAVE counts
+across the full observation. The individual eligibility records retain the
+latest 64 decisions.
+
 Read `live-audience-horizon.json`. Harness execution and the comparison
 verdict are independent. A positive comparison needs more exact HAVEs at the
 SDK's first eligibility check, less media acquired ahead of the audience

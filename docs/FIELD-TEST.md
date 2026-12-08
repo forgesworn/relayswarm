@@ -141,6 +141,14 @@ uses neither the calibrated peer-interface cap nor sudo. Each build saves a
 builds pass the existing delay comparison. A completed comparison that
 fails a playback or savings gate still leaves its receipt.
 
+For the sustained forward-buffer comparison, use `--audience-horizon` as
+the first argument and a fresh results directory. Both encoders run two
+reversed-order five-minute pairs under the calibrated cap, with 8-second
+donor and 11-second audience targets throughout. Each pair tests the stock
+buffer and a 6-second audience buffer with RelaySwarm. Each build saves
+`live-audience-horizon.json` with a separate verdict. The launcher requires
+both builds to pass and keeps complete receipts for failed comparisons.
+
 ## Publish your own media
 
 ```bash

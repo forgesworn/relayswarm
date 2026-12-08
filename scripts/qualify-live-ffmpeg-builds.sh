@@ -2,18 +2,20 @@
 set -euo pipefail
 
 profile=sustained
-if [[ "${1:-}" == --audience-delay ]]; then
-  profile=audience-delay
-  shift
-fi
+case "${1:-}" in
+  --audience-delay|--audience-horizon)
+    profile=${1#--}
+    shift
+    ;;
+esac
 if (( $# < 4 || $# > 5 )); then
-  echo 'Usage: scripts/qualify-live-ffmpeg-builds.sh [--audience-delay] STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]' >&2
+  echo 'Usage: scripts/qualify-live-ffmpeg-builds.sh [--audience-delay|--audience-horizon] STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]' >&2
   exit 2
 fi
 
 repeats=${5:-2}
-if [[ "$profile" == audience-delay && "$repeats" != 2 ]]; then
-  echo 'The audience-delay comparison needs two pairs with reversed arm order per encoder.' >&2
+if [[ "$profile" != sustained && "$repeats" != 2 ]]; then
+  printf 'The %s comparison needs two pairs with reversed arm order per encoder.\n' "$profile" >&2
   exit 2
 elif [[ "$repeats" != 1 && "$repeats" != 2 ]]; then
   echo 'Choose one or two sustained playback pairs per encoder.' >&2
@@ -55,14 +57,24 @@ fi
 mkdir -p -- "$(dirname -- "$results")"
 mkdir -- "$results"
 
-if [[ "$profile" == audience-delay ]]; then
-  comparison=(--live-audience-delay --observation-ms 30000)
-  receipt_name=live-audience-delay.json
-  verdict_path=.summary.comparison.status
-else
-  comparison=(--live-engine-comparison --sustained-live-comparison --equal-peer-egress --observation-ms 300000)
-  receipt_name=live-engine-comparison.json
-  verdict_path=.summary.sustainedOutcome
+case "$profile" in
+  audience-delay)
+    comparison=(--live-audience-delay --observation-ms 30000)
+    receipt_name=live-audience-delay.json
+    verdict_path=.summary.comparison.status
+    ;;
+  audience-horizon)
+    comparison=(--live-audience-horizon --sustained-live-comparison --equal-peer-egress --observation-ms 300000)
+    receipt_name=live-audience-horizon.json
+    verdict_path=.summary.comparison.status
+    ;;
+  sustained)
+    comparison=(--live-engine-comparison --sustained-live-comparison --equal-peer-egress --observation-ms 300000)
+    receipt_name=live-engine-comparison.json
+    verdict_path=.summary.sustainedOutcome
+    ;;
+esac
+if [[ "$profile" != audience-delay ]]; then
   # Open the receipt as the invoking user.
   # shellcheck disable=SC2024
   sudo -n python3 -B test/support/calibrate-peer-egress.py > "$results/calibration.json"
@@ -88,6 +100,11 @@ run_build() {
     (if $profile == "audience-delay" then
        .kind == "relayswarm-live-audience-delay" and .v == 2 and .plan.profile == "loopback" and .plan.observationMs == 30000 and
        .plan.targetLatencySeconds == {donor: 8, audience: [8, 11]} and
+       (.summary.comparison.status == "pass" or .summary.comparison.status == "fail")
+     elif $profile == "audience-horizon" then
+       .kind == "relayswarm-live-audience-horizon" and .v == 1 and .plan.sustained == true and
+       .plan.profile == "equal-peer-egress" and .plan.observationMs == 300000 and
+       .plan.targetLatencySeconds == {donor: 8, audience: 11} and .plan.arms == ["stock", "audience-6s"] and
        (.summary.comparison.status == "pass" or .summary.comparison.status == "fail")
      else
        .kind == "relayswarm-live-engine-comparison" and .plan.sustained == true and .plan.profile == "equal-peer-egress" and
