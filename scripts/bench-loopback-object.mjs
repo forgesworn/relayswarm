@@ -10,9 +10,11 @@ import { NativeDhtTransport } from "../src/native-dht-transport.mjs";
 import { requestObject, serveAuthorizedObject, sha256Hex } from "../src/object-transfer.mjs";
 import { startLocalDht } from "../test/support/local-dht.mjs";
 import { openBrowserObjectBenchmark } from "./bench-loopback-browser.mjs";
+import { openQuicObjectBenchmark } from "./bench-loopback-quic.mjs";
 
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
+  "quic-binary": { type: "string" },
   samples: { type: "string", default: "10" },
   "deadline-ms": { type: "string", default: "3000" },
 } });
@@ -95,9 +97,10 @@ function summarise(rows) {
   };
 }
 
-const native = await openNativeBenchmark();
-let browser;
+let quic, native, browser;
 try {
+  if (values["quic-binary"]) quic = await openQuicObjectBenchmark(values["quic-binary"]);
+  native = await openNativeBenchmark();
   browser = await openBrowserObjectBenchmark({ executablePath: values.chrome });
   const measurements = [];
   for (const size of sizes) {
@@ -108,13 +111,19 @@ try {
       { name: "chromeWebRtc", measure: () => browser.sample(size, sha256, deadlineMs), rows: [] },
       { name: "hyperDht", measure: () => native.sample(bytes, sha256), rows: [] },
     ];
+    if (quic) modes.push({ name: "nativeQuic", measure: () => quic.sample(size, sha256, deadlineMs), rows: [] });
     for (let index = 0; index < samples; index++) {
-      // Reverse order on alternate pairs so one transport does not always run first.
-      const order = index % 2 ? [modes[1], modes[0]] : modes;
-      for (const { measure, rows } of order) {
-        const row = await measure();
-        assert.equal(row.verifiedBytes, row.deadlineMet ? size : 0);
-        rows.push(row);
+      // Each transport runs first once per cycle.
+      const offset = index % modes.length;
+      const order = [...modes.slice(offset), ...modes.slice(0, offset)];
+      for (const { name, measure, rows } of order) {
+        try {
+          const row = await measure();
+          assert.equal(row.verifiedBytes, row.deadlineMet ? size : 0);
+          rows.push(row);
+        } catch (error) {
+          throw new Error(name + " sample " + (index + 1) + " for " + size + " bytes failed", { cause: error });
+        }
       }
     }
     measurements.push({ size, sha256, ...Object.fromEntries(modes.map(({ name, rows }) => [name, { summary: summarise(rows), rows }])) });
@@ -125,10 +134,11 @@ try {
     host: { platform: process.platform, arch: process.arch },
     chrome: browser.version,
     hyperDht: require("hyperdht/package.json").version,
+    ...(quic ? { nativeQuic: { implementation: "quic-go", version: quic.version, goVersion: quic.goVersion } } : {}),
     scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
     measurements,
   };
   console.log(JSON.stringify(receipt, null, 2));
 } finally {
-  await Promise.all([native.close(), browser?.close()]);
+  await Promise.all([native?.close(), browser?.close(), quic?.close()]);
 }

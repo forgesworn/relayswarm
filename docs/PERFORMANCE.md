@@ -21,7 +21,7 @@ native-receive rows. It does not measure playback, field networks or battery.
 With the repository dependencies and Chromium installed, run
 `node scripts/bench-loopback-object.mjs`. Use `--chrome PATH` to select a
 local browser. The default profile runs ten samples per transport and object
-size and alternates transport order. The same 200,000 B, 670,000 B and 6 MiB
+size and rotates transport order. The same 200,000 B, 670,000 B and 6 MiB
 objects ride an ordered Chrome WebRTC channel through the committed WASM
 peer link or a Noise-authenticated HyperDHT object stream. Both paths count
 bytes only after the receiver verifies the complete object's SHA-256.
@@ -36,8 +36,30 @@ successful attempts and accompany the deadline miss counts.
 This profile uses one host with direct UDP and local DHT bootstrappers.
 Runtime launch, DHT bootstrap and Nostr rendezvous are outside the measured
 intervals. The three-second deadline applies to receiving an object.
-Playback, audience buffering, public-network behaviour and QUIC need their
-own measurements.
+Playback, audience buffering and public-network behaviour need their own
+measurements.
+
+Add the optional native QUIC arm with Go 1.27 or later and the pinned
+[quic-go v0.66.0](https://github.com/quic-go/quic-go/releases/tag/v0.66.0)
+module. The helper is a development fixture without a runtime dependency
+for RelaySwarm users.
+
+~~~sh
+mkdir -p artifacts
+go -C test/support/quic-loopback build -mod=readonly -trimpath -o "$PWD/artifacts/quic-loopback" .
+node scripts/bench-loopback-object.mjs --quic-binary "$PWD/artifacts/quic-loopback"
+~~~
+
+QUIC uses a fresh TLS-authenticated QUIC v1 connection and one bidirectional
+stream per request, with no session resumption. The helper uses its own
+monotonic clock, excluding subprocess launch and command IPC. Its UDP
+endpoint binds to 127.0.0.1. Chrome requires a nominated host-to-host UDP
+path and HyperDHT requires a remote address on the same machine. Each arm
+uses its own framing and hashing path. In particular, HyperDHT also checks
+the sender's source during the request and Chrome hashes the complete
+received buffer. The comparison measures these implementations on one host.
+Browser WebTransport, reusable streams and mixed network conditions are
+separate benchmark profiles.
 
 On 8 December 2026, the Apple M1 baseline used Node 24.21.0, Chrome
 158.0.8127.108 and HyperDHT 6.33.2. In the first summarised run, Chrome met
@@ -47,6 +69,23 @@ instrumented rerun. Median successful 6 MiB requests took 241.6/250.51 ms
 for Chrome/HyperDHT in the first run and 152.2/111.12 ms in the second.
 The cause of the misses remains open. The 1 ms control credited zero
 verified bytes on either path at all three sizes.
+
+The three-arm run on the same Apple M1 used Go 1.27.4, quic-go v0.66.0,
+Chrome 158.0.8127.108 and HyperDHT 6.33.2. It ran 12 attempts per object
+size and transport with the 3,000 ms deadline.
+
+| Transport | Requests on time, all sizes | 6 MiB request median | 6 MiB request p90 |
+|---|---:|---:|---:|
+| Native QUIC | 36/36 | 30.00 ms | 68.14 ms |
+| Chrome WebRTC and WASM | 35/36 | 343.50 ms | 390.30 ms |
+| HyperDHT | 36/36 | 508.60 ms | 722.25 ms |
+
+The Chrome miss reached 4,636,672 B of the 6 MiB object before the deadline
+and credited zero verified bytes. The 1 ms control credited zero bytes on
+all three paths at all three sizes. The first attempt at this comparison
+stopped because Chrome's immediate stats sample lacked the required ICE
+witness. The fixture now waits for a nominated host-to-host UDP pair after
+measuring the request, keeping that wait outside the timed interval.
 
 ## 4K playback qualification
 

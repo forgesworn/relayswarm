@@ -34,16 +34,27 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
   }
 
   async function checkPath(pc) {
-    const stats = await pc.getStats();
-    const selected = [...stats.values()].filter(row => row.type === "transport" && row.selectedCandidatePairId);
-    const pair = selected.length === 1 ? stats.get(selected[0].selectedCandidatePairId) : null;
-    check(pair?.type === "candidate-pair" && pair.state === "succeeded" && pair.nominated === true,
-      "Chrome did not report a nominated direct ICE pair");
-    for (const id of [pair.localCandidateId, pair.remoteCandidateId]) {
-      const candidate = stats.get(id);
-      check(candidate?.candidateType === "host" && candidate.protocol === "udp",
-        "Selected WebRTC path was not direct UDP host-to-host");
-    }
+    // Chrome can publish its final ICE statistics shortly after a channel
+    // completes a fast transfer. Allow the witness to settle after timing.
+    const expires = performance.now() + 1000;
+    let witness;
+    do {
+      const stats = await pc.getStats();
+      const selected = [...stats.values()].filter(row => row.type === "transport" && row.selectedCandidatePairId);
+      const pair = selected.length === 1 ? stats.get(selected[0].selectedCandidatePairId) : null;
+      witness = { connection: pc.connectionState, ice: pc.iceConnectionState, selected: selected.length,
+        state: pair?.state ?? null, nominated: pair?.nominated ?? null };
+      if (pair?.type === "candidate-pair" && pair.state === "succeeded" && pair.nominated === true) {
+        for (const id of [pair.localCandidateId, pair.remoteCandidateId]) {
+          const candidate = stats.get(id);
+          check(candidate?.candidateType === "host" && candidate.protocol === "udp",
+            "Selected WebRTC path was not direct UDP host-to-host");
+        }
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    } while (performance.now() < expires);
+    throw new Error("Chrome did not report a nominated direct ICE pair: " + JSON.stringify(witness));
   }
 
   try {
