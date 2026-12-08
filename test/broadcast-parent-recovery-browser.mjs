@@ -237,8 +237,21 @@ async function startViewer(rendition) {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
-  const record = { name: rendition.name, navigations: 0, pageErrors: [] };
+  const record = { name: rendition.name, navigations: 0, pageErrors: [], networkErrors: [] };
   receipt.viewers.push(record);
+  const mediaError = (url, failure) => {
+    const request = new URL(url);
+    if (request.origin !== base || !request.pathname.startsWith("/media/") || record.networkErrors.length >= 32) return;
+    const resource = request.pathname.endsWith(".m3u8") ? "playlist" : "fragment";
+    record.networkErrors.push({ atMs: ms(launchedAt), resource, ...failure });
+  };
+  page.on("requestfailed", (request) => {
+    const code = request.failure()?.errorText;
+    mediaError(request.url(), { error: /^net::ERR_[A-Z_]{1,60}$/u.test(code) ? code : "unknown" });
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 400) mediaError(response.url(), { status: response.status() });
+  });
   page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) record.navigations++; });
   page.on("pageerror", (error) => { if (record.pageErrors.length < 10) record.pageErrors.push(error.message.slice(0, 400)); });
   await page.goto(base);
@@ -266,6 +279,8 @@ async function sample(viewer, minimumSequence, continuity) {
       height: video.videoHeight, frames: quality.totalVideoFrames, droppedFrames: quality.droppedVideoFrames, audioBytes: video.webkitAudioDecodedByteCount ?? null,
       paused: video.paused, hlsLive: player.isLive, engine: player.engine, fatalErrors: player.fatalErrors, mediaError: video.error?.code ?? null,
       stalls: player.stalls, stallMs: player.stallMs, resumeAttempts: player.resumeAttempts,
+      hlsErrors: player.errorRecords.slice(-12).map(({ atMs, details, type, fatal }) => ({ atMs, details, type, fatal })),
+      automaticRecovery: player.mediaRecovery.outcome,
       fragment: loaded && { sequence: loaded.sequence, continuity: loaded.discontinuity, level: loaded.level, bytes: loaded.size, atMs: loaded.atMs } };
   }, { level: viewer.level, minimumSequence, continuity });
   viewer.record.lastSample = result;
