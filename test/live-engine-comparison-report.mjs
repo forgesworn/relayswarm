@@ -6,6 +6,42 @@ const ROLES = ["donor", "audience"];
 const LAG_TOLERANCE_MS = 1000;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
+function readPeerEgress(row) {
+  const { before, after, paths, browserVersions, teardown } = row.egress ?? {};
+  const start = before?.qdisc, end = after?.qdisc;
+  const timed = capture => Number.isFinite(capture.qdiscReadStartedEpochMs) && Number.isFinite(capture.qdiscReadFinishedEpochMs) &&
+    capture.qdiscReadStartedEpochMs <= capture.qdiscReadFinishedEpochMs;
+  if (!start?.ok || !end?.ok || start.operation !== "readback" || end.operation !== "readback" ||
+      !start.namespaceInode || start.namespaceInode !== end.namespaceInode ||
+      [start, end].some(capture => !Array.isArray(capture.interfaces) || capture.interfaces.join(",") !== "lo,peer0" ||
+        !Array.isArray(capture.qdiscs) || capture.qdiscs.length !== 1) ||
+      start.profile?.id !== "fixture-donor-peer-link-10mbit" || start.profile.capBitsPerSecond !== 10_000_000 ||
+      start.profile.device !== "peer0" || start.profile.selector?.direction !== "egress" || start.profile.selector.traffic !== "all" ||
+      JSON.stringify(start.profile) !== JSON.stringify(end.profile) ||
+      !timed(start) || start.qdiscReadFinishedEpochMs >= row.cutoffEpochMs || !timed(end) ||
+      end.qdiscReadStartedEpochMs < row.cutoffEpochMs - 10 || end.qdiscReadFinishedEpochMs > row.cutoffEpochMs + 500 ||
+      !browserVersions?.donor || browserVersions.donor !== browserVersions.audience || !teardown?.ok || teardown.namespacesRemoved !== 2) return null;
+  const [initial] = start.qdiscs, [final] = end.qdiscs;
+  const names = ["bytes", "packets", "drops", "overlimits"];
+  if (![initial, final].every(qdisc => qdisc?.root === true && qdisc.handle === "10:" && qdisc.kind === "tbf") ||
+      names.some(name => !count(initial[name]) || !count(final[name]) || final[name] < initial[name])) return null;
+  const shaped = Object.fromEntries(names.map(name => [name, final[name] - initial[name]]));
+  const validPaths = ROLES.every(role => {
+    const path = paths?.[role], read = path?.terminalRead;
+    return path?.supported && read?.sampled && read.cutoffEpochMs === row.cutoffEpochMs && path.dropped === 0 &&
+      !path.alternateWithData && Array.isArray(path.observations) && !path.observations.some(sample => sample.selection === "alternate");
+  });
+  if (!validPaths) return null;
+  if (row.engine === "origin" && !ROLES.every(role => paths[role].status === "no-connection")) return null;
+  const appPeerBytes = row.viewers.reduce((sum, viewer) => sum + (row.engine === "novage" ? viewer.novage.downloadedBytes : viewer.verifiedPeerBytes), 0);
+  const scopedTraffic = paths.donor.beforeCutoff?.expected?.sent > 0 && paths.audience.beforeCutoff?.expected?.received > 0;
+  if (!count(appPeerBytes) || (appPeerBytes > 0 && (!scopedTraffic || shaped.packets === 0))) return null;
+  return { shaped, scopedTraffic, chrome: browserVersions.donor,
+    // The root shaper caps all packets on the only peer interface even when
+    // the browser could not attribute every data-channel interval.
+    fullyAttributed: ROLES.every(role => paths[role].status !== "unassessed"), profile: start.profile.id };
+}
+
 function novageWholePeerMedia(row, sizes) {
   const role = "audience";
   const { novage } = row.viewers.find(viewer => viewer.role === role);
@@ -45,6 +81,7 @@ function compareAgainstOrigin(control, candidate, sizes) {
 
 export function summarizeLiveEngineComparison({ media, plan, trials, failures }) {
   const issues = [...failures];
+  const equalPeerEgress = plan.profile === "equal-peer-egress";
   const sizes = matchedMediaCatalogue(media);
   const expectedArms = plan.repeats * LIVE_ENGINES.length;
   let completeArms = 0;
@@ -72,8 +109,13 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
         issues.push(`${label}: missing connected-peer or media-attribution evidence`);
         return [engine, null];
       }
+      const egress = equalPeerEgress ? readPeerEgress(row) : null;
+      if (equalPeerEgress && !egress) {
+        issues.push(`${label}: incomplete calibrated peer egress or selected path evidence`);
+        return [engine, null];
+      }
       completeArms++;
-      return [engine, { row, arm, peer }];
+      return [engine, { row, arm, peer, egress }];
     }));
     const { origin, relayswarm, novage } = arms;
     const controls = {
@@ -83,8 +125,14 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
     for (const [engine, result] of Object.entries(controls)) {
       if (result && result.matchedOriginBodies.status !== "complete") issues.push(`${trial}/${engine}: incomplete matched media`);
     }
-    return { trial, controls, novageWholePeerMedia: novage?.peer ?? null };
+    const egress = equalPeerEgress ? Object.fromEntries(LIVE_ENGINES.map(engine => [engine, arms[engine]?.egress ?? null])) : null;
+    if (egress) {
+      const versions = Object.values(egress).map(result => result?.chrome);
+      if (versions.every(Boolean) && new Set(versions).size !== 1) issues.push(`${trial}: the engines used different Chrome builds`);
+    }
+    return { trial, controls, novageWholePeerMedia: novage?.peer ?? null, ...(egress && { egress }) };
   });
   return { execution: { ok: !issues.length && completeArms === expectedArms, expectedArms, completeArms, issues },
-    lagToleranceMs: LAG_TOLERANCE_MS, uploadLimitsEquivalent: false, comparisons };
+    lagToleranceMs: LAG_TOLERANCE_MS, uploadLimitsEquivalent: false,
+    ...(equalPeerEgress && { peerNetworkCapVerified: !issues.length && completeArms === expectedArms }), comparisons };
 }

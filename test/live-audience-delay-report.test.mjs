@@ -84,6 +84,39 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   assert.equal(summary.comparisons[0].controls.novage.matchedOriginBodies.matchedDeltaBytes, -6_000_000);
   assert.deepEqual(summary.comparisons[0].novageWholePeerMedia, { objects: 1, bytes: 6_000_000 });
 
+  const capped = structuredClone(input);
+  capped.plan.profile = "equal-peer-egress";
+  for (const row of capped.trials) {
+    const peerRoom = row.engine !== "origin";
+    const capture = (epochMs, traffic) => ({ qdisc: { ok: true, operation: "readback", namespaceInode: "101", interfaces: ["lo", "peer0"],
+      qdiscReadStartedEpochMs: epochMs, qdiscReadFinishedEpochMs: epochMs + 10,
+      profile: { id: "fixture-donor-peer-link-10mbit", capBitsPerSecond: 10_000_000, device: "peer0",
+        selector: { direction: "egress", traffic: "all" } },
+      qdiscs: [{ root: true, handle: "10:", kind: "tbf", bytes: traffic * 1000, packets: traffic, drops: 0, overlimits: traffic }] } });
+    const path = expected => ({ supported: true, dropped: 0, status: peerRoom ? "expected" : "no-connection", observations: [],
+      beforeCutoff: { expected }, terminalRead: { sampled: true, cutoffEpochMs: row.cutoffEpochMs } });
+    row.egress = { before: capture(row.cutoffEpochMs - 500, 0), after: capture(row.cutoffEpochMs + 5, peerRoom ? 50 : 0),
+      paths: { donor: path({ sent: peerRoom ? 900 : 0 }), audience: path({ received: peerRoom ? 900 : 0 }) },
+      browserVersions: { donor: "158.0", audience: "158.0" }, teardown: { ok: true, namespacesRemoved: 2 } };
+    if (!peerRoom) for (const viewer of row.viewers) viewer.verifiedPeerBytes = 0;
+  }
+  const scoreCap = () => summarizeLiveEngineComparison(capped);
+  assert.equal(scoreCap().peerNetworkCapVerified, true);
+  assert.equal(scoreCap().uploadLimitsEquivalent, false);
+  const candidateEgress = capped.trials[1].egress;
+  candidateEgress.paths.audience.beforeCutoff.expected.received = 0;
+  assert.equal(scoreCap().peerNetworkCapVerified, false);
+  candidateEgress.paths.audience.beforeCutoff.expected.received = 900;
+  candidateEgress.paths.audience.status = "unassessed";
+  assert.equal(scoreCap().peerNetworkCapVerified, true);
+  assert.equal(scoreCap().comparisons[0].egress.relayswarm.fullyAttributed, false);
+  const { qdisc } = candidateEgress.after;
+  qdisc.qdiscReadFinishedEpochMs += 500;
+  assert.equal(scoreCap().peerNetworkCapVerified, false);
+  qdisc.qdiscReadFinishedEpochMs -= 500;
+  candidateEgress.after.qdisc.namespaceInode = "102";
+  assert.equal(scoreCap().peerNetworkCapVerified, false);
+
   validated[0].epochMs += 2;
   donor.liveLagSamples.forEach(sample => { sample.latencyMs += 1200; });
   summary = score();
