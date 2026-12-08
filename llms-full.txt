@@ -8251,37 +8251,33 @@ retired, the permanent leases and publisher identity stayed stable, and the
 playlists advanced. It records HTTP recovery and when both original players
 rendered video and decoded audio from the successor generation, with a
 60-second playback recovery limit. The check uses loopback and private fixture
-state. It selects `ffmpeg` on `PATH` for the default smoke. For qualification,
-pass the two native executables in separate runs after checking the in-house
-digest against its independently recorded build receipt.
-
-```sh
-npm run test:broadcast:parent-recovery -- --ffmpeg "$STOCK_FFMPEG" --resultsDir artifacts/broadcast-parent-recovery/stock
-npm run test:broadcast:parent-recovery -- --ffmpeg "$IN_HOUSE_FFMPEG" --resultsDir artifacts/broadcast-parent-recovery/in-house
-```
-
-The receipt records the executable's SHA-256 and version line. The fixture uses
-that executable for the producer and both broadcaster parents. Linux `/proc`
+state. The fixture uses one FFmpeg executable for the producer and both
+broadcaster parents. Linux `/proc`
 must identify each managed encoder as the selected file, with the exact fixture
 output arguments and the expected process ancestry.
 
 The broadcast browser fixture uses loopback Chrome, synthetic media and explicit
-RTC/fake-media fixture flags. The default smoke selects `ffmpeg` on `PATH`. For
-real-ingest qualification, verify the in-house FFmpeg SHA-256 against its
-independent build receipt and run the same journey for both builds. Use fresh
-output directories and the same source revision, Chrome and MediaMTX for both
-runs.
+RTC/fake-media fixture flags. One FFmpeg executable drives its synthetic
+producer, supervised HLS pipeline and startup failure diagnostic. Both fixtures
+default to `ffmpeg` on `PATH` for smoke checks and accept `--ffmpeg PATH`.
+
+On Linux, run both broadcaster journeys against stock and in-house FFmpeg from
+a clean checkout with the pinned MediaMTX router installed. Take the in-house
+SHA-256 from its independent build receipt. Choose a new results directory.
 
 ```sh
-npm run test:broadcast:browser -- --ffmpeg "$STOCK_FFMPEG" --resultsDir artifacts/broadcast-browser/stock
-npm run test:broadcast:browser -- --ffmpeg "$IN_HOUSE_FFMPEG" --resultsDir artifacts/broadcast-browser/in-house
+node scripts/qualify-broadcast-ffmpeg-builds.mjs --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
+  "$STOCK_FFMPEG" "$IN_HOUSE_FFMPEG" "$CHROME_PATH" artifacts/paired-broadcaster
 ```
 
-Keep the chosen binaries fixed during both runs. The receipt records the
-resolved executable's SHA-256 and version line. That one executable drives the
-synthetic producer, supervised HLS pipeline and startup failure diagnostic.
+The launcher runs all four cases even after a fixture fails. It preserves their
+receipts and process logs under the results directory. `qualification.json`
+records the source checks, exact executable digests, observed versions, file
+digests for case receipts and the combined verdict. A pass requires both
+journeys to pass on both builds with the same clean source, Chrome and MediaMTX.
 
-The receipt also adds bounded observations of existing
+The real-ingest fixture uses a diagnostic browser bundle. Its receipt adds
+bounded observations of existing
 media request events: at most four pages, 512 shared object labels, 256 retained
 rows and 64 tracked active requests per page. Labels correlate the same private
 pathname/range within one run; they do not reveal paths, queries or parsed

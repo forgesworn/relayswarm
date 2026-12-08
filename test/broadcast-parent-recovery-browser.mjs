@@ -9,7 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { chromium } from "playwright-core";
-import { sameFfmpegFile, selectFixtureFfmpeg } from "./support/broadcast-fixture-ffmpeg.mjs";
+import { sameExecutableFile, selectFixtureFfmpeg } from "./support/broadcast-fixture-ffmpeg.mjs";
 
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/opt/google/chrome/chrome" },
@@ -106,7 +106,7 @@ async function encoderWriters(generation = null) {
     const run = low?.slice(media.length + 1, -"/low/index.m3u8".length);
     if (!run || (generation && run !== generation) || !args.includes(join(media, run, "high/index.m3u8"))) return null;
     const selectedExecutable = executable === selectedFfmpeg.path
-      && sameFfmpegFile(await readableExecutable(() => stat(exe, { bigint: true })), selectedFfmpeg.fileIdentity)
+      && sameExecutableFile(await readableExecutable(() => stat(exe, { bigint: true })), selectedFfmpeg.fileIdentity)
       && await readableExecutable(() => readlink(exe)) === executable;
     const current = await processIdentity(Number(pid));
     return sameProcess(first, current) && live(current) ? { ...current, run, selectedExecutable } : null;
@@ -242,7 +242,7 @@ async function retainedProcesses() {
   const current = await Promise.all([router, producer].map((record) => processIdentity(record.identity.pid)));
   assert.ok([router, producer].every((record, index) => !record.exit && live(current[index]) && sameProcess(record.identity, current[index])), "Router and source must remain the same processes throughout");
   const source = await readableExecutable(() => stat(`/proc/${producer.identity.pid}/exe`, { bigint: true }));
-  assert.ok(sameFfmpegFile(source, selectedFfmpeg.fileIdentity), "The source must run the identified FFmpeg executable throughout");
+  assert.ok(sameExecutableFile(source, selectedFfmpeg.fileIdentity), "The source must run the identified FFmpeg executable throughout");
   return current;
 }
 
