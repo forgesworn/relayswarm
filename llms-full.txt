@@ -3558,6 +3558,31 @@ prerelease of 21 October 2026, including failures recorded then, is in
   each recorded one dropped frame. The strict playback quality gate remains open.
   [Pull-request smoke](https://github.com/forgesworn/relayswarm/actions/runs/48076286848)
   · [Capped rotated repeats](https://github.com/forgesworn/relayswarm/actions/runs/48076325138)
+- **Capped startup timing.** Three rotated repeats added a second RelaySwarm
+  room that held peer admission for 3.5 s. All 24 viewer windows requested one
+  HD fragment before switching to UHD. All six held seats requested UHD before
+  admission was released. The held audiences rendered their first frames
+  83–108 ms earlier and their first UHD frames 82–92 ms earlier than audiences
+  with immediate admission. Held rooms read 114,688–1,359,872 B more from origin
+  and audiences accepted 114,688–1,245,184 B less verified peer media. The
+  previous extra HD step did not recur. All six immediate-admission RelaySwarm
+  windows cleared the UHD floor without stalls, drops or fatal errors. Plain
+  HLS dropped one frame on each seat in the second repeat, leaving two of
+  three immediate-admission comparisons with clean playback on both sides.
+  [Hosted startup timing run](https://github.com/forgesworn/relayswarm/actions/runs/48081997116)
+- **Audience fetch timing.** Three comparisons under the verified 10 Mbit/s
+  peer cap held the donor and audience live targets at 8 s and 11 s. A 6 s
+  audience forward-buffer limit moved median fragment requests 3.40–3.59 s
+  closer to the playhead. The SDK found a matching peer at its first
+  eligibility check on 11–15 requests per candidate room, up from 0–1. All
+  measured lag percentiles stayed within 91 ms of stock. The third pair met
+  every gate and used 1,228,800 B less origin traffic for the same media
+  (0.54%) and 7,781,540 B less across the room (3.33%). The first two pairs
+  missed the 90% visible UHD floor on the stock audience (88.33%) and on
+  the candidate donor (85.33%), respectively. The stock donor also dropped
+  one frame in the second pair. The candidate moved requests into a more
+  favourable peer window, with the all-repeat playback gate still open.
+  [Hosted audience fetch timing run](https://github.com/forgesworn/relayswarm/actions/runs/48083848540)
 
 These runs use synthetic media and a single hosted machine per run. Physical devices,
 public NAT paths, sustained rooms and provider egress remain under the
