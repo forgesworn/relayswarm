@@ -18,6 +18,7 @@ const walk = (directory) => readdirSync(directory, { withFileTypes: true }).flat
   return entry.isDirectory() ? walk(path) : [path];
 });
 const sourceCommit = run("git", ["rev-parse", "HEAD"]).toString().trim();
+const { version: packageVersion } = JSON.parse(run("git", ["show", `${sourceCommit}:package.json`]).toString());
 
 if (command === "verify") {
   const directory = resolve(process.argv[3] ?? join(root, "artifacts/core-release"));
@@ -39,6 +40,7 @@ if (command === "verify") {
     if (expected.length !== listed.size || expected.some((file) => !listed.has(file))) throw new Error(`Incomplete ${platform} artefacts`);
     const metadata = JSON.parse(readFileSync(join(base, `BUILD-METADATA-${platform}.json`)));
     if (metadata.sourceCommit !== sourceCommit || metadata.platform !== platform) throw new Error(`${platform} artefacts are not from this commit`);
+    if (metadata.packageVersion !== packageVersion) throw new Error(`${platform} artefacts are not for package version ${packageVersion}`);
     if (platform === "apple" && readFileSync(join(base, "relayswarm-core.xcframework.zip.checksum"), "utf8").trim() !== sha256(join(base, "relayswarm-core.xcframework.zip"))) throw new Error("SwiftPM checksum differs from the archive");
   }
   if (files.some((file) => !allowed.has(file))) throw new Error("Unexpected files beside the native artefacts");
@@ -96,7 +98,7 @@ if (command === "apple") {
   cpSync(library, join(out, "relayswarm-core.aar")); outputFiles.push("relayswarm-core.aar");
 }
 const metadata = `BUILD-METADATA-${command}.json`;
-writeFileSync(join(out, metadata), JSON.stringify({ sourceCommit, platform: command, packageVersion: JSON.parse(readFileSync(join(root, "package.json"))).version,
+writeFileSync(join(out, metadata), JSON.stringify({ sourceCommit, platform: command, packageVersion,
   node: process.version, rust: run("rustc", ["--version"], { cwd: join(root, "core") }).toString().trim() }, null, 2) + "\n");
 outputFiles.push(metadata);
 writeFileSync(join(out, `SHA256SUMS-${command}`), outputFiles.map((file) => `${sha256(join(out, file))}  ${file}`).join("\n") + "\n");
