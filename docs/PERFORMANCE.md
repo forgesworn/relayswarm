@@ -202,6 +202,9 @@ viewers start together and the arm order reverses in the second repetition.
 npm run test:playback:qualification -- --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
 ```
 
+Use `--audience-delay` with the [two-build qualification command](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
+to run this same loopback comparison with stock and verified in-house FFmpeg.
+
 Read `live-audience-delay.json` in the run directory. `summary.execution`
 reports whether the harness captured the planned arms. `summary.comparison`
 reports achieved live lag, visible 4K share, stalls and drops, verified peer
