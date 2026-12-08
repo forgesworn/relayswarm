@@ -1,0 +1,53 @@
+name: Peer egress calibration
+
+on:
+  push:
+    branches: [test/peer-egress-calibration-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  calibrate:
+    if: github.repository == 'forgesworn/RelaySwarm' && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Initialise the receipt
+        run: |
+          jq -n --arg sha "$GITHUB_SHA" --arg image "${ImageVersion:-unknown}" \
+            '{ok: false, phase: "setup", sourceRevision: $sha, runnerImage: $image}' \
+            > "$RUNNER_TEMP/peer-egress-calibration.json"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install iperf3 for the synthetic probes
+        run: |
+          if ! command -v iperf3 >/dev/null; then
+            sudo -n apt-get update -qq
+            printf '%s\n' 'iperf3 iperf3/start_daemon boolean false' | sudo -n debconf-set-selections
+            sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iperf3
+          fi
+      - name: Run the namespace calibration
+        run: |
+          receipt="$RUNNER_TEMP/peer-egress-calibration.json"
+          status=0
+          sudo -n python3 -B test/support/calibrate-peer-egress.py > "$receipt.raw" || status=$?
+          if jq -e 'type == "object" and (.ok | type == "boolean")' "$receipt.raw" >/dev/null; then
+            jq --arg sha "$GITHUB_SHA" --arg image "${ImageVersion:-unknown}" \
+              '. + {sourceRevision: $sha, runnerImage: $image}' "$receipt.raw" > "$receipt"
+          else
+            status=1
+          fi
+          jq -e '{ok, failures, assessment, cleanup}' "$receipt"
+          jq -e '.ok == true' "$receipt" >/dev/null || status=1
+          exit "$status"
+      - name: Retain the synthetic calibration receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: peer-egress-calibration
+          path: ${{ runner.temp }}/peer-egress-calibration.json
+          if-no-files-found: error
+          retention-days: 14
