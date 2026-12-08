@@ -9252,6 +9252,35 @@ deadline. Run it while the reference machine
 is otherwise idle, preserve each attempt, and report a missed bound even when
 fallback succeeds. These timings end at the loader call in a Node fixture.
 
+### Buffered initial peer probe experiment
+
+This experiment uses signed synthetic objects, the real WASM scheduler,
+local HTTP and a simulated data channel. Three earlier verified pieces on
+the same link and rendition fund the test's two-piece initial request.
+The fixture leaves the existing four-piece refill, first-byte deadline and
+recovery deadline in place. The first HTTP range starts before the peer
+request.
+
+```sh
+RELAYSWARM_FIXTURE_SIZED_PROBE=retain-tail node --test --test-name-pattern='buffered probe falsification' test/browser-hardening-core.mjs
+RELAYSWARM_FIXTURE_SIZED_PROBE=full-complement node --test --test-name-pattern='buffered probe falsification' test/browser-hardening-core.mjs
+```
+
+On 8 December 2026, the retained-tail comparison transferred the exact
+1,572,864-byte object. Its two-piece probe cut HTTP response bodies from
+1,245,184 to 1,179,648 bytes by accepting one more verified 65,536-byte peer
+piece. In the separate full-complement comparison, assigning all remaining
+pieces to HTTP immediately erased the four-piece refill. That two-piece
+arm used 196,608 more HTTP body bytes than the ordinary scheduler.
+
+Across both comparisons, the first HTTP range started in 1.88–9.67 ms.
+Slow and stalled peers earned zero credit and recovered the exact object
+from disjoint HTTP 206 bodies within the original mixed deadline. Corrupt
+delivery earned zero credit and triggered the existing integrity ban and
+whole-origin fallback. Its total included the 131,072 HTTP body bytes read
+from the abandoned range response. The fixture explicitly selects the
+experimental initial partition. Native playback qualification is separate.
+
 For release acceptance, use an exact candidate on physical Android and iPhone,
 desktop Safari and Firefox, separate networks and TURN over TLS. Compare
 complete rooms at matched displayed quality and live-edge lag. Include the

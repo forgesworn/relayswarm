@@ -62,6 +62,9 @@ while the receiver holds all signed presence frames, then releases presence for
 the original HTTP-win and reused-peer controls. Native loopback Chrome/WASM
 passes; this is protocol data, not video or device qualification. The v0.4.2
 tag's two failed browser attempts remain historical RED.
+The buffered peer probe experiment in PERFORMANCE.md uses signed synthetic
+bytes and real HTTP. Keeping the existing peer refill, an extra initial peer
+piece displaced 65,536 HTTP body bytes in the Node/WASM fixture.
 v0.4.3 adds opt-in sustainablePeerWait: serial waits and extensions fit within
 each segment/part duration less measured origin recovery with a 25% and 100 ms
 margin. Independent cached-peer races retain their window beside immediate HTTP.
