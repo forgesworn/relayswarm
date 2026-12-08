@@ -189,6 +189,28 @@ Local media counters provide diagnostics for that comparison. See the
 [production delivery checklist](PRODUCTION-READINESS.md#delivery-checklist)
 and [field test guide](FIELD-TEST.md#collect-comparable-receipts).
 
+### Live audience-delay comparison
+
+Run the paired loopback experiment with two-second live HLS segments, a
+consenting donor and a receive-only audience viewer. Both arms use the same
+synthetic 720p and 2160p encode and automatic rendition selection. The donor
+targets eight seconds behind the live edge in each arm. The audience targets
+eight seconds in the control and eleven seconds in the candidate. The two
+viewers start together and the arm order reverses in the second repetition.
+
+```sh
+npm run test:playback:qualification -- --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
+```
+
+Read `live-audience-delay.json` in the run directory. `summary.execution`
+reports whether the harness captured the planned arms. `summary.comparison`
+reports achieved live lag, visible 4K share, stalls and drops, verified peer
+payload and the change in origin media response bodies across both viewers.
+The 30-second window starts at fixture publication, so startup time earns no
+4K credit. HTTP counts include bytes in incomplete responses. SDK upload
+reservations are reported separately. The loopback measurement covers two
+viewers and excludes TURN, internet paths and provider costs.
+
 ## Changes and measurements
 
 ### Peer links and the WebAssembly boundary
