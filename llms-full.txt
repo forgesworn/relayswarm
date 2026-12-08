@@ -9252,6 +9252,58 @@ zero bytes on both arms at every size. Chrome rejected a changed
 certificate hash, and the receiver rejected an entire WebTransport object
 when given the wrong expected SHA-256.
 
+### HTTP/2 and WebTransport origin fan-out
+
+Use the same pinned Go helper to serve an identical 6 MiB object from
+one process over HTTP/2 (TCP/TLS) and WebTransport (QUIC v1). The following
+commands use one or four isolated Chrome contexts, each with its own warmed
+connection and an independently verified SHA-256. Each receiver requests one
+object every two seconds for twelve rounds. Completion includes verification
+and is measured from the round's scheduled start against a 1,500 ms deadline.
+
+~~~sh
+for receivers in 1 4; do
+  node scripts/bench-loopback-origin.mjs --webtransport-binary "$PWD/artifacts/webtransport-loopback" --receivers "$receivers"
+  node scripts/bench-loopback-origin.mjs --webtransport-binary "$PWD/artifacts/webtransport-loopback" --receivers "$receivers" --webtransport-first
+done
+~~~
+
+The fixture listens only on IPv4 loopback. Chrome witnesses HTTP/2 using
+[`nextHopProtocol`](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceResourceTiming/nextHopProtocol)
+and requires fresh response bytes on the same connection as its warmup.
+WebTransport reuses one dedicated QUIC connection and opens one stream per
+object. The Chrome HTTP/2 profile accepts the ephemeral certificate's
+[exact SPKI](https://chromium.googlesource.com/chromium/src/+/8402d3c5bc13e018fa75eba650ed881755e0223b)
+and the WebTransport profile pins the ephemeral certificate's leaf digest.
+Chrome must reject a different pin for each path before timing begins.
+
+The receipt records each deadline outcome, scheduled launch offset and
+verified bytes. It reads the Go process's cumulative CPU clock and
+[Chrome's cumulative per-process CPU clocks](https://chromedevtools.github.io/devtools-protocol/tot/SystemInfo/#method-getProcessInfo)
+before and after the timed window. It reports Chrome CPU only when the
+observed process set is stable at both snapshots. The separate two-second
+idle window is reported without subtracting it from the work window.
+The benchmark measures implementation cost and verified delivery on one
+host with equal application payloads. Playback, origin displacement and
+public-network behaviour require separate evidence.
+
+On 8 December 2026, an Apple M1 with Chrome 158.0.8127.108, Node 24.21.0
+and Go 1.27.4 ran both arm orders at one and four viewers. Each transport
+verified all 120 scheduled objects by 1,500 ms. The largest recorded launch
+offset was 2.3 ms. The 1 ms control credited zero bytes on both transports.
+
+| Viewers | First arm | HTTP/2 p90 (ms) | WebTransport p90 (ms) | HTTP/2 Go CPU (s) | WebTransport Go CPU (s) | HTTP/2 Chrome CPU (s) | WebTransport Chrome CPU (s) |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | HTTP/2 | 56.0 | 55.1 | 0.11 | 0.56 | 4.38 | 0.77 |
+| 1 | WebTransport | 38.8 | 155.0 | 0.13 | 0.49 | 4.32 | 3.37 |
+| 4 | HTTP/2 | 81.9 | 173.8 | 0.36 | 1.80 | 6.00 | 7.51 |
+| 4 | WebTransport | 69.5 | 130.6 | 0.33 | 1.83 | 4.88 | 6.71 |
+
+At four viewers, HTTP/2 used 80–82% less Go CPU to deliver the same 288 MiB
+per arm and order. The Chrome CPU readings varied with load and arm order.
+The comparison includes each implementation's protocol stack, framing and
+browser receive API.
+
 ## 4K playback qualification
 
 Generate one synthetic H.264/AAC HLS asset with 720p and 2160p renditions, then

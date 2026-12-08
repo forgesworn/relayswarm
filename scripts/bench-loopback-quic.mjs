@@ -47,7 +47,7 @@ function openHelper(executablePath, args, name) {
     })();
   }
 
-  return { read, close, write: record => child.stdin.write(JSON.stringify(record) + "\n") };
+  return { pid: child.pid, read, close, write: record => child.stdin.write(JSON.stringify(record) + "\n") };
 }
 
 // Process startup and JSON IPC are excluded from the native measurements.
@@ -71,16 +71,23 @@ export async function openQuicObjectBenchmark(executablePath) {
   }
 }
 
-export async function openWebTransportObjectBenchmark(executablePath, origin) {
-  const { read, close } = openHelper(executablePath, [origin], "WebTransport");
+export async function openWebTransportObjectBenchmark(executablePath, origin, { originComparison = false } = {}) {
+  const args = originComparison ? ["--origin-comparison", origin] : [origin];
+  const { pid, read, close } = openHelper(executablePath, args, "WebTransport");
   try {
-    const { url, certSha256, goVersion, webTransportVersion, quicGoVersion } = await read(5_000, "startup");
+    const { url, certSha256, goVersion, webTransportVersion, quicGoVersion, httpsUrl, certSpkiSha256 } = await read(5_000, "startup");
     assert.match(url, /^https:\/\/127\.0\.0\.1:\d{1,5}\/object$/u, "Expected a loopback WebTransport endpoint.");
     assert(Number(new URL(url).port) > 0, "Expected an explicit nonzero WebTransport port.");
     assert.match(certSha256, /^[a-f0-9]{64}$/u, "Expected the leaf certificate's SHA-256.");
     assert.match(goVersion, /^go\d+\.\d+(\.\d+)?$/u, "WebTransport helper must report its Go version.");
     assert.equal(webTransportVersion, "v0.13.0", "Use the pinned RelaySwarm WebTransport helper.");
     assert.equal(quicGoVersion, "v0.66.0", "Use the pinned quic-go version for the WebTransport helper.");
+    if (originComparison) {
+      assert.match(httpsUrl, /^https:\/\/127\.0\.0\.1:\d{1,5}\/object$/u, "Expected a loopback HTTPS endpoint.");
+      assert(Number(new URL(httpsUrl).port) > 0, "Expected an explicit nonzero HTTPS port.");
+      assert.match(certSpkiSha256, /^[A-Za-z0-9+/]{43}=$/u, "Expected a single base64 SHA-256 SPKI pin.");
+      return { endpoint: { url, certSha256, httpsUrl, certSpkiSha256 }, goVersion, webTransportVersion, quicGoVersion, close, pid };
+    }
     return { endpoint: { url, certSha256 }, goVersion, webTransportVersion, quicGoVersion, close };
   } catch (error) {
     await close().catch(() => {});
