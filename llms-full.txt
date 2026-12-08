@@ -8251,7 +8251,19 @@ retired, the permanent leases and publisher identity stayed stable, and the
 playlists advanced. It records HTTP recovery and when both original players
 rendered video and decoded audio from the successor generation, with a
 60-second playback recovery limit. The check uses loopback and private fixture
-state.
+state. It selects `ffmpeg` on `PATH` for the default smoke. For qualification,
+pass the two native executables in separate runs after checking the in-house
+digest against its independently recorded build receipt.
+
+```sh
+npm run test:broadcast:parent-recovery -- --ffmpeg "$STOCK_FFMPEG" --resultsDir artifacts/broadcast-parent-recovery/stock
+npm run test:broadcast:parent-recovery -- --ffmpeg "$IN_HOUSE_FFMPEG" --resultsDir artifacts/broadcast-parent-recovery/in-house
+```
+
+The receipt records the executable's SHA-256 and version line. The fixture uses
+that executable for the producer and both broadcaster parents. Linux `/proc`
+must identify each managed encoder as the selected file, with the exact fixture
+output arguments and the expected process ancestry.
 
 The broadcast browser fixture uses loopback Chrome, synthetic media and explicit
 RTC/fake-media fixture flags. The default smoke selects `ffmpeg` on `PATH`. For

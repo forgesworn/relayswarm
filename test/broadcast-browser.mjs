@@ -2,20 +2,21 @@
 // A synthetic real-time producer, local MediaMTX routing, the native FFmpeg
 // pipeline and real Chrome players. This does not exercise OBS or YouTube.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer, createConnection } from "node:net";
 import { createHash } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, writeFile, rm, realpath, lstat, open, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, mkdtemp, readFile, writeFile, rm, realpath, lstat, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
-import { parseArgs, promisify } from "node:util";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import { installMediaDiagnostics } from "./support/browser-media-diagnostics.mjs";
 import { createBroadcastRequestTimings } from "./support/broadcast-request-timings.mjs";
 import { startBroadcastPipeline, broadcastEncoderArgs } from "../src/broadcast-pipeline.mjs";
 import { startObservedDemo } from "./support/broadcast-observed-demo.mjs";
 import { extractFinal } from "./support/broadcast-final-extraction.mjs";
+import { selectFixtureFfmpeg } from "./support/broadcast-fixture-ffmpeg.mjs";
 
 const { values } = parseArgs({ options: { chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, resultsDir: { type: "string", default: "artifacts/broadcast-browser" }, mediamtx: { type: "string", default: process.env.MEDIAMTX_PATH || process.env.MEDIAMTX_BINARY || "artifacts/tools/mediamtx-v1.21.2/mediamtx" }, ffmpeg: { type: "string" }, "verify-mediamtx-only": { type: "boolean", default: false }, "legacy-playlist-reload": { type: "boolean", default: false } } });
 const pinnedArchives = {
@@ -52,32 +53,6 @@ async function verifyRouter(binary) {
 if (values["verify-mediamtx-only"]) {
   console.log(JSON.stringify(await verifyRouter(resolve(values.mediamtx)), null, 2));
   process.exit(0);
-}
-
-async function resolveFfmpeg(explicitPath) {
-  if (explicitPath === "") throw new Error("--ffmpeg requires a nonempty executable path.");
-  const candidates = explicitPath === undefined
-    ? (process.env.PATH ?? "/usr/bin:/bin").split(delimiter).map((directory) => resolve(directory, "ffmpeg"))
-    : [resolve(explicitPath)];
-  for (const candidate of candidates) {
-    try {
-      if (!(await stat(candidate)).isFile()) continue;
-      await access(candidate, constants.X_OK);
-      return await realpath(candidate);
-    } catch (error) {
-      if (explicitPath !== undefined) throw new Error(`Cannot use --ffmpeg path: ${error.message}`);
-    }
-  }
-  throw new Error(explicitPath === undefined ? "No executable FFmpeg found on PATH." : "--ffmpeg must name a regular executable file.");
-}
-
-async function identifyFfmpeg(ffmpeg) {
-  const hash = createHash("sha256");
-  for await (const bytes of createReadStream(ffmpeg)) hash.update(bytes);
-  const { stdout } = await promisify(execFile)(ffmpeg, ["-version"], { timeout: 5000, maxBuffer: 32768, killSignal: "SIGKILL" });
-  const ffmpegVersion = stdout.split(/\r?\n/u, 1)[0];
-  if (!/^ffmpeg version \S/u.test(ffmpegVersion)) throw new Error("Selected FFmpeg did not report its version.");
-  return { ffmpegBinarySha256: hash.digest("hex"), ffmpegVersion };
 }
 
 // Synchronous server counters only; no requests, page reads or inferred zeros.
@@ -138,8 +113,8 @@ function listening(port) {
 }
 await mkdir(values.resultsDir, { recursive: true });
 try {
-  const ffmpeg = await resolveFfmpeg(values.ffmpeg);
-  Object.assign(receipt.scope, await identifyFfmpeg(ffmpeg));
+  const { path: ffmpeg, provenance } = await selectFixtureFfmpeg(values.ffmpeg);
+  Object.assign(receipt.scope, provenance);
   root = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-broadcast-browser-"));
   const [rtmpPort, rtspPort] = await ports();
   const binary = resolve(values.mediamtx);
