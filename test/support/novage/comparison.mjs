@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -16,7 +16,7 @@ export async function buildNovageControl(fixture, signal) {
   const bundle = await build({ entryPoints: [client], bundle: true, format: "esm", platform: "browser", write: false, minify: true,
     define: { RELAYSWARM_PLAYBACK_QUALIFICATION: "true", RELAYSWARM_INLINE_POLICY_ENDPOINT: "null" },
     plugins: [{ name: "qualification-only-novage", setup(builder) {
-      builder.onLoad({ filter: /[/\\]demo[/\\]client\.mjs$/u }, () => ({ contents: overlay, loader: "js", resolveDir: fileURLToPath(new URL("../../../demo/", import.meta.url)) }));
+      builder.onLoad({ filter: /[/\\]demo[/\\]client\.mjs$/ }, () => ({ contents: overlay, loader: "js", resolveDir: dirname(client) }));
     } }],
   });
   const objects = {};
