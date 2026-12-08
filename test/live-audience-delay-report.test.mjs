@@ -259,7 +259,8 @@ test("projection comparison requires the two pinned WASM builds to drive selecti
       Object.assign(viewer, { mode: "peer-first", serving: viewer.role === "donor", uploadLimit: 1_250_000,
         warmAheadEnabled: false, steadyPeerWindow: false, core: "ready" });
       viewer.projectionCore = { selection: "wasm", fallbacks: 0, sha256: input.plan.coreBuilds[row.projectionPolicy].sha256 };
-      viewer.peerTimeline = { eligibility: { dropped: 4, counters: { "projected-late": 3 }, records: [
+      viewer.peerTimeline = { eligibility: { dropped: 4, sizeScopedProjectionRelaxed: legacy ? 0 : 2,
+        counters: { "projected-late": 3 }, records: [
         { reason: "projected-late", matchingHave: false, projection: { stage: "entry" } },
         { reason: "projected-late", matchingHave: true, projection: { stage: "entry" } },
       ] } };
@@ -272,8 +273,43 @@ test("projection comparison requires the two pinned WASM builds to drive selecti
   assert.equal(passing.uploadLimitsEquivalent, true);
   assert.equal(passing.comparisons[0].controls["size-scoped"].matchedOriginBodies.matchedDeltaBytes, -2_000_000);
   assert.deepEqual(passing.comparisons[0].projectionEvidence.legacy,
-    { projectedLate: 3, evictedDecisions: 4, retainedNoHaveEntryDeclines: 1 });
+    { projectedLate: 3, evictedDecisions: 4, sizeScopedProjectionRelaxed: 0, retainedNoHaveEntryDeclines: 1 });
+  assert.deepEqual(passing.comparisons[0].projectionGates, {
+    sizeScopedDecisionObserved: true, audienceMatchedOriginReduced: true, audienceVerifiedPeerBytesIncreased: true,
+  });
   const candidate = input.trials[1].viewers[1];
+  const legacy = input.trials[0].viewers[1];
+  const eligibility = candidate.peerTimeline.eligibility;
+  delete eligibility.sizeScopedProjectionRelaxed;
+  assert.equal(score().sustainedOutcome, "incomplete");
+  eligibility.sizeScopedProjectionRelaxed = 0;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().sustainedOutcome, "fail");
+  assert.equal(score().comparisons[0].projectionGates.sizeScopedDecisionObserved, false);
+  eligibility.sizeScopedProjectionRelaxed = 2;
+  legacy.peerTimeline.eligibility.sizeScopedProjectionRelaxed = 1;
+  assert.equal(score().sustainedOutcome, "incomplete");
+  legacy.peerTimeline.eligibility.sizeScopedProjectionRelaxed = 0;
+  const originalPeerBytes = candidate.verifiedPeerBytes;
+  candidate.verifiedPeerBytes = legacy.verifiedPeerBytes;
+  assert.equal(score().sustainedOutcome, "fail");
+  assert.equal(score().comparisons[0].projectionGates.audienceVerifiedPeerBytesIncreased, false);
+  candidate.verifiedPeerBytes = originalPeerBytes;
+  const [audienceHttp, donorHttp] = ["audience", "donor"].map(role =>
+    input.trials[1].roomHttp.viewers.find(viewer => viewer.role === role));
+  audienceHttp.matchedMedia.http[0][1] += 2_000_000;
+  audienceHttp.originBodyBytes += 2_000_000;
+  donorHttp.matchedMedia.http[0][1] -= 2_000_000;
+  donorHttp.originBodyBytes -= 2_000_000;
+  const donorSavingsOnly = score();
+  assert.equal(donorSavingsOnly.execution.ok, true);
+  assert.equal(donorSavingsOnly.comparisons[0].controls["size-scoped"].matchedOriginBodies.matchedDeltaBytes, -2_000_000);
+  assert.equal(donorSavingsOnly.comparisons[0].projectionGates.audienceMatchedOriginReduced, false);
+  assert.equal(donorSavingsOnly.sustainedOutcome, "fail");
+  audienceHttp.matchedMedia.http[0][1] -= 2_000_000;
+  audienceHttp.originBodyBytes -= 2_000_000;
+  donorHttp.matchedMedia.http[0][1] += 2_000_000;
+  donorHttp.originBodyBytes += 2_000_000;
   const core = { ...candidate.projectionCore };
   for (const wrong of [{ sha256: input.plan.coreBuilds.legacy.sha256 }, { selection: "js" }, { fallbacks: 1 }]) {
     candidate.projectionCore = { ...core, ...wrong };

@@ -5330,10 +5330,14 @@ launcher hashes the two WASM builds before calibration and checks both
 encoder receipts against those hashes. Each saves a
 `live-projection-comparison.json` receipt with playback quality, lag, peer
 bytes, total HTTP media body bytes and matched HTTP media body bytes. The
-projection diagnostic counts describe the browser capture and show separately
-the decisions retained in the bounded history and the number of evictions.
-Both encoders must meet the playback and lag gates and reduce both HTTP
-totals in both pairs.
+projection diagnostics count how often stale size-specific evidence relaxed an
+audience projection that the global timestamp would have rejected. The legacy
+arm must report zero such evaluations and the candidate must report at least
+one in each pair. Each pair must also meet the playback and lag gates, reduce
+whole-room and matched HTTP bytes, reduce matched audience HTTP bytes and
+increase verified audience peer bytes. The peer-byte comparison covers the
+audience capture as a whole. An individual projection evaluation does not
+identify which transfer supplied the bytes.
 
 ## Publish your own media
 

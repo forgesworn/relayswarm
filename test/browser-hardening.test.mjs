@@ -9583,6 +9583,7 @@ test("a quick small delivery cannot keep a large segment on the projected-late p
     await clock.settle(prime());
     assert.equal(segments().peerFirstLoaded, 1);
     assert.equal(f.rows().at(-1).projection.stage, "commitment", "fresh slow evidence declines the larger segment");
+    assert.equal(f.swarm.metrics().peerEligibilityDiagnostics.sizeScopedProjectionRelaxed, 0);
 
     await clock.advance(16_000);
     setBytes(smallSegment);
@@ -9599,6 +9600,8 @@ test("a quick small delivery cannot keep a large segment on the projected-late p
     assert.equal(f.rows().filter(row => row.reason === "have-at-entry").at(-1).trial, undefined, "the holder already has delivery history");
     assert.equal(f.counters()["no-have-wait"], 1, "a FETCH without HAVE can reach the existing bounded wait");
     assert.equal(segments().originFallbacks, before + 2, "both loads without a peer delivery still complete over HTTP");
+    assert.ok(f.swarm.metrics().peerEligibilityDiagnostics.sizeScopedProjectionRelaxed > 0,
+      "the global timestamp would still decline an evaluation made eligible by size-scoped freshness");
   } finally { clock.restore(); await f.close(); }
 });
 

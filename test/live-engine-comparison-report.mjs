@@ -93,8 +93,10 @@ function projectionEvidence(row, expected) {
       viewer.projectionCore.fallbacks === 0)) return null;
   const audience = row.viewers.find(viewer => viewer.role === "audience");
   const eligibility = audience?.peerTimeline?.eligibility;
-  if (!Array.isArray(eligibility?.records) || !count(eligibility.dropped) || !count(eligibility.counters?.["projected-late"])) return null;
+  if (!Array.isArray(eligibility?.records) || !count(eligibility.dropped) || !count(eligibility.counters?.["projected-late"]) ||
+      !count(eligibility.sizeScopedProjectionRelaxed) || (row.projectionPolicy === "legacy" && eligibility.sizeScopedProjectionRelaxed !== 0)) return null;
   return { projectedLate: eligibility.counters["projected-late"], evictedDecisions: eligibility.dropped,
+    sizeScopedProjectionRelaxed: eligibility.sizeScopedProjectionRelaxed,
     retainedNoHaveEntryDeclines: eligibility.records.filter(row => row?.reason === "projected-late" &&
       row.matchingHave === false && row.projection?.stage === "entry").length };
 }
@@ -150,7 +152,7 @@ export function summarizeLiveEngineComparison({ kind, source, media, plan, trial
       if (!arm || issues.length !== before) return [engine, null];
       const policyEvidence = projection ? projectionEvidence(row, plan.coreBuilds?.[engine]?.sha256) : null;
       if (projection && !policyEvidence) {
-        issues.push(`${label}: expected stock playback settings and verified WASM selection`);
+        issues.push(`${label}: expected stock playback settings and verified WASM selection with projection diagnostics`);
         return [engine, null];
       }
       const peer = engine === "novage" ? novageWholePeerMedia(row, sizes) : null;
@@ -186,8 +188,20 @@ export function summarizeLiveEngineComparison({ kind, source, media, plan, trial
         legacyVerifiedAudiencePeerBytes: arms[control]?.arm.viewers.audience.verifiedPeerBytes ?? null }),
       ...(egress && { egress }) };
     if (sustained) {
-      comparison.sustainedOutcome = controls[candidate]?.matchedOriginBodies.status === "complete"
-        ? sustainedOutcome(controls[candidate], comparison.verifiedAudiencePeerBytes) : "incomplete";
+      const pair = controls[candidate];
+      const matched = pair?.matchedOriginBodies;
+      if (projection) {
+        comparison.projectionGates = matched?.status === "complete" ? {
+          sizeScopedDecisionObserved: arms[candidate].policyEvidence.sizeScopedProjectionRelaxed > 0,
+          audienceMatchedOriginReduced: matched.viewers.find(viewer => viewer.role === "audience").matchedDeltaBytes < 0,
+          audienceVerifiedPeerBytesIncreased: comparison.verifiedAudiencePeerBytes > comparison.legacyVerifiedAudiencePeerBytes,
+        } : null;
+      }
+      comparison.sustainedOutcome = matched?.status === "complete"
+        ? sustainedOutcome(pair, comparison.verifiedAudiencePeerBytes) : "incomplete";
+      if (comparison.sustainedOutcome === "pass" && projection && !Object.values(comparison.projectionGates).every(Boolean)) {
+        comparison.sustainedOutcome = "fail";
+      }
     }
     return comparison;
   });
