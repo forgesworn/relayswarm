@@ -192,6 +192,42 @@ test("native installed client discovers cached presence, transfers in a separate
   } finally { await seeder?.close(); await context.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test("the native CLI on Node-API 9 uses only verified origin fallback", { timeout: 15_000 }, async (t) => {
+  const bytes = Buffer.from("known native object");
+  let body = bytes;
+  const context = await fixture((_request, response) => response.end(body), { bytes });
+  t.after(() => context.close());
+  const directory = await mkdtemp(join(tmpdir(), "relayswarm-legacy-native-cli-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const descriptor = join(directory, "object.json");
+  const napi9 = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process.versions, "napi", { value: "9" });');
+  const run = (output) => promisify(execFile)(process.execPath, ["--import", napi9, "scripts/native-client.mjs",
+    "--descriptor", descriptor, "--output", output, "--allow-loopback", "--peer-timeout", "1000",
+    ...context.dht.bootstrap.flatMap(address => ["--bootstrap", address])], { timeout: 5000 });
+  await writeFile(descriptor, JSON.stringify(context.descriptor));
+  const output = join(directory, "verified.bin");
+  const { stdout } = await run(output);
+  const receipt = JSON.parse(stdout);
+  assert.equal(receipt.source, "http-loopback-origin");
+  assert.equal(receipt.sha256Verified, true);
+  assert.deepEqual(await readFile(output), bytes);
+  assert.equal(context.requests(), 1);
+
+  body = Buffer.alloc(bytes.length, 1);
+  const corrupt = join(directory, "corrupt.bin");
+  await assert.rejects(run(corrupt), { code: 1, signal: null, stdout: "" });
+  await assert.rejects(stat(corrupt), { code: "ENOENT" });
+  assert.equal(context.requests(), 2);
+
+  const { originUrl, ...peerOnly } = context.descriptor;
+  await writeFile(descriptor, JSON.stringify(peerOnly));
+  const unsupported = join(directory, "unsupported.bin");
+  await assert.rejects(run(unsupported), { code: 1, signal: null, stderr: /native peers require Node-API 10/u });
+  await assert.rejects(stat(unsupported), { code: "ENOENT" });
+  assert.equal(context.requests(), 2);
+  assert.deepEqual(context.relay.events, []);
+});
+
 test("a relay that accepts but never answers does not spend the native peer deadline", { timeout: 20000 }, async () => {
   const bytes = Buffer.from(Array.from({ length: 70001 }, (_, i) => (i * 7) % 251));
   const context = await fixture((_request, response) => response.end("unexpected fallback"), { bytes });

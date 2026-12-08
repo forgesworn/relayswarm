@@ -5,12 +5,19 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import { fetchNativeObject } from "../src/native-client.mjs";
+import { NATIVE_RUNTIME_ERROR } from "../src/native-dht-transport.mjs";
 
 async function main() {
   const { values } = parseArgs({ options: { descriptor: { type: "string" }, output: { type: "string" },
     bootstrap: { type: "string", multiple: true }, "peer-timeout": { type: "string", default: "10000" },
     "allow-loopback": { type: "boolean", default: false }, help: { type: "boolean", default: false } } });
-  if (values.help) { console.log("relayswarm-native --descriptor trusted-object.json --output new-file [--bootstrap host:port] [--peer-timeout 10000] [--allow-loopback]\nRequires Node 22+. Digest and size in the local descriptor must come from a trusted application source. Output is created only after verification and existing files are never replaced."); return; }
+  if (values.help) {
+    console.log(`relayswarm-native --descriptor trusted-object.json --output new-file [--bootstrap host:port] [--peer-timeout 10000] [--allow-loopback]
+Native peers require Node-API 10. Node.js 22.13 can use a trusted HTTP fallback.
+Digest and size in the local descriptor must come from a trusted application source.
+Output is created only after verification and existing files are never replaced.`);
+    return;
+  }
   if (!values.descriptor || !values.output) throw new Error("Supply --descriptor and --output.");
   try { await lstat(values.output); throw Object.assign(new Error("Output already exists."), { code: "EEXIST" }); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -39,4 +46,8 @@ async function main() {
   } finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
 }
 
-main().catch(() => { console.error("Native transfer failed; no unverified media was accepted. Check the trusted descriptor and endpoint policy."); process.exitCode = 1; });
+main().catch((error) => {
+  console.error(error?.code === NATIVE_RUNTIME_ERROR ? error.message
+    : "Native transfer failed; no unverified media was accepted. Check the trusted descriptor and endpoint policy.");
+  process.exitCode = 1;
+});
