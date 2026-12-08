@@ -7,14 +7,46 @@ Measured 24 October 2026, comparing the v0.4.3 source
 loader and publisher rows were measured against the earlier
 `ed845ceccca192320f5b40b004ad54b7ffb2417c`; v0.4.3 changes neither the
 loader's copy and hash paths nor the publisher. The host was a 4-vCPU x86-64 Linux VM with
-Node 22.22.0 and Rust 1.94.1. Every figure is an in-memory micro-benchmark:
-no browser, network, relay, device or player is involved, and timer resolution
-and shared-host noise move single runs by 10–30%. Ranges are medians from
+Node 22.22.0 and Rust 1.94.1. The October review uses in-memory micro-benchmarks
+without a browser, network, relay, device or player. Timer resolution and
+shared-host noise move single runs by 10–30%. Ranges are medians from
 repeated runs. Compare runs on one host before and after a change; do not
 compare absolute numbers across machines.
 
 `npm run bench:hot-paths` reproduces the link, verification, multi-holder and
 native-receive rows. It does not measure playback, field networks or battery.
+
+## Loopback whole-object transport baseline
+
+With the repository dependencies and Chromium installed, run
+`node scripts/bench-loopback-object.mjs`. Use `--chrome PATH` to select a
+local browser. The default profile runs ten samples per transport and object
+size and alternates transport order. The same 200,000 B, 670,000 B and 6 MiB
+objects ride an ordered Chrome WebRTC channel through the committed WASM
+peer link or a Noise-authenticated HyperDHT object stream. Both paths count
+bytes only after the receiver verifies the complete object's SHA-256.
+
+Each sample uses a fresh channel or stream. The report separates transport
+readiness from the request-to-verified-object interval and retains every
+elapsed sample, count of deadline misses and timely verified byte total.
+The default request deadline is 3,000 ms. Use `--samples 1 --deadline-ms 1`
+to exercise the missed-deadline accounting. Request percentiles use
+successful attempts and accompany the deadline miss counts.
+
+This profile uses one host with direct UDP and local DHT bootstrappers.
+Runtime launch, DHT bootstrap and Nostr rendezvous are outside the measured
+intervals. The three-second deadline applies to receiving an object.
+Playback, audience buffering, public-network behaviour and QUIC need their
+own measurements.
+
+On 8 December 2026, the Apple M1 baseline used Node 24.21.0, Chrome
+158.0.8127.108 and HyperDHT 6.33.2. In the first summarised run, Chrome met
+28 of 30 request deadlines and HyperDHT met 30 of 30. Chrome missed one
+670,000 B request and one 6 MiB request. Both met all 30 deadlines in the
+instrumented rerun. Median successful 6 MiB requests took 241.6/250.51 ms
+for Chrome/HyperDHT in the first run and 152.2/111.12 ms in the second.
+The cause of the misses remains open. The 1 ms control credited zero
+verified bytes on either path at all three sizes.
 
 ## 4K playback qualification
 

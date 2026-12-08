@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+// Compare verified whole-object completion after each local transport is ready.
+// This development benchmark starts no encoder and uses no external services.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { networkInterfaces } from "node:os";
+import { parseArgs } from "node:util";
+import { NativeDhtTransport } from "../src/native-dht-transport.mjs";
+import { requestObject, serveAuthorizedObject, sha256Hex } from "../src/object-transfer.mjs";
+import { startLocalDht } from "../test/support/local-dht.mjs";
+import { openBrowserObjectBenchmark } from "./bench-loopback-browser.mjs";
+
+const { values } = parseArgs({ options: {
+  chrome: { type: "string", default: process.env.CHROME_PATH },
+  samples: { type: "string", default: "10" },
+  "deadline-ms": { type: "string", default: "3000" },
+} });
+function integer(value, name, max) {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 1 || n > max) throw new Error(name + " must be an integer between 1 and " + max);
+  return n;
+}
+
+const samples = integer(values.samples, "--samples", 30);
+const deadlineMs = integer(values["deadline-ms"], "--deadline-ms", 30_000);
+const require = createRequire(import.meta.url);
+const localAddresses = new Set(Object.values(networkInterfaces()).flat().map(({ address }) => address));
+const sizes = [200_000, 670_000, 6 * 1024 * 1024];
+
+async function openNativeBenchmark() {
+  const dht = await startLocalDht();
+  let holder, receiver;
+  const objects = new Map();
+  const close = async () => {
+    await Promise.allSettled([holder?.close(), receiver?.close()]);
+    await dht.close();
+  };
+  try {
+    const options = { bootstrap: dht.bootstrap, connectionTimeoutMs: 5_000, transferTimeoutMs: deadlineMs + 5_000 };
+    holder = new NativeDhtTransport(options);
+    receiver = new NativeDhtTransport(options);
+    await Promise.all([holder.ready(), receiver.ready()]);
+    await holder.listen((stream, authorization) => serveAuthorizedObject(stream, authorization, () => objects.get(authorization.requestId)));
+  } catch (error) {
+    await close();
+    throw error;
+  }
+
+  return { close, async sample(bytes, sha256) {
+    const expected = { requestId: randomUUID(), size: bytes.length, sha256 };
+    let stream, timeout;
+    objects.set(expected.requestId, bytes);
+    try {
+      holder.authorize({ ...expected, transportPublicKey: receiver.publicKey, nostrPubkey: "0".repeat(64) });
+      const dial = performance.now();
+      stream = await receiver.connect(holder.publicKey);
+      const readyMs = performance.now() - dial;
+      assert(localAddresses.has(stream.rawStream?.remoteHost), "Native stream did not use an address on this host.");
+      const started = performance.now();
+      const received = await Promise.race([
+        requestObject(stream, expected),
+        new Promise(resolve => {
+          timeout = setTimeout(() => resolve(null), Math.max(0, deadlineMs - (performance.now() - started)));
+        }),
+      ]);
+      const requestMs = performance.now() - started;
+      if (received) assert.equal(received.length, bytes.length); // requestObject already verified SHA-256.
+      const deadlineMet = received !== null && requestMs <= deadlineMs;
+      return { readyMs, requestMs, verifiedBytes: deadlineMet ? bytes.length : 0, deadlineMet };
+    } finally {
+      clearTimeout(timeout);
+      stream?.destroy();
+      objects.delete(expected.requestId);
+    }
+  } };
+}
+
+function percentile(values, fraction) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return Number(sorted[Math.ceil(fraction * sorted.length) - 1].toFixed(2));
+}
+
+function summarise(rows) {
+  const completed = rows.filter(row => row.deadlineMet);
+  const ready = rows.map(row => row.readyMs);
+  const request = completed.map(row => row.requestMs);
+  return {
+    attempts: rows.length,
+    missedDeadlines: rows.length - completed.length,
+    verifiedBytesBeforeDeadline: completed.reduce((total, row) => total + row.verifiedBytes, 0),
+    readyMs: { p50: percentile(ready, 0.5), p90: percentile(ready, 0.9) },
+    successfulRequestMs: { p50: percentile(request, 0.5), p90: percentile(request, 0.9) },
+  };
+}
+
+const native = await openNativeBenchmark();
+let browser;
+try {
+  browser = await openBrowserObjectBenchmark({ executablePath: values.chrome });
+  const measurements = [];
+  for (const size of sizes) {
+    const bytes = Buffer.alloc(size);
+    for (let index = 0; index < size; index++) bytes[index] = (index * 31 + 7) & 255;
+    const sha256 = sha256Hex(bytes);
+    const modes = [
+      { name: "chromeWebRtc", measure: () => browser.sample(size, sha256, deadlineMs), rows: [] },
+      { name: "hyperDht", measure: () => native.sample(bytes, sha256), rows: [] },
+    ];
+    for (let index = 0; index < samples; index++) {
+      // Reverse order on alternate pairs so one transport does not always run first.
+      const order = index % 2 ? [modes[1], modes[0]] : modes;
+      for (const { measure, rows } of order) {
+        const row = await measure();
+        assert.equal(row.verifiedBytes, row.deadlineMet ? size : 0);
+        rows.push(row);
+      }
+    }
+    measurements.push({ size, sha256, ...Object.fromEntries(modes.map(({ name, rows }) => [name, { summary: summarise(rows), rows }])) });
+  }
+  const receipt = {
+    deadlineMs,
+    node: process.version,
+    host: { platform: process.platform, arch: process.arch },
+    chrome: browser.version,
+    hyperDht: require("hyperdht/package.json").version,
+    scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
+    measurements,
+  };
+  console.log(JSON.stringify(receipt, null, 2));
+} finally {
+  await Promise.all([native.close(), browser?.close()]);
+}

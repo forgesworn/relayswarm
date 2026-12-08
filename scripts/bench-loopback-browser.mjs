@@ -1,0 +1,210 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { chromium } from "playwright-core";
+
+const fixtureRoot = fileURLToPath(new URL("../", import.meta.url));
+const readyTimeoutMs = 10_000;
+
+// Serialized into the loopback page by esbuild. All measured times use the
+// same renderer's monotonic clock. Compilation and payload creation are outside.
+async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs }) {
+  const check = (condition, reason) => { if (!condition) throw new Error(reason); };
+  const source = Uint8Array.from({ length: bytesLength }, (_, index) => (index * 31 + 7) & 255);
+  const pcs = [new RTCPeerConnection({ iceServers: [] }), new RTCPeerConnection({ iceServers: [] })];
+  const failures = [];
+  let holder, receiver, readyTimer, requestTimer;
+  let holderSawRequest = false;
+
+  function forwardIce(from, to) {
+    const pending = [];
+    function flush() {
+      if (!to.remoteDescription) return;
+      for (const candidate of pending.splice(0)) to.addIceCandidate(candidate)
+        .catch(error => failures.push("ICE: " + error.name));
+    }
+    from.addEventListener("icecandidate", ({ candidate }) => {
+      if (candidate) pending.push(candidate);
+      flush();
+    });
+    return flush;
+  }
+
+  async function checkPath(pc) {
+    const stats = await pc.getStats();
+    const selected = [...stats.values()].filter(row => row.type === "transport" && row.selectedCandidatePairId);
+    const pair = selected.length === 1 ? stats.get(selected[0].selectedCandidatePairId) : null;
+    check(pair?.type === "candidate-pair" && pair.state === "succeeded" && pair.nominated === true,
+      "Chrome did not report a nominated direct ICE pair");
+    for (const id of [pair.localCandidateId, pair.remoteCandidateId]) {
+      const candidate = stats.get(id);
+      check(candidate?.candidateType === "host" && candidate.protocol === "udp",
+        "Selected WebRTC path was not direct UDP host-to-host");
+    }
+  }
+
+  try {
+    const [donorPC, recipientPC] = pcs;
+    const toRecipient = forwardIce(donorPC, recipientPC);
+    const toDonor = forwardIce(recipientPC, donorPC);
+    const donorChannel = donorPC.createDataChannel("loopback-object", { ordered: true });
+    const isOpen = channel => channel.readyState === "open" ? Promise.resolve() :
+      new Promise(resolve => channel.addEventListener("open", resolve, { once: true }));
+    const bothOpen = Promise.all([isOpen(donorChannel), new Promise(resolve => {
+      recipientPC.addEventListener("datachannel", async ({ channel }) => {
+        await isOpen(channel);
+        resolve(channel);
+      }, { once: true });
+    })]);
+    const readyAt = performance.now();
+    const negotiate = async () => {
+      await donorPC.setLocalDescription(await donorPC.createOffer());
+      await recipientPC.setRemoteDescription(donorPC.localDescription);
+      toRecipient();
+      await recipientPC.setLocalDescription(await recipientPC.createAnswer());
+      await donorPC.setRemoteDescription(recipientPC.localDescription);
+      toDonor();
+      const [, channel] = await bothOpen;
+      return channel;
+    };
+    const recipientChannel = await Promise.race([negotiate(), new Promise((_, reject) => {
+      readyTimer = setTimeout(() => reject(new Error("Native Chrome DataChannels did not open within the readiness watchdog")), readyTimeoutMs);
+    })]);
+    const readyMs = performance.now() - readyAt;
+    clearTimeout(readyTimer);
+    check(!failures.length, failures.join(", "));
+    const onClose = link => failures.push(link.closeReason);
+    holder = cores[0].peerLink({ pubkey: "recipient", pc: donorPC, channel: donorChannel,
+      maxSegmentBytes: source.length, onRequest: (_link, key) => {
+        holderSawRequest = true;
+        return key === sha256 ? source : null;
+      }, onClose });
+    receiver = cores[1].peerLink({ pubkey: "holder", pc: recipientPC, channel: recipientChannel,
+      maxSegmentBytes: source.length, onClose });
+    check([holder, receiver].every(link => link.kind === "wasm" && !link.closed), "WASM peer links did not initialise");
+
+    const controller = new AbortController();
+    let report;
+    const requestAt = performance.now();
+    const transfer = async () => {
+      const bytes = await receiver.request(sha256, deadlineMs, { signal: controller.signal,
+        expectedSize: source.length, onResult: result => { report = result; } });
+      if (bytes === null) {
+        check(report?.outcome === "timeout" || report?.outcome === "abort" && controller.signal.aborted,
+          "Whole-object transfer failed: " + (report?.outcome ?? "missing result"));
+        return false;
+      }
+      check(report?.outcome === "payload" && bytes.byteLength === source.length, "Whole-object framing returned the wrong size or outcome");
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const digest = [...hash].map(byte => byte.toString(16).padStart(2, "0")).join("");
+      check(digest === sha256, "Received object does not match the independent SHA-256");
+      return true;
+    };
+    // Abort a still-pending receive at the absolute deadline. If bytes already
+    // arrived, finish authenticating them so a late hash mismatch stays fatal.
+    // That late completion receives no deadline or byte credit.
+    requestTimer = setTimeout(() => controller.abort(), Math.max(0, deadlineMs - (performance.now() - requestAt)));
+    const verified = await transfer();
+    const requestMs = performance.now() - requestAt;
+    clearTimeout(requestTimer);
+    await Promise.all(pcs.map(checkPath));
+    check(!failures.length, failures.join(", "));
+    const deadlineMet = verified && requestMs <= deadlineMs;
+    const sample = { readyMs, requestMs, verifiedBytes: deadlineMet ? source.length : 0, deadlineMet };
+    if (!deadlineMet) sample.deadlineDiagnostics = {
+      holderSawRequest,
+      outcome: report?.outcome ?? null,
+      metadataReceived: report?.metadataReceived ?? null,
+      receivedBytes: report?.receivedBytes ?? null,
+      firstByteMs: report?.firstByteMs ?? null,
+    };
+    return sample;
+  } finally {
+    clearTimeout(readyTimer);
+    clearTimeout(requestTimer);
+    holder?.close();
+    receiver?.close();
+    for (const pc of pcs) pc.close();
+  }
+}
+
+async function bounded(operation, ms, label) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(label + " exceeded its watchdog")), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function openBrowserObjectBenchmark({ executablePath }) {
+  const wasm = await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url));
+  const bundle = await build({ stdin: { contents: `
+    import { loadCore } from "./src/browser/core-wasm.mjs";
+    const cores = Promise.all([loadCore("/core.wasm"), loadCore("/core.wasm")]);
+    window.objectBenchmarkReady = async () => { await cores; };
+    window.sampleObjectBenchmark = async input => (${browserSample.toString()})(await cores, input);
+  `, resolveDir: fixtureRoot }, bundle: true, platform: "browser", format: "esm", write: false });
+  const server = createServer((req, res) => {
+    if (req.url === "/") res.writeHead(200, { "content-type": "text/html" }).end('<!doctype html><script type="module" src="/fixture.mjs"></script>');
+    else if (req.url === "/fixture.mjs") res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0].contents);
+    else if (req.url === "/core.wasm") res.writeHead(200, { "content-type": "application/wasm" }).end(wasm);
+    else res.writeHead(404).end();
+  });
+  let browser, closing, active = false;
+  function close() {
+    return closing ??= (async () => {
+      try { await browser?.close(); }
+      finally {
+        if (server.listening) {
+          const closed = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+          server.closeAllConnections();
+          await closed;
+        }
+      }
+    })();
+  }
+
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    browser = await chromium.launch({ executablePath, headless: true, timeout: readyTimeoutMs,
+      args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] });
+    const page = await browser.newPage();
+    const pageErrors = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/`, { timeout: readyTimeoutMs });
+    await bounded(page.evaluate(() => window.objectBenchmarkReady()), readyTimeoutMs, "Browser WASM initialisation");
+    assert.deepEqual(pageErrors, []);
+    return {
+      version: browser.version(),
+      async sample(bytesLength, sha256, deadlineMs) {
+        assert.ok(!closing && !active, "Browser samples must run serially in the open fixture");
+        assert.ok(Number.isSafeInteger(bytesLength) && bytesLength > 0, "Invalid object size");
+        assert.match(sha256, /^[a-f0-9]{64}$/u);
+        assert.ok(Number.isInteger(deadlineMs) && deadlineMs > 0 && deadlineMs <= 60_000, "Invalid request deadline");
+        active = true;
+        try {
+          const result = await bounded(page.evaluate(input => window.sampleObjectBenchmark(input),
+            { bytesLength, sha256, deadlineMs, readyTimeoutMs }), readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
+          assert.deepEqual(pageErrors, []);
+          return result;
+        } catch (error) {
+          await close().catch(() => {});
+          throw error;
+        } finally {
+          active = false;
+        }
+      },
+      close,
+    };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+}
