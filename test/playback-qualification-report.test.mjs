@@ -279,6 +279,84 @@ test("paired gate status requires successful execution and every applicable targ
   });
 });
 
+test("an optional absolute 4K floor rejects equally degraded origin and candidate arms", () => {
+  const record = receiptWithMatchedMedia(20, 2_000_000);
+  const existing = summarizePlaybackQualification(record);
+  assert.equal(evaluatePairedPlaybackGates(existing, steadyOff).ok, true);
+  assert.equal(Object.hasOwn(existing.thresholds, "min4kShare"), false);
+  assert.equal(Object.hasOwn(existing.cohorts[0], "absoluteFourKShare"), false);
+
+  record.plan.min4kShare = 0.9;
+  const summary = summarizePlaybackQualification(record);
+  assert.equal(summary.thresholds.min4kShare, 0.9);
+  assert.equal(summary.cohorts[0].quality[steadyOff].fourKShare.status, "pass");
+  const result = evaluatePairedPlaybackGates(summary, steadyOff);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.failedGates.map(({ mode, role, metric, status, observed }) => [mode, role, metric, status, observed]), [
+    [origin, "leader", "absoluteFourKShare", "fail", 0.8],
+    [steadyOff, "leader", "absoluteFourKShare", "fail", 0.8],
+    [origin, "joiner", "absoluteFourKShare", "fail", 0.8],
+    [steadyOff, "joiner", "absoluteFourKShare", "fail", 0.8],
+  ]);
+});
+
+test("the absolute 4K floor accepts the exact threshold and checks every role of both selected arms", () => {
+  const record = receiptWithMatchedMedia(20, 2_000_000);
+  record.plan.min4kShare = 0.9;
+  for (const { mode, viewers } of record.trials) {
+    if (mode === steadyOn) continue;
+    for (const viewer of viewers) {
+      viewer.fourKWindow.fourKMs = 4500;
+      viewer.fourKMediaMs = 4500;
+    }
+  }
+  const score = () => evaluatePairedPlaybackGates(summarizePlaybackQualification(record), steadyOff);
+  assert.equal(score().ok, true);
+
+  record.trials.find(({ trial, mode }) => trial === 1 && mode === origin).viewers[1].fourKWindow.fourKMs--;
+  const result = score();
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.failedGates.map(({ mode, role, metric, samples }) => [mode, role, metric, samples]), [
+    [origin, "joiner", "absoluteFourKShare", 20],
+  ]);
+});
+
+test("the absolute 4K floor requires enough complete visible fixed-window samples", () => {
+  const record = receipt(20);
+  record.plan.min4kShare = 0.8;
+  record.trials.find(({ trial, mode }) => trial === 1 && mode === origin).viewers[0].visibility.atCapture.videoIntersection = 0.99;
+  record.trials.find(({ trial, mode }) => trial === 1 && mode === steadyOff).viewers[0].fourKWindow.coveredMs = 4999.999;
+  const summary = summarizePlaybackQualification(record);
+  assert.equal(summary.execution.ok, true);
+  const result = evaluatePairedPlaybackGates(summary, steadyOff);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.failedGates.filter(({ metric }) => metric === "absoluteFourKShare").map(({ mode, status, samples }) => [mode, status, samples]), [
+    [origin, "incomplete", 19],
+    [steadyOff, "incomplete", 19],
+  ]);
+
+  const small = receipt(19);
+  small.plan.min4kShare = 0.8;
+  assert.equal(summarizePlaybackQualification(small).cohorts[0].absoluteFourKShare[origin].status, "insufficient-samples");
+
+  const historical = receipt(20);
+  historical.v = 1;
+  historical.plan.min4kShare = 0.8;
+  for (const { viewers: [viewer] } of historical.trials) delete viewer.fourKWindow;
+  const [cohort] = summarizePlaybackQualification(historical).cohorts;
+  assert.equal(cohort.metrics[origin].rawFourKShare.n, 20);
+  assert.equal(cohort.absoluteFourKShare[origin].samples, 0);
+  assert.equal(cohort.absoluteFourKShare[origin].status, "incomplete");
+});
+
+test("rejects malformed absolute 4K floors in receipt plans", () => {
+  const record = receipt(20);
+  for (const invalid of [0, -0.1, 1.001, NaN, Infinity, "0.9", true, null]) {
+    record.plan.min4kShare = invalid;
+    assert.throws(() => summarizePlaybackQualification(record), /Invalid minimum 4K share/u);
+  }
+});
+
 test("an empty run, failed attempt, retry, or absent role cannot qualify a cohort", () => {
   const empty = receipt(1);
   empty.trials = [];

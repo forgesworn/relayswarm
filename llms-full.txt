@@ -9071,6 +9071,24 @@ for the accepted objects recorded by each viewer. Failed or incomplete targets
 appear under `summary.pairedGates`. A loopback result applies to its recorded
 fixture and host.
 
+The paired 4K share check compares the candidate with origin-only playback. To
+also require an absolute share, set `--min-4k-share` with `--require-paired-gates`
+before recording the runs. The fraction must be greater than zero and at most
+one. Every viewer in every trial must meet it in both origin-only playback and
+the chosen mode. The share uses the complete fixed media-time window from the
+first frame and requires the video to be fully in view at Start and capture.
+Missing or incomplete observations fail this gate. For a 90% UHD target, use a
+30-second window so the observation includes sustained playback after ABR
+startup.
+
+```sh
+npm run test:playback:qualification -- --repeats 20 --warm-ahead off --origin-media paced --observation-ms 30000 --require-paired-gates peer-first-steady-off --min-4k-share 0.9
+```
+
+The receipt records `plan.min4kShare`, and `summary.thresholds` repeats the
+validated target. Read `summary.cohorts` for each role's `absoluteFourKShare`
+result and `summary.pairedGates` for failures in the two selected arms.
+
 The runtime command writes to `artifacts/playback-runtime-qualification/`. It
 runs the real-clock six-MiB cases with committed WASM serially and requires each
 unforced case to invoke the first HTTP range loader within 25 ms and assemble

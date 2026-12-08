@@ -36,6 +36,7 @@ const { values } = parseArgs({ options: {
   "origin-media": { type: "string", default: "unpaced" },
   regime: { type: "string", multiple: true },
   "require-paired-gates": { type: "string" },
+  "min-4k-share": { type: "string" },
   "observation-ms": { type: "string", default: "10000" },
   "first-read-delay-ms": { type: "string", default: "6000" },
   "seeder-lead-ms": { type: "string", default: "3500" },
@@ -54,6 +55,11 @@ if (pairedCandidate !== undefined) {
   assert.ok(MODES.slice(1).includes(pairedCandidate), "--require-paired-gates expects peer-first-steady-off or peer-first-steady-on.");
   assert.ok(repeats >= MIN_PAIRED_REPETITIONS, `--require-paired-gates requires --repeats ${MIN_PAIRED_REPETITIONS} or more.`);
 }
+const min4kShare = values["min-4k-share"] === undefined ? undefined : Number(values["min-4k-share"]);
+if (min4kShare !== undefined) {
+  assert.ok(pairedCandidate !== undefined, "--min-4k-share requires --require-paired-gates.");
+  assert.ok(Number.isFinite(min4kShare) && min4kShare > 0 && min4kShare <= 1, "--min-4k-share must be greater than 0 and at most 1.");
+}
 const observationMs = integer("observation-ms", 4000, 30000);
 const firstReadDelayMs = integer("first-read-delay-ms", 1, 9000);
 const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
@@ -70,7 +76,8 @@ if (pairedCandidate !== undefined) {
   assert.ok(!values.headed && regimes.length === REGIMES.length, "--require-paired-gates requires the full set of playback regimes in headless Chrome.");
 }
 assert.ok(!values.headed || regimes.every(regime => regime.roles.length === 1), "Headed Chrome is a single-viewer control. Select cold or delayed-first-read.");
-const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
+const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs,
+  ...(min4kShare === undefined ? {} : { min4kShare }) };
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
