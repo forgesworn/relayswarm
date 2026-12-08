@@ -417,6 +417,8 @@ pub struct Transfer {
     lanes: BTreeMap<Source, Lane>,
     probe_peers: BTreeSet<Source>,
     probe_available: BTreeSet<Source>,
+    fixture_probe_pieces: Option<usize>,
+    fixture_keep_origin_tail: bool,
     /// Unassigned, unverified indices; bounded by the canonical piece count.
     peer_pending: BTreeSet<u32>,
     shared_first_byte_ms: Option<f64>,
@@ -462,6 +464,8 @@ impl Transfer {
             lanes: BTreeMap::new(),
             probe_peers: BTreeSet::new(),
             probe_available: BTreeSet::new(),
+            fixture_probe_pieces: None,
+            fixture_keep_origin_tail: true,
             peer_pending: BTreeSet::new(),
             shared_first_byte_ms: None,
             shared_rate: None,
@@ -495,6 +499,21 @@ impl Transfer {
         }
         self.exclusive_origin = true;
         Some(self)
+    }
+
+    /// Private initial partition comparison. Leave a nonempty HTTP complement.
+    pub fn set_fixture_probe_pieces(&mut self, count: usize, keep_origin_tail: bool) -> Option<()> {
+        if !self.exclusive_origin
+            || self.started
+            || !(1..=2).contains(&count)
+            || count >= self.verified.len()
+            || count as u64 * self.piece_size > MAX_PEER_REQUEST_BYTES
+        {
+            return None;
+        }
+        self.fixture_probe_pieces = Some(count);
+        self.fixture_keep_origin_tail = keep_origin_tail;
+        Some(())
     }
 
     pub fn drain_commands(&mut self) -> Vec<Command> {
@@ -834,18 +853,22 @@ impl Transfer {
                 }
                 if self.probe_peers.contains(&estimate.source) && self.probe_available.remove(&estimate.source) {
                     let index = needed[at];
-                    let bytes = piece_bytes(self.size, self.piece_size, index);
+                    let count = self
+                        .fixture_probe_pieces
+                        .filter(|_| !self.origin_started && peers.len() == 1 && needed.len() == self.verified.len())
+                        .unwrap_or(1);
+                    let end = index + count as u32;
+                    let bytes = (index..end)
+                        .map(|piece| piece_bytes(self.size, self.piece_size, piece))
+                        .sum::<u64>();
                     let (_, first_byte, rate) = resolve(&[*estimate], &input)[0];
                     assignments.push(Assignment {
                         source: estimate.source,
-                        ranges: vec![PieceRange {
-                            start: index,
-                            end: index + 1,
-                        }],
+                        ranges: vec![PieceRange { start: index, end }],
                         bytes,
                         projected_ms: first_byte + bytes as f64 / rate,
                     });
-                    at += 1;
+                    at += count;
                 }
             }
             let slots = holder_limit.saturating_sub(assignments.len());
@@ -1026,6 +1049,7 @@ impl Transfer {
             .min(u64::from(MAX_PEER_REQUEST_PIECES)) as u32;
         let origin_tail_cap = (MAX_PEER_REQUEST_BYTES / self.piece_size).min(u64::from(MAX_PEER_REQUEST_PIECES)) as u32;
         let hold_tail = self.exclusive_origin
+            && self.fixture_keep_origin_tail
             && source == Source::Origin
             && !self.origin_started
             && !self.floor_reached

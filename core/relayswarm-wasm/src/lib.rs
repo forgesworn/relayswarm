@@ -1126,6 +1126,12 @@ pub unsafe extern "C" fn rs_xfer_call(handle: u32, op: u32, now: f64, source: f6
                     .get("probePeers")
                     .map(|value| value.as_array()?.iter().map(Value::as_u64).collect::<Option<Vec<_>>>())
                     .unwrap_or(Some(Vec::new()))?;
+                if let Some(value) = args.get("fixtureProbe") {
+                    if args.get("peers")?.as_array()?.len() != 1 || probes.len() != 1 {
+                        return None;
+                    }
+                    transfer.set_fixture_probe_pieces(usize::try_from(value.get("pieces")?.as_u64()?).ok()?, value.get("keepOriginTail")?.as_bool()?)?;
+                }
                 if transfer.peer_only() {
                     if args.get("origin").is_some_and(|origin| !origin.is_null()) {
                         return None;

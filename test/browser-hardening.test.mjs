@@ -1166,8 +1166,8 @@ function signedFixture(overrides = {}, signer) {
   const secret = generateSecretKey();
   const streamEvent = finalizeEvent({ kind: 30311, created_at: Math.floor(Date.now() / 1000), tags: [["d", "test"], ["relayswarm", "redistribute", "1"]], content: "" }, secret);
   const fields = { streamEventId: streamEvent.id, swarmId: base.swarmId, key: "a".repeat(64), rendition: "0", sequence: 1, discontinuity: 0, part: null, sha256: "b".repeat(64), size: 32, expiresAt: Math.floor(Date.now() / 1000) + 60, ...overrides };
-  const event = finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: Math.floor(Date.now() / 1000), tags: [["x", fields.swarmId], ["e", fields.streamEventId]], content: commitmentContent(fields) }, signer || secret);
-  return { event, options: { streamEvent, swarmId: base.swarmId, key: "a".repeat(64), context, maxSegmentBytes: 1024 } };
+  const sign = (extra = {}) => finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: Math.floor(Date.now() / 1000), tags: [["x", fields.swarmId], ["e", fields.streamEventId]], content: commitmentContent({ ...fields, ...extra }) }, signer || secret);
+  return { event: sign(), sign, options: { streamEvent, swarmId: base.swarmId, key: "a".repeat(64), context, maxSegmentBytes: 1024 } };
 }
 
 function peerPlaybackOptions(originFallbackMs = 300) {
@@ -5188,7 +5188,7 @@ function sameBytes(actual, expected, message) {
     message ?? `got ${actual.length} bytes, expected ${expected.length}`);
 }
 
-async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, onPeerDelivery = null, swarmOptions = {} }) {
+async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, onPeerDelivery = null, sequence = 1, additionalObjects = [], swarmOptions = {} }) {
   const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
   // The player's loader. It answers a range from the same object; its whole
   // segment is different bytes, so a whole-segment fallback shows.
@@ -5218,9 +5218,17 @@ async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, m
   const pieceSize = commitmentPieceSize(size), pieces = [];
   for (let at = 0; at < size; at += pieceSize) pieces.push(createHash("sha256").update(bytes.subarray(at, at + pieceSize)).digest("hex"));
   const key = createHash("sha256").update(`${base.swarmId}\n/media/seg.ts`).digest("hex");
-  const signed = signedFixture({ v: commitmentVersion, key, rendition: commitmentVersion === 1 ? "0" : "/media/index.m3u8", playlist: "/media/index.m3u8", mediaType: "main", encryption: null,
+  const signed = signedFixture({ v: commitmentVersion, key, sequence, rendition: commitmentVersion === 1 ? "0" : "/media/index.m3u8", playlist: "/media/index.m3u8", mediaType: "main", encryption: null,
     sha256: createHash("sha256").update(bytes).digest("hex"), size, pieceSize, pieces });
-  const f = await linkedFixture({ mode: "peer-first", streamEvent: signed.options.streamEvent, getCommitment: async (...args) => { commitmentCalls++; await beforeCommitment?.(...args); return signed.event; }, originFallbackMs,
+  const extraEvents = new Map(additionalObjects.map(({ path, key, sequence, bytes }) => {
+    const pieceSize = commitmentPieceSize(bytes.length), pieces = [];
+    for (let at = 0; at < bytes.length; at += pieceSize) pieces.push(createHash('sha256').update(bytes.subarray(at, at + pieceSize)).digest('hex'));
+    return [path, signed.sign({ key, sequence, size: bytes.length, pieceSize, pieces, sha256: createHash('sha256').update(bytes).digest('hex') })];
+  }));
+  const f = await linkedFixture({ mode: "peer-first", streamEvent: signed.options.streamEvent, getCommitment: async (...args) => {
+    commitmentCalls++; await beforeCommitment?.(...args);
+    return (extraEvents.size ? extraEvents.get(new URL(args[0].url).pathname) : null) ?? signed.event;
+  }, originFallbackMs,
     segmentKey: (url) => new URL(url).pathname, coreWasm: multiCore, multiHolder, traceRequests, peerSupplyHint, onPlayerHint, onPeerDelivery, WebSocketImpl: memoryRelaySocket(), ...swarmOptions }, OriginLoader ?? RangeLoader);
   await until(() => f.swarm.metrics().core.state === "ready");
   const channels = [];
@@ -10936,6 +10944,210 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     }
     throw error;
   } finally { try { if (f) await settle(f.close()); } finally { timers?.restore(); clock?.restore(); } }
+});
+
+// Private comparison. Only this experiment can select the fixture-only Core
+// START geometry. The receiver, range, integrity, timeout and fallback paths
+// remain the real buffered-mixed implementation.
+const sizedProbe = process.env.RELAYSWARM_FIXTURE_SIZED_PROBE;
+test('buffered probe falsification', { skip: !sizedProbe, timeout: 45000 }, async t => {
+  assert(['full-complement', 'retain-tail'].includes(sizedProbe), 'select the exact private comparison');
+  const keepOriginTail = sizedProbe === 'retain-tail';
+  const size = 1536 * 1024;
+  const payload = (length, seed) => Uint8Array.from({ length }, (_, i) => (i * 131 + seed) % 251);
+  const bytes = payload(size, 17), pieceSize = commitmentPieceSize(size), pieceCount = Math.ceil(size / pieceSize);
+  const training = [2, 3, 4].map(sequence => {
+    const path = `/media/train-${sequence}.ts`;
+    return { path, sequence, bytes: payload(pieceSize, sequence), key: createHash('sha256').update(`${base.swarmId}\n${path}`).digest('hex') };
+  });
+  const bodies = new Map(training.map(row => [row.path, row.bytes]));
+  const keyed = new Map(training.map(row => [row.key, row.bytes]));
+  const healthy = new Map();
+  for (const { name, probe, fault } of [
+    { name: 'stock', probe: undefined }, ...(!keepOriginTail ? [{ name: 'one-piece', probe: 1 }] : []), { name: 'two-piece', probe: 2 },
+    { name: 'slow', probe: 2, fault: 'slow' }, { name: 'stalled', probe: 2, fault: 'stalled' }, { name: 'corrupt', probe: 2, fault: 'corrupt' },
+  ]) await t.test(name, { timeout: 10000 }, async t => {
+    const { received, requests, url, HttpLoader } = await mixedHttpOrigin(t, bytes, Loader, null,
+      { objects: bodies, chunkDelayMs: 94, includeResponseMetadata: true });
+    const observed = [], demandWants = [];
+    let target = false, f, budget, t0;
+    class ProbePeer extends PhasedFlowChannel {
+      send(data) {
+        const msg = typeof data === 'string' ? JSON.parse(data) : null;
+        if (msg?.t !== 'want') return super.send(data);
+        if (target) demandWants.push({ atMs: performance.now() - t0, range: msg.p ?? null });
+        if (target && fault === 'stalled') {
+          RecordedChannel.prototype.send.call(this, data); this.wants.push(msg.p ?? null);
+          return; // No metadata or payload. The ordinary timer/cancel owns retirement.
+        }
+        const original = this.bytes;
+        this.bytes = keyed.get(msg.k) ?? bytes;
+        this.firstByteMs = target && fault === 'slow' ? 30 : 20;
+        this.flowMs = target && fault === 'slow' ? 3700 : (msg.p ? msg.p[1] - msg.p[0] : 1) * 83;
+        if (target && fault === 'corrupt') {
+          this.bytes = this.bytes.slice(); this.bytes[0] ^= 1;
+        }
+        try { return super.send(data); }
+        finally { this.bytes = original; }
+      }
+    }
+    const localCore = await loadCore(multiCore);
+    const tempTransfer = localCore.transfer({ size, sha256: createHash('sha256').update(bytes).digest('hex'),
+      pieces: Array.from({ length: pieceCount }, (_, i) => createHash('sha256').update(bytes.slice(i * pieceSize, (i + 1) * pieceSize)).digest('hex')),
+      deadline: Math.floor(performance.now()) + 5000, maxHolders: 1, originReserveMs: 0, exclusiveOrigin: true });
+    const prototype = Object.getPrototypeOf(tempTransfer), originalStart = prototype.start;
+    tempTransfer.free(); localCore.retire();
+    t.mock.method(prototype, 'start', function (at, estimates) {
+      if (!target || probe === undefined) return originalStart.call(this, at, estimates);
+      const entry = f.swarm.trace().rows.findLast(row => row.k === 'mixedScope' && row.reason === 'entry');
+      const elapsed = performance.now() - t0;
+      const recoveryStart = entry ? Math.max(elapsed + budget.wholeMs, entry.ms + entry.peerRemainingMs) : Infinity;
+      if (entry && estimates.probePeers.length === 1 && estimates.peers.length === 1 && estimates.peers[0][2] === null &&
+          Number.isFinite(estimates.origin?.[1]) && budget.fitMs + elapsed < entry.ms + entry.peerRemainingMs &&
+          recoveryStart + budget.recoveryMs < entry.ms + entry.mixedRemainingMs &&
+          recoveryStart + budget.recoveryStartupMs < entry.ms + entry.firstByteRemainingMs) {
+        budget.selected = probe;
+        return originalStart.call(this, at, { ...estimates, fixtureProbe: { pieces: probe, keepOriginTail } });
+      }
+      return originalStart.call(this, at, estimates);
+    });
+    const ctx = (path, sn, duration) => {
+      const objectUrl = new URL(path, url).href;
+      return { url: objectUrl, responseType: 'arraybuffer', frag: { ...multiContext.frag, url: objectUrl, sn,
+        baseurl: new URL('index.m3u8', url).href, start: 10, duration } };
+    };
+    const calls = { success: 0, error: 0, timeout: 0, abort: 0 };
+    let trace, settledAtMs, model, credit, trainingRows = [], targetPeerRows = [], enteredReceived, enteredRequests;
+    const targetTrace = rows => {
+      const entry = rows.findLast(row => row.k === 'mixedScope' && row.reason === 'entry');
+      return entry ? rows.filter(row => row.load === entry.load && ['mixedScope', 'xfer', 'xferFinish', 'request'].includes(row.k)) : [];
+    };
+    try {
+      f = await multiFixture(t, { size, sequence: 5, OriginLoader: HttpLoader, holders: [{ Channel: ProbePeer }], additionalObjects: training,
+        traceRequests: 1024, onPeerDelivery: value => observed.push(value),
+        swarmOptions: { bufferedMixedRanges: true, sustainablePeerWait: true, zeroBudgetPeerRace: true, maxPeerWaitMs: 2500 } });
+      t.after(async () => { await f.close(); });
+      f.loaderConfig.loadPolicy.maxTimeToFirstByteMs = 3300;
+      f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1, buffered: { length: 0 } };
+      f.channels[0].receive(JSON.stringify({ t: 'have', keys: [] }));
+      sameBytes(await f.load(ctx('/media/calibration.ts', 1, 2)), bytes);
+      const calibration = received[0];
+      assert.equal(calibration.status, 200); assert.equal(calibration.bytes, size);
+      const wholeMs = calibration.completedAtMs - calibration.invokedAtMs;
+      assert(wholeMs >= 2000 && wholeMs <= 2700, 'same-rendition measured HTTP leaves target at ordinary zero budget');
+      f.connections[0].connectionState = 'connected';
+      f.hls.media.buffered = { length: 1, start: () => 0, end: () => 20 };
+      const trainingTime = performance.now();
+      for (const [index, row] of training.entries()) {
+        f.channels[0].receive(JSON.stringify({ t: 'have', keys: [row.key] }));
+        sameBytes(await f.load(ctx(row.path, row.sequence, 10)), row.bytes);
+        assert.equal(observed.length, index + 1, 'each prior signed whole object reaches the player with verified peer credit');
+        assert.equal(observed[index].connection, f.connections[0]);
+        assert.equal(observed[index].bytes, pieceSize);
+      }
+      const before = f.swarm.metrics();
+      trainingRows = before.peerRequestDiagnostics.records;
+      assert.equal(trainingRows.length, 3);
+      assert(trainingRows.every(row => row.outcome === 'payload' && row.receivedBytes === pieceSize && row.level === 0 &&
+        row.id === trainingRows[0].id && row.holder === trainingRows[0].holder &&
+        row.firstByteMs > 0 && row.elapsedMs - row.firstByteMs >= 30 && row.elapsedMs - row.firstByteMs < 300));
+      assert(performance.now() - trainingTime < 1000, 'signed evidence stays in this one link and rendition, within one second');
+      const rateBytesPerMs = .75 * Math.min(...trainingRows.map(row => row.receivedBytes / (row.elapsedMs - row.firstByteMs)));
+      const recoveryStartupMs = 200;
+      budget = { wholeMs, rateBytesPerMs, fitMs: Math.max(...trainingRows.map(row => row.firstByteMs)) + 2 * pieceSize / rateBytesPerMs + 25,
+        recoveryStartupMs, recoveryMs: recoveryStartupMs + wholeMs * ((keepOriginTail ? 6 : 2) * pieceSize / size), selected: null };
+      f.channels[0].receive(JSON.stringify({ t: 'have', keys: [f.key] }));
+      const targetContext = ctx('/media/seg.ts', 5, 2);
+      target = true;
+      enteredReceived = received.length; enteredRequests = requests.length;
+      const loader = new f.hls.config.fLoader(f.hlsConfig);
+      t0 = performance.now();
+      const data = await new Promise((resolve, reject) => loader.load(targetContext, f.loaderConfig, {
+        onSuccess: value => { calls.success++; settledAtMs = performance.now() - t0; resolve(new Uint8Array(value.data)); },
+        onError: () => { calls.error++; reject(new Error('target error')); },
+        onTimeout: () => { calls.timeout++; reject(new Error('target timeout')); },
+        onAbort: () => { calls.abort++; reject(new Error('target abort')); },
+      }));
+      sameBytes(data, bytes, 'one exact original object reaches the player');
+      await sleep(20); // Let same-turn cancellation/EOF counters settle before capture.
+      const targetReceived = received.slice(enteredReceived), targetRequests = requests.slice(enteredRequests);
+      const after = f.swarm.metrics();
+      model = after.core.multiHolder.peerFlow.lastModel;
+      credit = { peer: after.bytes.peerFirst - before.bytes.peerFirst, ban: after.core.multiHolder.bans - before.core.multiHolder.bans };
+      targetPeerRows = after.peerRequestDiagnostics.records.slice(trainingRows.length);
+      assert(observed.slice(training.length).every(row => row.connection === f.connections[0]));
+      assert.equal(observed.slice(training.length).reduce((sum, row) => sum + row.bytes, 0), credit.peer);
+      const captured = f.swarm.trace();
+      trace = targetTrace(captured.rows);
+      const entry = trace[0];
+      const start = trace.find(row => row.k === 'xfer' && row.op === 'start');
+      assert(entry && start?.exclusiveOrigin && start?.probePeers.length === 1 && captured.dropped === 0, 'the genuine exact-HAVE demand activates mixed at entry');
+      assert.equal(model.decision, 'useful-unknown'); assert.equal(model.rateBytesPerSecond, null);
+      assert(entry.setupRemainingMs <= 25 && entry.peerRemainingMs <= 2500 && entry.firstByteRemainingMs <= 3300);
+      const firstDeadline = entry.ms + entry.firstByteRemainingMs, mixedEnd = entry.ms + entry.mixedRemainingMs;
+      const recoveryDeadline = entry.ms + entry.recoveryRemainingMs;
+      assert(mixedEnd < recoveryDeadline && settledAtMs < recoveryDeadline);
+      assert.equal(budget.selected, probe ?? null);
+      assert.deepEqual(start.out.c.find(row => row.t === 'request')?.p, [0, probe ?? 1]);
+      assert.deepEqual(demandWants[0]?.range, [0, probe ?? 1]);
+      assert(targetReceived.length > 0 && targetReceived[0].range && targetReceived[0].invokedAtMs - t0 < 25);
+      assert(targetReceived[0].invokedAtMs - t0 <= demandWants[0].atMs, 'the independent source starts before WANT');
+      if (probe !== undefined) {
+        assert.deepEqual(targetReceived[0].range, [probe * pieceSize, keepOriginTail ? size - 4 * pieceSize : size]);
+      }
+      for (const row of targetReceived) {
+        assert(row.invokedAtMs - t0 < firstDeadline && row.firstBodyAtMs - t0 < firstDeadline);
+        assert(row.maxTimeToFirstByteMs > 0 && row.maxTimeToFirstByteMs + row.invokedAtMs - t0 <= firstDeadline + 2);
+        assert(row.maxLoadTimeMs > 0 && row.maxLoadTimeMs + row.invokedAtMs - t0 <= recoveryDeadline + 2);
+        if (row.range) assert.equal(row.contentRange, `bytes ${row.range[0]}-${row.range[1] - 1}/${size}`);
+      }
+      const clientBodyBytes = targetReceived.reduce((sum, row) => sum + row.bytes, 0);
+      if (!fault) {
+        assert(settledAtMs < mixedEnd);
+        assert(credit.peer > 0 && clientBodyBytes + credit.peer === size, 'complete source plus verified peer form one exact disjoint object');
+        assert(targetReceived.every(row => row.status === 206 && row.complete));
+        assert.equal(clientBodyBytes, targetRequests.reduce((sum, row) => sum + row.sent, 0));
+        if (probe !== undefined) {
+          assert.equal(credit.peer, (probe + (keepOriginTail ? 4 : 0)) * pieceSize);
+          assert.deepEqual(demandWants.map(row => row.range), keepOriginTail ? [[0, probe], [pieceCount - 4, pieceCount]] : [[0, probe]]);
+        } else assert.deepEqual(demandWants.map(row => row.range), [[0, 1], [pieceCount - 4, pieceCount]], 'stock actually uses the held tail');
+        healthy.set(name, { http: clientBodyBytes, peer: credit.peer });
+      } else {
+        assert.equal(credit.peer, 0, 'an incomplete/invalid peer does not earn accepted bytes');
+        if (fault === 'corrupt') {
+          assert.equal(credit.ban, 1);
+          assert(trace.some(row => row.k === 'xferFinish' && row.reason === 'peer-integrity-rejected'));
+          assert(targetReceived[0].aborted && targetReceived[1].status === 200 && targetReceived[1].bytes === size);
+        } else {
+          assert.equal(credit.ban, 0);
+          assert.equal(targetPeerRows.length, 1);
+          const partialBytes = targetPeerRows[0].receivedBytes;
+          if (fault === 'slow') assert(partialBytes > 0 && partialBytes < pieceSize, 'partial transport bytes cannot authenticate a canonical piece');
+          else assert.equal(partialBytes, 0, 'stalled transfer contributes no transport payload');
+          assert(settledAtMs < mixedEnd && clientBodyBytes === size);
+          const ordered = targetReceived.map(row => row.range).sort(([a], [b]) => a - b);
+          assert.equal(ordered[0][0], 0);
+          assert.equal(ordered.at(-1)[1], size);
+          assert(ordered.slice(1).every(([from], i) => ordered[i][1] === from), 'recovery bytes and the original HTTP body are disjoint');
+        }
+      }
+      assert.deepEqual(calls, { success: 1, error: 0, timeout: 0, abort: 0 });
+    } finally {
+      // Include red cells. Never persist the signed event, author or channel identity.
+      trace ??= target && f ? targetTrace(f.swarm.trace().rows) : [];
+      console.log(JSON.stringify({ fixture: 'buffered-probe-falsification', mode: sizedProbe, name, sourceStartedAtMs: t0, size, pieceSize, budget, credit,
+        model, trainingRows, targetPeerRows, demandWants, settledAtMs, calls,
+        targetRequests: enteredRequests === undefined ? [] : requests.slice(enteredRequests),
+        targetReceived: enteredReceived === undefined ? [] : received.slice(enteredReceived),
+        trace: trace?.map(({ k, op, reason, at, ms, range, out, sn, budgetMs, limitMs, peerRemainingMs, setupRemainingMs,
+          firstByteRemainingMs, mixedRemainingMs, recoveryRemainingMs }) => ({ k, op, reason, at, ms, range, out, sn, budgetMs, limitMs,
+          peerRemainingMs, setupRemainingMs, firstByteRemainingMs, mixedRemainingMs, recoveryRemainingMs })) }));
+    }
+  });
+  const { http: earlierHttp, peer: earlierPeer } = healthy.get(keepOriginTail ? 'stock' : 'one-piece') ?? {};
+  const { http: laterHttp, peer: laterPeer } = healthy.get('two-piece') ?? {};
+  assert.equal(earlierHttp - laterHttp, pieceSize, 'one extra piece must displace its entire size on physical HTTP');
+  assert.equal(laterPeer - earlierPeer, pieceSize);
 });
 
 // Functional controller clock, not elapsed/throughput evidence. Ten-ms batches
