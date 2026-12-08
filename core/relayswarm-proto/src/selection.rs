@@ -108,7 +108,10 @@ impl PeerSelection {
         if bytes >= MIN_RATE_BYTES && flow_ms >= MIN_RATE_FLOW_MS {
             let total = total_flow_ms.unwrap_or(flow_ms);
             let total = if truthy(total) { total } else { 0.0 };
-            push_bounded(&mut self.recent_rates, ((bytes / flow_ms).min(1_000_000.0), flow_ms.max(total), now));
+            push_bounded(
+                &mut self.recent_rates,
+                ((bytes / flow_ms).min(1_000_000.0), flow_ms.max(total), now),
+            );
             self.last_observed_at = now;
         }
     }
@@ -151,10 +154,12 @@ impl PeerSelection {
         if !size.is_finite() || size <= 0.0 {
             return 0;
         }
-        let rate_at = self.first_byte_ms()
+        let rate_at = self
+            .first_byte_ms()
             .and_then(|first_byte| self.rate_evidence(Some(first_byte)).map(|(_, _, at)| *at).max())
             .unwrap_or(0);
-        self.recent_completions.iter()
+        self.recent_completions
+            .iter()
             .filter(|(bytes, _, _)| *bytes >= size)
             .map(|(_, _, at)| *at)
             .fold(rate_at, u64::max)
