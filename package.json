@@ -41,6 +41,7 @@
     "test:operator": "node test/operator-browser-suite.mjs",
     "test:broadcast": "node scripts/install-test-mediamtx.mjs && node --test test/broadcast-guards.test.mjs test/exclusive-state-lease.test.mjs test/broadcast-integration.test.mjs",
     "test:broadcast:browser": "node test/broadcast-browser.mjs",
+    "test:broadcast:parent-recovery": "node test/broadcast-parent-recovery-browser.mjs",
     "broadcast": "node scripts/broadcast.mjs",
     "broadcast:install": "node scripts/install-test-mediamtx.mjs",
     "test:media-browser": "node test/hls-fmp4-browser.mjs && node test/hls-media-browser.mjs && node test/hls-ll-browser.mjs",

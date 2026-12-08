@@ -1,8 +1,37 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createMediaRecovery } from "../demo/media-recovery.mjs";
+import { createLivePlaylistRetry } from "../demo/live-playlist-retry.mjs";
 
 const fatal = { fatal: true, type: "mediaError", details: "bufferAppendError" };
+
+test("a same-origin live playlist with no response gets bounded retries", () => {
+  const origin = "https://live.example";
+  const noResponse = { readyState: 4, status: 0 };
+  let at = 0, visible = true, live = true;
+  class Loader {
+    load(context, response, callbacks) { callbacks.onError({ code: response?.status ?? 0 }, context, response); }
+  }
+  const playlist = createLivePlaylistRetry({
+    loadPolicy: { default: { errorRetry: { maxNumRetry: 1, retryDelayMs: 1000, maxRetryDelayMs: 4000 } } },
+    Loader, ErrorController: class {}, origin, current: () => visible, live: () => live, now: () => at,
+  });
+  const policy = playlist.loadPolicy.default.errorRetry;
+  const retry = ({ url = `${origin}/level.m3u8`, type = "level", network = noResponse } = {}) => {
+    let decision;
+    new playlist.Loader().load({ type, url }, network, { onError(response) { decision = policy.shouldRetry(policy, 0, false, response, false); } });
+    return decision;
+  };
+  assert.equal(retry({ type: "manifest" }), false);
+  assert.equal(retry({ url: "https://another.example/level.m3u8" }), false);
+  assert.equal(retry({ network: null }), false);
+  assert.equal(retry({ network: { readyState: 4, status: 404 } }), false);
+  live = false; assert.equal(retry(), false);
+  live = true; visible = false; assert.equal(retry(), false);
+  visible = true; assert.equal(retry(), true);
+  at = 59_000; assert.equal(retry(), false, "next retry must fit the original 60-second window");
+});
+
 function setup() {
   const calls = [], media = { currentTime: 12, paused: false, readyState: 3, error: null, pause() { this.paused = true; calls.push("pause"); }, async play() { calls.push("play"); } };
   const hls = { latestLevelDetails: { live: false }, stopLoad() { calls.push("stop"); }, recoverMediaError() { calls.push("recover"); }, startLoad(position) { calls.push(["start", position]); } };

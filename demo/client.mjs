@@ -293,7 +293,7 @@ function mountPlayer({ reloadNative = false } = {}) {
       player.engine = `hls.js ${Hls.version}`;
       let mountedHls;
       const playlistRetry = createLivePlaylistRetry({ loadPolicy: Hls.DefaultConfig.playlistLoadPolicy, Loader: Hls.DefaultConfig.pLoader ?? Hls.DefaultConfig.loader,
-        ErrorController: Hls.DefaultConfig.errorController, errorEvent: Hls.Events.ERROR,
+        ErrorController: Hls.DefaultConfig.errorController, errorEvent: Hls.Events.ERROR, origin: location.origin,
         current: () => hls === mountedHls && document.visibilityState === "visible", live: () => mountedHls?.latestLevelDetails?.live === true });
       const liveSync = session.mediaCapabilities?.parts === true ? {} : fieldOptions.liveSyncDuration === undefined
         ? { liveSyncDurationCount: 4 } : { liveSyncDuration: fieldOptions.liveSyncDuration };

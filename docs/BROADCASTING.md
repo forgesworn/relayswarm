@@ -27,6 +27,8 @@ Configure OBS Custom streaming with server `rtmp://127.0.0.1:1935/live` and an e
 
 The launcher first binds a waiting listener and prints its address, normally `http://localhost:8787`. The root page returns HTTP 200 and checks again every three seconds. Before both HLS renditions publish, other endpoints return bounded HTTP 503 responses with `Retry-After: 3`; there is no session, relay or operator API on the waiting listener. Once output is ready, the launcher replaces that listener with the player on the same port. A waiting page proves HTTP availability, not media playback. Stop with Ctrl-C for orderly listener, worker and router shutdown.
 
+An already-open visible demo player can retry its same-origin live rendition playlist when the restarted listener has yet to accept a connection. These failures share the existing playback retry window for transient gateway errors.
+
 An external OBS workstation can use an authorised SSH tunnel rather than a public plaintext RTMP listener:
 
 ```sh
@@ -134,6 +136,15 @@ playback passed its ordinary short check, while both-quality peer delivery and
 the fourteen-role qualification remain red. Complete physical-device,
 separate-network/hard-NAT, sustained-operation and final release acceptance
 remain open. Earlier passes retain their original source and scope.
+
+The Linux parent-crash fixture runs `scripts/broadcast.mjs` against a synthetic
+feed and keeps two origin-only Chrome players open while the broadcaster
+parent is killed and restarted. Its receipt checks that the original encoder
+retired, the permanent leases and publisher identity stayed stable, and the
+playlists advanced. It records HTTP recovery and when both original players
+rendered video and decoded audio from the successor generation, with a
+60-second playback recovery limit. The check uses loopback and private fixture
+state.
 
 The broadcast browser fixture uses loopback Chrome, synthetic media and explicit
 RTC/fake-media fixture flags. Its receipt adds bounded observations of existing
