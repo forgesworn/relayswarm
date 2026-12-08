@@ -115,14 +115,20 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   const state = publisherState ? await loadPublisherState(publisherState, { manifest }) : {};
   const publisher = await createHlsPublisher({ mediaDir, manifest, ...state, allowEncryptedMedia, pieceCommitments, commitmentSecretKey, delegation, revokedDelegationIds, delegationRevocations });
   const playlistReload = createBlockingPlaylistReload({ publisher, enabled: blockingPlaylistReload });
-  const [page, css, coreWasm, bundle] = await Promise.all([
+  const hlsWorkerUrl = new URL(import.meta.resolve("hls.js/dist/hls.worker.js"));
+  const [page, css, coreWasm, bundle, hlsWorker, hlsPackage, hlsLicense] = await Promise.all([
     readFile(join(here, "index.html")), readFile(join(here, "style.css")), readFile(join(here, "../src/browser/relayswarm-core.wasm")),
     build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
       define: { RELAYSWARM_PLAYBACK_QUALIFICATION: playbackQualification === true ? "true" : "false",
         RELAYSWARM_INLINE_POLICY_ENDPOINT: JSON.stringify(policySessionSnapshot ? INLINE_POLICY_ENDPOINT : null) } }),
+    readFile(hlsWorkerUrl), readFile(new URL("../package.json", hlsWorkerUrl), "utf8"),
+    readFile(new URL("../LICENSE", hlsWorkerUrl)),
   ]);
+  const { version: hlsVersion } = JSON.parse(hlsPackage);
+  const hlsWorkerPath = `/hls-transmuxer-${hlsVersion}.js`, hlsLicensePath = `/hls-transmuxer-${hlsVersion}.LICENSE.txt`;
   const staticAssets = new Map(await Promise.all([["/", "text/html; charset=utf-8", page], ["/style.css", "text/css; charset=utf-8", css],
-    ["/client.js", "text/javascript; charset=utf-8", bundle.outputFiles[0].contents], ["/relayswarm-core.wasm", "application/wasm", coreWasm]]
+    ["/client.js", "text/javascript; charset=utf-8", bundle.outputFiles[0].contents], ["/relayswarm-core.wasm", "application/wasm", coreWasm],
+    [hlsWorkerPath, "text/javascript; charset=utf-8", hlsWorker], [hlsLicensePath, "text/plain; charset=utf-8", hlsLicense]]
     .map(async ([path, type, body]) => [path, await staticAsset(type, body)])));
   const admission = createAdmissionControls({ ...admissionOptions, swarmId: publisher.swarmId });
   const controls = createOperatorControls({ token, telemetry, reportCapacity, reportTtlMs, operatorExtraStatus, statePath: operatorState, admission,
@@ -161,7 +167,10 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
         response.end = (chunk, encoding, callback) => { count(chunk, encoding); return end(chunk, encoding, callback); };
       }
       const send = (type, body) => sendBufferedResponse(request, response, 200, type, body);
-      if (staticAssets.has(url.pathname)) return sendStaticAsset(request, response, staticAssets.get(url.pathname));
+      if (staticAssets.has(url.pathname)) {
+        if (url.pathname === hlsWorkerPath) response.setHeader("link", `<${hlsLicensePath}>; rel="license"`);
+        return sendStaticAsset(request, response, staticAssets.get(url.pathname));
+      }
       if (url.pathname === "/stream.json") return send("application/json", JSON.stringify(advertisement));
       if (url.pathname === "/session.json") return send("application/json", JSON.stringify(publicSession()));
       if (url.pathname === "/commitment") {

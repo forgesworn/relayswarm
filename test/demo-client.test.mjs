@@ -76,6 +76,33 @@ test("render and download reuse one current metrics sample alongside completed s
   assert.equal(receipt.totals.peerFirstLoads, 3);
 });
 
+test("fragment receipts retain whole and part byte counts after worker ownership transfer", async (t) => {
+  const viewer = await page();
+  t.after(() => viewer.close());
+  await viewer.submit();
+  const hls = viewer.fixture.players[0];
+  const stats = (loaded, end) => ({ loaded, loading: { start: 1, end } });
+  const frag = { sn: 1, cc: 0, level: 0, type: "main", url: "https://viewer.example/media/1.ts", stats: stats(100, 8) };
+  function transferred(size, legacy = false) {
+    const buffer = new ArrayBuffer(size);
+    structuredClone(buffer, { transfer: [buffer] });
+    if (legacy) Object.defineProperty(buffer, "detached", { value: undefined });
+    return buffer;
+  }
+  hls.emit("fragment", { frag, payload: transferred(100) });
+  hls.emit("fragment", { frag, part: { index: 0, stats: stats(36, 4) }, payload: transferred(36) });
+  hls.emit("fragment", { frag, part: { index: 1, stats: stats(64, 7) }, payload: transferred(64, true) });
+  hls.emit("fragment", { frag, payload: new ArrayBuffer(85) });
+  hls.emit("fragment", { frag, payload: new ArrayBuffer(0) });
+  hls.emit("fragment", { frag: { ...frag, stats: stats(-1, 8) }, payload: transferred(100) });
+  hls.emit("fragment", { frag: { ...frag, encrypted: true, byteRangeStartOffset: 32, byteRangeEndOffset: 116 }, payload: transferred(84) });
+
+  const { player } = viewer.context.window.relaySwarmDemo.report();
+  assert.equal(hls.config.workerPath, "/hls-transmuxer-fixture.js");
+  assert.deepEqual(Array.from(player.fragments, ({ size, statsLoaded, loadingMs }) => [size, statsLoaded, loadingMs]),
+    [[100, 100, 7], [36, 36, 3], [64, 64, 6], [85, 100, 7], [0, 100, 7], [0, -1, 7], [0, 100, 7]]);
+});
+
 async function playlistRetryFixture(t, { live = true, errorRetry = ActualHls.DefaultConfig.playlistLoadPolicy.default.errorRetry, defaults = false } = {}) {
   const loads = [];
   class Transport {

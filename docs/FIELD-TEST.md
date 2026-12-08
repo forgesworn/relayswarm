@@ -10,6 +10,13 @@ can offer explicitly opted-in numeric reports and authenticated
 operator controls. See [operations](OPERATIONS.md). The publisher's signing
 key stays on the server. v0.1.0 release assets retain their original behaviour.
 
+The demo in this source tree serves a same-origin worker that matches the
+installed hls.js version. hls.js uses it to repackage media off the page
+thread and falls back to inline processing if the worker cannot load.
+Fragment receipts recover the byte count from the media loader when hls.js
+transfers the original buffer to the worker. Low-latency parts use their own
+counts and timings.
+
 ## Current pilot and evidence scope
 
 The experimental pilot runs exact `44b21d6`. Nine required CI jobs, fresh
