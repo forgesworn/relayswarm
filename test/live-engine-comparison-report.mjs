@@ -6,6 +6,39 @@ const ROLES = ["donor", "audience"];
 const LAG_TOLERANCE_MS = 1000;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
+function readPeerEgress(row) {
+  const { before, after, paths, browserVersions, teardown } = row.egress ?? {};
+  const start = before?.qdisc, end = after?.qdisc;
+  if (!start?.ok || !end?.ok || start.operation !== "readback" || end.operation !== "readback" ||
+      !start.namespaceInode || start.namespaceInode !== end.namespaceInode ||
+      start.profile?.id !== "fixture-donor-ipv4-udp-10mbit" || start.profile.capBitsPerSecond !== 10_000_000 ||
+      JSON.stringify(start.profile) !== JSON.stringify(end.profile) ||
+      !Number.isFinite(before.epochMs) || before.epochMs >= row.cutoffEpochMs || !Number.isFinite(after.epochMs) ||
+      after.epochMs < row.cutoffEpochMs - 10 || after.epochMs > row.cutoffEpochMs + 500 ||
+      !browserVersions?.donor || browserVersions.donor !== browserVersions.audience || !teardown?.ok || teardown.namespacesRemoved !== 2) return null;
+  function counterDelta(handle) {
+    const initial = start.qdiscs?.find(qdisc => qdisc.handle === handle);
+    const final = end.qdiscs?.find(qdisc => qdisc.handle === handle);
+    const names = ["bytes", "packets", "drops", "overlimits"];
+    if (!initial || !final || names.some(name => !count(initial[name]) || !count(final[name]) || final[name] < initial[name])) return null;
+    return Object.fromEntries(names.map(name => [name, final[name] - initial[name]]));
+  }
+  const shaped = counterDelta("10:"), bypass = counterDelta("20:");
+  if (!shaped || !bypass) return null;
+  const validPaths = ROLES.every(role => {
+    const path = paths?.[role], read = path?.terminalRead;
+    return path?.supported && read?.sampled && read.cutoffEpochMs === row.cutoffEpochMs && path.dropped === 0 &&
+      !path.alternateWithData && Array.isArray(path.observations) && !path.observations.some(sample => sample.selection === "alternate");
+  });
+  if (!validPaths) return null;
+  if (row.engine === "origin" && (shaped.packets || !ROLES.every(role => paths[role].status === "no-connection"))) return null;
+  const appPeerBytes = row.viewers.reduce((sum, viewer) => sum + (row.engine === "novage" ? viewer.novage.downloadedBytes : viewer.verifiedPeerBytes), 0);
+  const scopedTraffic = paths.donor.beforeCutoff?.expected?.sent > 0 && paths.audience.beforeCutoff?.expected?.received > 0;
+  if (!count(appPeerBytes) || (appPeerBytes > 0 && (!scopedTraffic || shaped.packets === 0))) return null;
+  return { shaped, bypass, scopedTraffic, chrome: browserVersions.donor,
+    fullyAttributed: ROLES.every(role => paths[role].status !== "unassessed"), profile: start.profile.id };
+}
+
 function novageWholePeerMedia(row, sizes) {
   const role = "audience";
   const { novage } = row.viewers.find(viewer => viewer.role === role);
@@ -45,6 +78,7 @@ function compareAgainstOrigin(control, candidate, sizes) {
 
 export function summarizeLiveEngineComparison({ media, plan, trials, failures }) {
   const issues = [...failures];
+  const equalPeerEgress = plan.profile === "equal-peer-egress";
   const sizes = matchedMediaCatalogue(media);
   const expectedArms = plan.repeats * LIVE_ENGINES.length;
   let completeArms = 0;
@@ -72,8 +106,13 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
         issues.push(`${label}: missing connected-peer or media-attribution evidence`);
         return [engine, null];
       }
+      const egress = equalPeerEgress ? readPeerEgress(row) : null;
+      if (equalPeerEgress && !egress) {
+        issues.push(`${label}: incomplete calibrated peer egress or selected path evidence`);
+        return [engine, null];
+      }
       completeArms++;
-      return [engine, { row, arm, peer }];
+      return [engine, { row, arm, peer, egress }];
     }));
     const { origin, relayswarm, novage } = arms;
     const controls = {
@@ -83,8 +122,14 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
     for (const [engine, result] of Object.entries(controls)) {
       if (result && result.matchedOriginBodies.status !== "complete") issues.push(`${trial}/${engine}: incomplete matched media`);
     }
-    return { trial, controls, novageWholePeerMedia: novage?.peer ?? null };
+    const egress = equalPeerEgress ? Object.fromEntries(LIVE_ENGINES.map(engine => [engine, arms[engine]?.egress ?? null])) : null;
+    if (egress) {
+      const versions = Object.values(egress).map(result => result?.chrome);
+      if (versions.every(Boolean) && new Set(versions).size !== 1) issues.push(`${trial}: the engines used different Chrome builds`);
+    }
+    return { trial, controls, novageWholePeerMedia: novage?.peer ?? null, ...(egress && { egress }) };
   });
   return { execution: { ok: !issues.length && completeArms === expectedArms, expectedArms, completeArms, issues },
-    lagToleranceMs: LAG_TOLERANCE_MS, uploadLimitsEquivalent: false, comparisons };
+    lagToleranceMs: LAG_TOLERANCE_MS, uploadLimitsEquivalent: false,
+    ...(equalPeerEgress && { peerNetworkCapVerified: !issues.length && completeArms === expectedArms }), comparisons };
 }

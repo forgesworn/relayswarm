@@ -1,144 +1,18 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
-import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
-import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 
-const self = fileURLToPath(import.meta.url);
+import { bridge, launchPeerEgressRoom, peerAddresses as addresses, settleCloses } from "./peer-egress-browser-room.mjs";
+
 const loopback = "127.0.0.1";
-const addresses = { donor: "192.0.2.1", audience: "192.0.2.2" };
-const run = promisify(execFile);
 const tcp = port => ({ host: loopback, port });
 const scope = () => mkdtemp(join(tmpdir(), "rsw-browser-"));
-// Hold the exact process identity while checking it still belongs to this
-// owned namespace. This backstop is only for a genuinely unclean exit.
-const stopLeakedProcesses = `
-import os, signal, sys
-
-namespace = os.stat('/proc/self/ns/net').st_ino
-for pid in sys.argv[1:]:
-    try:
-        fd = os.pidfd_open(int(pid))
-    except ProcessLookupError:
-        continue
-    try:
-        if os.stat(f'/proc/{pid}/ns/net').st_ino == namespace:
-            signal.pidfd_send_signal(fd, signal.SIGKILL)
-    except (FileNotFoundError, ProcessLookupError):
-        pass
-    finally:
-        os.close(fd)
-`;
-
-// Preserve bytes, Host, Origin and the WebSocket upgrade. Filesystem-backed
-// Unix sockets span network namespaces and never enter the peer IP link.
-async function bridge(listener, target) {
-  const sockets = new Set();
-  const server = createServer({ allowHalfOpen: true }, incoming => {
-    const outgoing = createConnection({ ...target, allowHalfOpen: true });
-    for (const [socket, other] of [[incoming, outgoing], [outgoing, incoming]]) {
-      sockets.add(socket);
-      socket.on("error", () => other.destroy());
-      socket.on("close", () => {
-        sockets.delete(socket);
-        if (!socket.readableEnded || !socket.writableFinished) other.destroy();
-      });
-    }
-    incoming.pipe(outgoing).pipe(incoming);
-  });
-  await once(server.listen(listener), "listening");
-  return {
-    address: () => server.address(),
-    close: () => new Promise(resolve => {
-      server.close(resolve);
-      for (const socket of sockets) socket.destroy();
-    }),
-  };
-}
-
-async function worker(input) {
-  const { path, routes, executablePath, uid } = JSON.parse(input);
-  assert.equal(process.getuid(), uid, "Worker must run as the non-root runner user");
-  assert.ok(uid > 0);
-  const { chromium } = await import("playwright-core");
-  const proxies = [];
-  const parent = createInterface({ input: process.stdin });
-  const parentGone = once(parent, "close");
-  let browser;
-  try {
-    for (const { port, path } of routes) proxies.push(await bridge(tcp(port), { path }));
-    browser = await chromium.launchServer({ executablePath, host: loopback, port: 0, headless: true, timeout: 15_000,
-      args: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
-    const endpoint = new URL(browser.wsEndpoint());
-    proxies.push(await bridge({ path }, tcp(Number(endpoint.port))));
-    // The private WebSocket nonce is exchanged only over the parent pipe.
-    const namespaceInode = String((await stat("/proc/self/ns/net", { bigint: true })).ino);
-    process.stdout.write(`${JSON.stringify({ endpointPath: endpoint.pathname, namespaceInode })}\n`);
-    await parentGone;
-  } finally {
-    parent.close();
-    try { await browser?.close(); }
-    finally { await Promise.all(proxies.map(proxy => proxy.close())); }
-  }
-}
-
-async function sudo(...args) {
-  const result = await run("sudo", ["-n", ...args], { timeout: 5_000 });
-  return result.stdout;
-}
-
-async function createNetwork(names, owned, signal) {
-  for (const namespace of Object.values(names)) {
-    signal.throwIfAborted();
-    await sudo("ip", "netns", "add", namespace);
-    owned.push(namespace);
-  }
-  await sudo("ip", "-n", names.donor, "link", "add", "peer0", "type", "veth", "peer", "name", "peer1", "netns", names.audience);
-  await sudo("ip", "-n", names.audience, "link", "set", "peer1", "name", "peer0");
-  for (const [role, namespace] of Object.entries(names)) {
-    signal.throwIfAborted();
-    await sudo("ip", "-n", namespace, "addr", "add", addresses[role] + "/30", "dev", "peer0");
-    await sudo("ip", "-n", namespace, "link", "set", "dev", "peer0", "up");
-    await sudo("ip", "-n", namespace, "link", "set", "dev", "lo", "up");
-    for (const family of ["-4", "-6"]) assert.equal((await sudo("ip", family, "-n", namespace, "route", "show", "default")).trim(), "");
-  }
-}
-
-function startSeat(namespace, options) {
-  const uid = process.getuid(), gid = process.getgid();
-  assert.ok(uid > 0 && gid > 0, "Invoke this controller without sudo as the normal runner user");
-  const child = spawn("sudo", ["-n", "ip", "netns", "exec", namespace, "setpriv", "--reuid", String(uid), "--regid", String(gid),
-    "--init-groups", "--reset-env", "--no-new-privs", process.execPath, self, "--worker", JSON.stringify({ ...options, uid })],
-  { stdio: ["pipe", "pipe", "pipe"] });
-  const lines = createInterface({ input: child.stdout });
-  let stderr = "";
-  child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-300); });
-  child.on("error", error => { stderr = error.message; });
-  child.stdin.on("error", () => {});
-  // Child stderr can contain local paths or browser arguments. Keep only a
-  // bounded hint about startup prerequisites in the portable receipt.
-  const failureHint = () => ["Operation not permitted", "Permission denied", "No such file or directory", "Cannot find package", "Executable doesn't exist", "Failed to launch"].find(value => stderr.includes(value));
-  const closed = new Promise(resolve => child.once("close", (code, signal) => resolve({ code, signal })));
-  async function endpoint(signal) {
-    const ready = AbortSignal.any([signal, AbortSignal.timeout(23_000)]);
-    const raw = await Promise.race([once(lines, "line", { signal: ready }).then(([line]) => line),
-      closed.then(() => { throw new Error(`Browser worker exited during startup${failureHint() ? ` (${failureHint()})` : ""}`); })]);
-    const { endpointPath, namespaceInode } = JSON.parse(raw);
-    assert.match(endpointPath, /^\/[\w-]{16,80}$/u);
-    assert.match(namespaceInode, /^[1-9][0-9]*$/u);
-    return { endpointPath, namespaceInode };
-  }
-  return { endpoint, closed, failureHint, stop: () => child.stdin.end() };
-}
 
 async function initPage(browser, base, tracker, role, fenceComparisonNetwork) {
   const unexpected = [];
@@ -223,21 +97,13 @@ async function exactPayload(sender, receiver) {
   return bytes.length;
 }
 
-async function packetSnapshot(names) {
-  return Object.fromEntries(await Promise.all(Object.entries(names).map(async ([role, name]) => {
-    const [link] = JSON.parse(await sudo("ip", "-n", name, "-s", "-j", "link", "show", "dev", "peer0"));
-    const stats = link.stats64 ?? link.stats;
-    return [role, { sent: stats.tx.packets, received: stats.rx.packets }];
-  })));
-}
-
 function packetDelta(before, after, sender, receiver) {
   const sent = after[sender].sent - before[sender].sent;
   const received = after[receiver].received - before[receiver].received;
   return { sent, received };
 }
 
-async function observe(witnesses, receipt, names) {
+async function observe(witnesses, receipt, room) {
   const [{ page: donor }, { page: audience }] = witnesses;
   const read = async () => {
     const rows = await Promise.allSettled([describe(donor, addresses.donor, addresses.audience), describe(audience, addresses.audience, addresses.donor)]);
@@ -256,11 +122,11 @@ async function observe(witnesses, receipt, names) {
     { connection: "connected", state: "succeeded", nominated: true, local: direct(addresses.audience), remote: direct(addresses.donor) },
   ];
   assert.deepEqual(receipt.selected, selected);
-  const before = await packetSnapshot(names);
+  const before = await room.packetSnapshot();
   const donorToAudience = await exactPayload(donor, audience);
-  const between = await packetSnapshot(names);
+  const between = await room.packetSnapshot();
   const audienceToDonor = await exactPayload(audience, donor);
-  const after = await packetSnapshot(names);
+  const after = await room.packetSnapshot();
   receipt.verified = { donorToAudience, audienceToDonor };
   receipt.peerLinkPackets = { scope: "veth counters including RTC control traffic", donorToAudience: packetDelta(before, between, "donor", "audience"),
     audienceToDonor: packetDelta(between, after, "audience", "donor") };
@@ -276,111 +142,57 @@ async function closeServer(server) {
 }
 
 async function runSmoke(executablePath) {
-  const receipt = { v: 1, kind: "namespace-browser-rtc-smoke", ok: false, network: "direct isolated Linux veth; no STUN, TURN, NAT or default route", seats: {}, teardown: {}, failures: [] };
-  const names = Object.fromEntries(Object.keys(addresses).map(role => [role, `rs-browser-${randomBytes(5).toString("hex")}-${role[0]}`]));
-  const proxies = [], owned = [], seats = [], browsers = [];
-  const controller = new AbortController();
-  const stop = () => controller.abort(Error("Interrupted"));
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(80_000)]);
-  const attempt = async (phase, operation) => {
-    try { return await operation(); }
-    catch (error) { receipt.failures.push({ phase, type: error.name }); throw error; }
-  };
-  let root, server, tracker;
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  const receipt = { v: 1, kind: "namespace-browser-rtc-smoke", ok: false,
+    network: "direct isolated Linux veth; no STUN, TURN, NAT or default route", seats: {}, failures: [] };
+  const stop = new AbortController();
+  const interrupt = () => stop.abort(Error("Interrupted"));
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(80_000)]);
+  process.once("SIGTERM", interrupt);
+  process.once("SIGINT", interrupt);
+  let server, tracker, room, phase = "prerequisites";
   try {
-    await attempt("prerequisites", async () => {
-      assert.equal(process.platform, "linux", "Linux network namespaces are required");
-      assert.ok(process.getuid() > 0, "Invoke this controller as the normal runner user");
+    assert.equal(process.platform, "linux", "Linux network namespaces are required.");
+    const [{ startNovageTracker }, { fenceComparisonNetwork }] = await Promise.all([
+      import("./novage/tracker.mjs"), import("./novage/comparison.mjs"),
+    ]);
+    phase = "fixture-http-and-tracker";
+    server = httpServer((request, response) => {
+      if (request.url === "/" && request.headers.host === `localhost:${server.address().port}`) {
+        response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Namespace browser proof</title>");
+      } else if (request.url === "/fixture.ts" && request.headers.range === "bytes=2-5") {
+        response.writeHead(206, { "content-range": "bytes 2-5/8" }).end("2345");
+      } else response.writeHead(404).end();
     });
-    await attempt("filesystem-socket-path", async () => {
-      root = await scope();
-      assert.ok(Buffer.byteLength(join(root, "audience.sock")) < 104, "Unix-socket path exceeds system capacity");
-    });
-    await attempt("network", () => createNetwork(names, owned, signal));
-    const [{ chromium }, { startNovageTracker }, { fenceComparisonNetwork }] = await attempt("dependencies", () => Promise.all([
-      import("playwright-core"), import("./novage/tracker.mjs"), import("./novage/comparison.mjs"),
-    ]));
-    const base = await attempt("fixture-http-and-tracker", async () => {
-      server = httpServer((request, response) => {
-        if (request.url === "/" && request.headers.host === `localhost:${server.address().port}`) response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Namespace browser proof</title>");
-        else if (request.url === "/fixture.ts" && request.headers.range === "bytes=2-5") response.writeHead(206, { "content-range": "bytes 2-5/8" }).end("2345");
-        else response.writeHead(404).end();
-      });
-      await once(server.listen(tcp(0)), "listening");
-      const origin = `http://localhost:${server.address().port}`;
-      tracker = await startNovageTracker(() => origin);
-      return origin;
-    });
-    const ports = [new URL(base).port, new URL(tracker.url).port].map(Number);
-    const routes = [];
-    for (const [index, port] of ports.entries()) {
-      const path = join(root, `${index}.sock`);
-      proxies.push(await bridge({ path }, tcp(port)));
-      routes.push({ path, port });
-    }
-    const witnesses = await attempt("both-native-chrome-and-loopback-controls", async () => {
-      const settled = await Promise.allSettled(Object.entries(names).map(async ([role, namespace]) => {
-        const path = join(root, `${role}.sock`);
-        const seat = startSeat(namespace, { path, routes, executablePath });
-        seats.push({ ...seat, role });
-        receipt.seats[role] = {};
-        const { endpointPath, namespaceInode } = await seat.endpoint(signal).catch(error => {
-          receipt.seats[role].startupFailure = { type: error.name, hint: seat.failureHint() ?? null };
-          throw error;
-        });
-        receipt.seats[role].namespaceInode = namespaceInode;
-        const proxy = await bridge(tcp(0), { path });
-        proxies.push(proxy);
-        const browser = await chromium.connect(`ws://${loopback}:${proxy.address().port}${endpointPath}`, { timeout: 8000 });
-        browsers.push(browser);
-        const witness = await initPage(browser, base, tracker.url, role, fenceComparisonNetwork);
-        Object.assign(receipt.seats[role], { browserVersion: browser.version(), controls: witness.control });
-        return { ...witness, role };
-      }));
-      const failed = settled.find(value => value.status === "rejected");
-      if (failed) throw failed.reason;
-      return settled.map(value => value.value);
-    });
-    const parentNamespace = String((await stat("/proc/self/ns/net", { bigint: true })).ino);
-    const namespaces = Object.values(receipt.seats).map(seat => seat.namespaceInode);
-    receipt.distinctNamespaces = new Set([parentNamespace, ...namespaces]).size === 3;
-    assert.equal(receipt.distinctNamespaces, true);
+    await once(server.listen(tcp(0)), "listening");
+    const base = `http://localhost:${server.address().port}`;
+    tracker = await startNovageTracker(() => base);
+    phase = "both-native-chrome-and-loopback-controls";
+    room = await launchPeerEgressRoom({ executablePath, signal, shape: false, loopbackUrls: [base, tracker.url],
+      browserArgs: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
+    const prepared = await Promise.allSettled(Object.keys(addresses).map(async role => {
+      const witness = await initPage(room.browsers[role], base, tracker.url, role, fenceComparisonNetwork);
+      receipt.seats[role] = { namespaceInode: room.namespaceInodes[role], browserVersion: room.browserVersions[role], controls: witness.control };
+      return witness;
+    }));
+    const failed = prepared.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+    receipt.distinctNamespaces = true;
     receipt.trackerAnnounces = tracker.snapshot().announces;
     assert.equal(receipt.trackerAnnounces, 2);
     signal.throwIfAborted();
-    await attempt("native-datachannel", () => observe(witnesses, receipt, names));
-  } catch (error) {
-    if (!receipt.failures.length) receipt.failures.push({ phase: "setup", type: error.name });
-  } finally {
-    for (const browser of browsers) await browser.close().catch(() => receipt.failures.push({ phase: "disconnect-controller", type: "Error" }));
-    for (const seat of seats) seat.stop();
-    const exit = await Promise.race([Promise.all(seats.map(async seat => ({ role: seat.role, ...await seat.closed }))), delay(6000, null, { ref: false })]);
-    receipt.teardown.workerExits = exit;
-    receipt.teardown.workersClean = exit?.every(child => child.code === 0 && child.signal === null) ?? false;
-    receipt.teardown.namespacesRemoved = 0;
-    for (const name of owned.reverse()) {
-      try {
-        const line = (await sudo("ip", "netns", "pids", name)).trim();
-        if (line) {
-          const pids = line.split(/\s+/u);
-          assert.ok(pids.every(pid => /^[1-9][0-9]*$/u.test(pid)));
-          receipt.failures.push({ phase: "owned-browser-process-linger", type: "Error" });
-          await sudo("ip", "netns", "exec", name, "python3", "-c", stopLeakedProcesses, ...pids);
-        }
-        await sudo("ip", "netns", "delete", name);
-        receipt.teardown.namespacesRemoved++;
-      } catch (error) { receipt.failures.push({ phase: "namespace-teardown", type: error.name }); }
+    phase = "native-datachannel";
+    await observe(prepared.map(result => result.value), receipt, room);
+  } catch (error) { receipt.failures.push({ phase, type: error.name }); }
+  finally {
+    const fixtureCloses = settleCloses([() => tracker?.close(), () => server && closeServer(server)], 2500);
+    receipt.teardown = await room?.close();
+    for (const item of await fixtureCloses) {
+      if (item.status === "rejected") receipt.failures.push({ phase: "close-loopback-fixture", type: item.reason?.name ?? "Error" });
     }
-    const closed = await Promise.allSettled([...proxies.map(proxy => proxy.close()), tracker?.close(), server && closeServer(server)]);
-    if (closed.some(result => result.status === "rejected")) receipt.failures.push({ phase: "close-local-fixtures", type: "Error" });
-    try { if (root) await rm(root, { recursive: true, force: true }); }
-    catch (error) { receipt.failures.push({ phase: "remove-socket-directory", type: error.name }); }
-    process.removeListener("SIGTERM", stop);
-    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", interrupt);
+    process.removeListener("SIGINT", interrupt);
   }
-  receipt.ok = Boolean(receipt.verified && receipt.teardown.workersClean && receipt.teardown.namespacesRemoved === 2 && !receipt.failures.length);
+  receipt.ok = Boolean(receipt.verified && receipt.teardown?.ok && !receipt.failures.length);
   return receipt;
 }
 
@@ -417,21 +229,23 @@ async function hostBridgeCheck() {
     ws.send(JSON.stringify({ action: "announce", info_hash: "h".repeat(20), peer_id: "p".repeat(20) }));
     assert.equal(JSON.parse((await announced)[0]).action, "announce");
     assert.equal(tracker.snapshot().announces, 1);
+    const disconnected = once(ws, "close", { signal });
+    const [unresponsive, bridgeClosure] = await settleCloses([
+      () => new Promise(() => {}), () => Promise.all([wsSeat.close(), disconnected]),
+    ], 250);
+    assert.equal(unresponsive.reason?.name, "TimeoutError");
+    assert.equal(bridgeClosure.status, "fulfilled");
   } finally {
     ws?.terminate();
-    await Promise.all(proxies.map(proxy => proxy.close()));
-    await tracker?.close();
-    await closeServer(server);
+    const closed = await settleCloses([...proxies.map(proxy => proxy.close), () => tracker?.close(), () => closeServer(server)], 2500);
     await rm(root, { recursive: true, force: true });
+    const failure = closed.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
-  return { ok: true, scope: "host-only TCP/Unix/TCP HTTP 206 and real Novage tracker upgrade and announce" };
+  return { ok: true, scope: "host-only TCP/Unix/TCP HTTP 206, real Novage tracker upgrade and independent bounded bridge disconnect" };
 }
 
-const { values } = parseArgs({ options: { chrome: { type: "string", default: "/opt/google/chrome/chrome" }, worker: { type: "string" }, "host-bridge-check": { type: "boolean" } } });
-if (values.worker) {
-  await worker(values.worker);
-} else {
-  const result = values["host-bridge-check"] ? await hostBridgeCheck() : await runSmoke(values.chrome);
-  console.log(JSON.stringify(result, null, 2));
-  process.exitCode = result.ok ? 0 : 1;
-}
+const { values } = parseArgs({ options: { chrome: { type: "string", default: "/opt/google/chrome/chrome" }, "host-bridge-check": { type: "boolean" } } });
+const result = values["host-bridge-check"] ? await hostBridgeCheck() : await runSmoke(values.chrome);
+console.log(JSON.stringify(result, null, 2));
+process.exitCode = result.ok ? 0 : 1;

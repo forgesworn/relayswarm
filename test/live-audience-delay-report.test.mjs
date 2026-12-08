@@ -84,6 +84,31 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   assert.equal(summary.comparisons[0].controls.novage.matchedOriginBodies.matchedDeltaBytes, -6_000_000);
   assert.deepEqual(summary.comparisons[0].novageWholePeerMedia, { objects: 1, bytes: 6_000_000 });
 
+  const capped = structuredClone(input);
+  capped.plan.profile = "equal-peer-egress";
+  for (const row of capped.trials) {
+    const peerRoom = row.engine !== "origin";
+    const capture = (epochMs, traffic) => ({ epochMs, qdisc: { ok: true, operation: "readback", namespaceInode: "101",
+      profile: { id: "fixture-donor-ipv4-udp-10mbit", capBitsPerSecond: 10_000_000 },
+      qdiscs: [{ handle: "10:", bytes: traffic * 1000, packets: traffic, drops: 0, overlimits: traffic },
+        { handle: "20:", bytes: 0, packets: 0, drops: 0, overlimits: 0 }] } });
+    const path = expected => ({ supported: true, dropped: 0, status: peerRoom ? "expected" : "no-connection", observations: [],
+      beforeCutoff: { expected }, terminalRead: { sampled: true, cutoffEpochMs: row.cutoffEpochMs } });
+    row.egress = { before: capture(row.cutoffEpochMs - 500, 0), after: capture(row.cutoffEpochMs + 5, peerRoom ? 50 : 0),
+      paths: { donor: path({ sent: peerRoom ? 900 : 0 }), audience: path({ received: peerRoom ? 900 : 0 }) },
+      browserVersions: { donor: "158.0", audience: "158.0" }, teardown: { ok: true, namespacesRemoved: 2 } };
+    if (!peerRoom) for (const viewer of row.viewers) viewer.verifiedPeerBytes = 0;
+  }
+  const scoreCap = () => summarizeLiveEngineComparison(capped);
+  assert.equal(scoreCap().peerNetworkCapVerified, true);
+  assert.equal(scoreCap().uploadLimitsEquivalent, false);
+  const candidateEgress = capped.trials[1].egress;
+  candidateEgress.paths.audience.beforeCutoff.expected.received = 0;
+  assert.equal(scoreCap().peerNetworkCapVerified, false);
+  candidateEgress.paths.audience.beforeCutoff.expected.received = 900;
+  candidateEgress.after.qdisc.namespaceInode = "102";
+  assert.equal(scoreCap().peerNetworkCapVerified, false);
+
   validated[0].epochMs += 2;
   donor.liveLagSamples.forEach(sample => { sample.latencyMs += 1200; });
   summary = score();

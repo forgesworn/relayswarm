@@ -33,6 +33,12 @@ const VIEWPORT = { width: 1280, height: 1440 };
 const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
 const isOriginMediaBody = (url, origin) => url.startsWith(origin + "/media/") && MEDIA_BODY.test(url);
 const ORIGIN_MEDIA_PACING = { path: "/media/:rendition/segment-*.ts", latencyMs: 60, downloadBytesPerSecond: 8_000_000 };
+const browserArgs = [
+  "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns",
+  "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+  "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+  "--disable-backgrounding-occluded-windows",
+];
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
   headed: { type: "boolean", default: false },
@@ -45,6 +51,7 @@ const { values } = parseArgs({ options: {
   "observation-ms": { type: "string", default: "10000" },
   "live-audience-delay": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
+  "equal-peer-egress": { type: "boolean", default: false },
   "first-read-delay-ms": { type: "string", default: "6000" },
   "seeder-lead-ms": { type: "string", default: "3500" },
   "startup-timeout-ms": { type: "string", default: "25000" },
@@ -70,8 +77,11 @@ if (min4kShare !== undefined) {
 const observationMs = integer("observation-ms", 4000, 30000);
 const liveAudienceDelay = values["live-audience-delay"];
 const liveEngineComparison = values["live-engine-comparison"];
+const equalPeerEgress = values["equal-peer-egress"];
 const liveBaselineSeconds = 8;
 assert.ok(!(liveAudienceDelay && liveEngineComparison), "Select one live measurement.");
+assert.ok(!equalPeerEgress || (liveEngineComparison && platform() === "linux"),
+  "Equal peer egress requires the trusted Linux live engine comparison fixture.");
 if (liveAudienceDelay) {
   assert.ok(repeats >= 2 && observationMs === 30000 && values["warm-ahead"] === "off" &&
     values["origin-media"] === "unpaced" && !values.headed && !values.regime && pairedCandidate === undefined,
@@ -384,6 +394,11 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   if (comparison) await fenceComparisonNetwork(viewer.context, base, comparison.tracker, comparison.unexpected);
   viewer.page = await viewer.context.newPage();
   const { context, page } = viewer;
+  if (comparison?.peerEgress) {
+    const { installPeerPath, addresses } = comparison.peerEgress;
+    const other = role === "donor" ? "audience" : "donor";
+    await page.addInitScript(installPeerPath, { localAddress: addresses[role], remoteAddress: addresses[other] });
+  }
   page.setDefaultTimeout(startupTimeoutMs);
   viewer.pageErrors = [];
   page.on("pageerror", error => {
@@ -652,7 +667,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
     live: { targetSeconds: liveBaselineSeconds + (role === "audience" ? delaySeconds : 0),
       upload: role === "donor", windowEnd: () => row.cutoffEpochMs },
   }));
-  let fixture, server, tracker;
+  let fixture, server, tracker, peerRoom;
   try {
     fixture = await createPacedPlaybackFixture(encoded, { signal });
     if (comparison?.engine === "novage") tracker = await startNovageTracker(() => server?.base);
@@ -662,8 +677,14 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
     if (comparison) {
       profile.comparison = { ...comparison, tracker: tracker?.url, unexpected: [] };
     }
+    if (comparison?.peerEgress) {
+      peerRoom = await comparison.peerEgress.launch({ executablePath: values.chrome, browserArgs, signal,
+        loopbackUrls: tracker ? [server.base, tracker.url] : [server.base] });
+      // Take the initial profile readback before any browser navigation can dial.
+      row.egress = { before: await peerRoom.snapshot(), browserVersions: peerRoom.browserVersions };
+    }
     const prepare = await Promise.allSettled(viewers.map(viewer =>
-      prepareViewer(browser, viewer, mode, server.base, false, signal, profile, fixture)));
+      prepareViewer(peerRoom?.browsers[viewer.role] ?? browser, viewer, mode, server.base, false, signal, profile, fixture)));
     for (const [index, result] of prepare.entries()) {
       if (result.status === "rejected") row.failures.push(viewers[index].role + " setup: " + result.reason.message);
     }
@@ -682,6 +703,11 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
         for (let remaining = row.cutoffEpochMs - Date.now(); remaining > 0; remaining = row.cutoffEpochMs - Date.now()) {
           await delay(remaining, undefined, { signal });
         }
+        const captureEgress = peerRoom && Promise.all([
+          peerRoom.snapshot(),
+          Promise.all(viewers.map(async ({ role, page }) => [role, await comparison.peerEgress.readPeerPath(page, row.cutoffEpochMs)])),
+        ]).then(([after, paths]) => Object.assign(row.egress, { after, paths: Object.fromEntries(paths) }))
+          .catch(error => row.failures.push("Peer egress capture: " + error.message));
         await Promise.all(viewers.map(async viewer => {
           try {
             viewer.result = await captureViewer(viewer);
@@ -696,6 +722,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
             row.failures.push(viewer.role + ": " + error.message);
           }
         }));
+        await captureEgress;
         if (viewers.every(viewer => Number.isFinite(viewer.result?.startEpochMs))) {
           row.startSpreadMs = Math.abs(viewers[0].result.startEpochMs - viewers[1].result.startEpochMs);
           assert.ok(row.startSpreadMs <= SIMULTANEOUS_START_MS, "Viewer clicks were more than 250 ms apart.");
@@ -713,10 +740,22 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       }
     }
     if (viewers.every(viewer => viewer.http)) {
-      row.roomHttp = await captureRoomHttp(viewers, fixture, { cutoffEpochMs: row.cutoffEpochMs });
+      const capture = async () => { row.roomHttp = await captureRoomHttp(viewers, fixture, { cutoffEpochMs: row.cutoffEpochMs }); };
+      if (peerRoom) {
+        const [outcome] = await comparison.peerEgress.settle([capture], 3000);
+        if (outcome.status === "rejected") row.failures.push("Room media evidence: " + outcome.reason.message);
+      } else await capture();
     }
     if (tracker) row.tracker = tracker.snapshot();
-    await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
+    if (peerRoom) {
+      const outcomes = await comparison.peerEgress.settle(viewers.map(viewer => () => closeViewer(viewer, row.failures)), 3000);
+      if (outcomes.some(outcome => outcome.status === "rejected")) row.failures.push("Peer egress viewers did not close in time.");
+      try {
+        const teardown = await peerRoom.close();
+        if (row.egress) row.egress.teardown = teardown;
+        if (!teardown.ok) row.failures.push("Peer egress fixture did not close cleanly.");
+      } catch (error) { row.failures.push("Peer egress fixture close: " + error.message); }
+    } else await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
     if (profile.comparison) row.failures.push(...profile.comparison.unexpected);
     row.viewers = viewers.map(({ role, result }) => result ?? { role });
     await tracker?.close().catch(error => row.failures.push("Tracker close: " + error.message));
@@ -732,12 +771,14 @@ const liveRun = liveEngineComparison ? {
   name: "live-engine-comparison", directory: runDirectory, output: join(runDirectory, "live-engine-comparison.json"),
   receipt: { ...receiptBase, v: 1, kind: "relayswarm-live-engine-comparison",
     environment: { ...receiptBase.environment,
-      topology: "same host, loopback HTTP and signalling, no configured STUN or TURN",
-      isolation: "fresh publisher and browser contexts per arm with a shared immutable encode and browser",
+      topology: equalPeerEgress ? "separate owned Linux network namespaces, shaped direct donor UDP, loopback HTTP and signalling"
+        : "same host, loopback HTTP and signalling, no configured STUN or TURN",
+      isolation: equalPeerEgress ? "two new Chrome processes, interfaces and a publisher per arm with a shared immutable encode"
+        : "fresh publisher and browser contexts per arm with a shared immutable encode and browser",
       accounting: "CDP origin media response bodies through the common cutoff, including unfinished bodies. Engine byte counters are sampled at browser capture and exclude wire overhead and billing.",
       mediaTiming: "Common publication-started wall time with consecutive visible UHD frame callbacks and hls.js live-edge estimates.",
       playback: "same hls.js release and automatic ABR on a synthetic live HLS ladder with 2-second segments" },
-    plan: { profile: "loopback", repeats, observationMs, engines: LIVE_ENGINES,
+    plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs, engines: LIVE_ENGINES,
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + 3 },
       upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 }, novage: { version: "4.0.0", donorRate: "uncapped" } } },
     trials: [], failures: [] },
@@ -783,20 +824,25 @@ process.once("SIGINT", stop);
 try {
   fixture = await createPlaybackQualificationFixture({ durationSeconds: liveRun ? 64 : 48, signal: abort.signal });
   const novage = liveEngineComparison ? await buildNovageControl(fixture, abort.signal) : null;
+  let peerEgress;
+  if (equalPeerEgress) {
+    const [{ launchPeerEgressRoom, peerAddresses, settleCloses }, { installRtcPathWitness, readRtcPathWitness }] = await Promise.all([
+      import("./support/peer-egress-browser-room.mjs"), import("./support/rtc-path-witness.mjs"),
+    ]);
+    peerEgress = { launch: launchPeerEgressRoom, addresses: peerAddresses, installPeerPath: installRtcPathWitness,
+      readPeerPath: readRtcPathWitness, settle: settleCloses };
+  }
   for (const { receipt } of runs) receipt.media = liveRun ? { ...fixture.media, kind: "live", encodeKind: "vod" } : fixture.media;
   abort.signal.throwIfAborted();
-  browser = await chromium.launch({ executablePath: values.chrome, headless: !values.headed, args: [
-    "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns",
-    "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
-    "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-    "--disable-backgrounding-occluded-windows",
-  ] });
-  for (const { receipt } of runs) receipt.environment.browserVersion = browser.version();
+  if (!equalPeerEgress) {
+    browser = await chromium.launch({ executablePath: values.chrome, headless: !values.headed, args: browserArgs });
+    for (const { receipt } of runs) receipt.environment.browserVersion = browser.version();
+  }
   for (let trial = 1; trial <= repeats; trial++) {
     if (liveRun) {
       const offset = (trial - 1) % LIVE_ENGINES.length;
       const arms = liveEngineComparison
-        ? [...LIVE_ENGINES.slice(offset), ...LIVE_ENGINES.slice(0, offset)].map(engine => ({ delaySeconds: 3, comparison: { engine, novage } }))
+        ? [...LIVE_ENGINES.slice(offset), ...LIVE_ENGINES.slice(0, offset)].map(engine => ({ delaySeconds: 3, comparison: { engine, novage, peerEgress } }))
         : (trial % 2 ? [0, 3] : [3, 0]).map(delaySeconds => ({ delaySeconds }));
       for (const { delaySeconds, comparison } of arms) {
         abort.signal.throwIfAborted();
