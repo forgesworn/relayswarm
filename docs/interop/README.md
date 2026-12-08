@@ -32,6 +32,23 @@ require a ForgeSworn-hosted service. Applications choose media, relays,
 admission, trust, consent and origin-range handling. Physical Apple devices,
 public NAT, long-running field quality and net hosting benefit remain unproved.
 
+### Encoder-free transport check
+
+Use SDK commit `f312c0a0229397050dd115aa4c854d31477f665d` with macOS arm64 and
+desktop Chrome to reproduce the author case without starting FFmpeg or decoding
+video.
+
+```sh
+npm run test:interop:kit -- --pieces --transport-only
+```
+
+Two Chrome holders seed the same deterministic 108,347-byte object through the
+browser fragment loader. The check requires an accepted native channel and a
+non-zero contribution from each holder, the full verified object, and zero
+Swift origin bytes. The receipt records bounded Chrome connection, ICE,
+DTLS, SCTP and channel states. The separate decoded HLS fixture exercises the
+other authorisation and media cases.
+
 ## Historical v0.5.0 SDK checkpoint
 
 Published [Kit v0.5.0](https://github.com/forgesworn/relayswarm-kit/releases/tag/v0.5.0)
