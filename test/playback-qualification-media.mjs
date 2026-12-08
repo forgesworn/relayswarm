@@ -2,11 +2,27 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 const bytes = value => count(value) && value > 0;
 const sum = values => values.reduce((total, value) => total + value, 0);
 
-export function projectAcceptedMedia(before, after, { media, objectIdsByFragment }) {
+export function projectAcceptedMedia(before, after, { media, objectIdsByFragment }, { cutoffEpochMs } = {}) {
   if (!count(before?.count) || !Array.isArray(before.fragments) || before.count !== before.fragments.length ||
-      before.count !== after?.count || !Number.isFinite(before.timeOrigin) || before.timeOrigin !== after.timeOrigin) return null;
+      !count(after?.count) || !Number.isFinite(before.timeOrigin) || before.timeOrigin !== after.timeOrigin) return null;
+  let fragments = before.fragments;
+  if (cutoffEpochMs === undefined) {
+    if (before.count !== after.count) return null;
+  } else {
+    // A complete post-cutoff snapshot from the same document can contain new
+    // callbacks. They must not expand the accepted work in the HTTP window.
+    if (!Number.isFinite(cutoffEpochMs) || !Number.isFinite(before.capturedEpochMs) ||
+        !Number.isFinite(after.capturedEpochMs) || before.timeOrigin > cutoffEpochMs ||
+        before.capturedEpochMs < cutoffEpochMs || before.capturedEpochMs > after.capturedEpochMs ||
+        before.count > after.count || fragments.some((fragment, index) => {
+          const time = fragment?.acceptedEpochMs;
+          return !Number.isFinite(time) || time < (index ? fragments[index - 1].acceptedEpochMs : before.timeOrigin) ||
+            time > before.capturedEpochMs;
+        })) return null;
+    fragments = fragments.filter(fragment => fragment.acceptedEpochMs <= cutoffEpochMs);
+  }
   const accepted = new Map();
-  for (const fragment of before.fragments) {
+  for (const fragment of fragments) {
     if (fragment?.mediaType !== "main" || fragment.discontinuity !== 0 || fragment.part !== null ||
         fragment.rangeStart !== null || fragment.rangeEnd !== null) return null;
     const id = objectIdsByFragment.get(JSON.stringify([fragment.playlist, fragment.level, fragment.sequence]));
@@ -61,13 +77,13 @@ function viewerMedia(viewer, sizes, originOnly) {
   return { accepted: acceptedIds, http: httpBytes, total: viewer.originBodyBytes };
 }
 
-export function compareMatchedMedia(reference, candidate, roles, sizes) {
+export function compareMatchedMedia(reference, candidate, roles, sizes, { referenceOriginOnly = true } = {}) {
   if (!sizes) return { status: "incomplete", reason: "invalid-fixture" };
   if (!reference || !candidate) return { status: "incomplete", reason: "missing-room" };
   const referenceByRole = new Map(reference.viewers.map(viewer => [viewer.role, viewer]));
   const candidateByRole = new Map(candidate.viewers.map(viewer => [viewer.role, viewer]));
   const viewers = roles.map(role => {
-    const origin = viewerMedia(referenceByRole.get(role), sizes, true);
+    const origin = viewerMedia(referenceByRole.get(role), sizes, referenceOriginOnly);
     const peer = viewerMedia(candidateByRole.get(role), sizes, false);
     if (origin.reason || peer.reason) return { role, status: "incomplete",
       ...(origin.reason && { originReason: origin.reason }), ...(peer.reason && { candidateReason: peer.reason }) };

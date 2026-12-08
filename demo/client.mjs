@@ -318,6 +318,7 @@ function mountPlayer({ reloadNative = false } = {}) {
         const size = fragmentPayloadBytes(payload, encryptedRange ? 0 : stats.loaded);
         player.fragmentsLoaded++;
         push(player.fragments, { atMs: elapsed(), level: frag.level, sequence: frag.sn, part: part?.index ?? null, mediaType: frag.type ?? "video", playlist: segmentMediaContext({ frag, url: frag.url })?.playlist ?? null, discontinuity: frag.cc, rangeStart: frag.byteRangeStartOffset ?? null, rangeEnd: frag.byteRangeEndOffset ?? null, size,
+          ...(fieldOptions.liveSyncDuration !== undefined && { acceptedEpochMs: performance.timeOrigin + performance.now() }),
           source: networkDetails ? "origin" : activeConfig.mode === "peer-first" ? "peer" : "unknown", statsLoaded: stats.loaded,
           loadingMs: stats.loading.end - stats.loading.start,
           // hls.js's estimate as this fragment arrives, before it samples this fragment's throughput.
