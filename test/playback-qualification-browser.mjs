@@ -533,22 +533,25 @@ async function closeViewer(viewer, failures) {
   }
 }
 
-async function captureRoomHttp(viewers, fixture) {
+async function captureRoomHttp(viewers, fixture, { cutoffEpochMs } = {}) {
   const capture = (viewer, withFragments) => viewer.page?.evaluate(include => {
     const player = window.relaySwarmDemo?.report()?.player;
     if (!player) return null;
-    return { count: player.fragmentsLoaded, timeOrigin: performance.timeOrigin, ...(include && { fragments: player.fragments }) };
+    return { count: player.fragmentsLoaded, timeOrigin: performance.timeOrigin,
+      capturedEpochMs: performance.timeOrigin + performance.now(), ...(include && { fragments: player.fragments }) };
   }, withFragments).catch(() => null);
-  // The document and its monotonically increasing callback count must stay
-  // unchanged across the synchronous CDP sample, even if a page reloads.
+  // Bracket the synchronous CDP sample with the same document. Live callbacks
+  // and HTTP bytes are projected to the same cutoff independently.
   const before = await Promise.all(viewers.map(viewer => capture(viewer, true)));
   const room = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role, ...viewer.http(undefined, true) })) };
   const after = await Promise.all(viewers.map(viewer => capture(viewer, false)));
   for (const [index, viewer] of room.viewers.entries()) {
+    const accepted = projectAcceptedMedia(before[index], after[index], fixture, { cutoffEpochMs });
+    const live = cutoffEpochMs !== undefined;
     Object.assign(viewer.matchedMedia, {
-      acceptedBefore: before[index]?.count ?? null,
-      acceptedAfter: after[index]?.count ?? null,
-      accepted: projectAcceptedMedia(before[index], after[index], fixture),
+      acceptedBefore: (live ? accepted?.length : before[index]?.count) ?? null,
+      acceptedAfter: (live ? accepted?.length : after[index]?.count) ?? null,
+      accepted,
     });
   }
   return room;
@@ -678,7 +681,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       }
     }
     if (viewers.every(viewer => viewer.http)) {
-      row.roomHttp = { viewers: viewers.map(({ role, http }) => ({ role, ...http() })) };
+      row.roomHttp = await captureRoomHttp(viewers, fixture, { cutoffEpochMs: row.cutoffEpochMs });
     }
     await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
     row.viewers = viewers.map(({ role, result }) => result ?? { role });
@@ -692,7 +695,7 @@ const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualificat
   receiptBase.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
 const liveRun = liveAudienceDelay ? {
   name: "live-audience-delay", directory: runDirectory, output: join(runDirectory, "live-audience-delay.json"),
-  receipt: { ...receiptBase, v: 1, kind: "relayswarm-live-audience-delay",
+  receipt: { ...receiptBase, v: 2, kind: "relayswarm-live-audience-delay",
     environment: { ...receiptBase.environment,
       isolation: "new loopback demo server, paced publisher and two browser contexts per arm; shared immutable encode and browser",
       accounting: "CDP origin media response bodies observed by the common cutoff (including unfinished bodies). Verified peer playback payload and SDK upload reservations are sampled at browser capture, up to 500 ms later. Excludes wire overhead, signalling and provider billing.",
@@ -797,4 +800,7 @@ for (const { output, receipt } of runs) {
   const { execution, pairedGates, comparison } = receipt.summary;
   console.log(JSON.stringify({ receipt: output, execution, pairedGates, comparison }, null, 2));
 }
-process.exitCode = runs.every(({ receipt: { summary } }) => summary.pairedGates?.ok ?? summary.execution.ok) ? 0 : 1;
+const measured = runs.every(({ receipt: { summary } }) => liveRun
+  ? summary.execution.ok && ["pass", "fail"].includes(summary.comparison.matchedMedia.status)
+  : summary.pairedGates?.ok ?? summary.execution.ok);
+process.exitCode = measured ? 0 : 1;

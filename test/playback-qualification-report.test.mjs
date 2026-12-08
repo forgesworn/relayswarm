@@ -547,3 +547,23 @@ test("indexes the fixture from its HLS sequence and requires exact unambiguous f
   assert.equal(projectAcceptedMedia({ count: 2, timeOrigin: 1, fragments: [fragment, fragment] },
     { count: 2, timeOrigin: 1 }, fixture), null);
 });
+
+test("live accepted-object projection excludes callbacks beyond the HTTP cutoff", () => {
+  const fragment = { playlist: "/media/uhd/index.m3u8", mediaType: "main", level: 1, sequence: 26, discontinuity: 0,
+    size: 1000, part: null, rangeStart: null, rangeEnd: null };
+  const fixture = { media: { objects: [[1, 26, 1000], [1, 27, 1000]] }, objectIdsByFragment: new Map([
+    [JSON.stringify([fragment.playlist, 1, 26]), 0], [JSON.stringify([fragment.playlist, 1, 27]), 1],
+  ]) };
+  const before = { count: 2, timeOrigin: 1000, capturedEpochMs: 2001.5, fragments: [
+    { ...fragment, acceptedEpochMs: 2000.5 }, { ...fragment, sequence: 27, acceptedEpochMs: 2001 },
+  ] };
+  const after = { count: 3, timeOrigin: 1000, capturedEpochMs: 2002 };
+  const options = { cutoffEpochMs: 2000.5 };
+  assert.deepEqual(projectAcceptedMedia(before, after, fixture, options), [[0, 1000]]);
+  assert.equal(projectAcceptedMedia(before, after, fixture, { cutoffEpochMs: 2001.6 }), null);
+  assert.equal(projectAcceptedMedia(before, { ...after, timeOrigin: 1001 }, fixture, options), null);
+  assert.equal(projectAcceptedMedia(before, { ...after, count: 1 }, fixture, options), null);
+  assert.equal(projectAcceptedMedia({ ...before, count: 3 }, after, fixture, options), null);
+  assert.equal(projectAcceptedMedia({ ...before, fragments: before.fragments.toReversed() }, after, fixture, options), null);
+  assert.equal(projectAcceptedMedia({ ...before, fragments: [before.fragments[0], fragment] }, after, fixture, options), null);
+});

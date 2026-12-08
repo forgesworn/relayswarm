@@ -33,7 +33,26 @@ function receipt(repeats = 1) {
       });
     }
   }
-  return { plan: { repeats, observationMs: WINDOW_MS }, trials, failures: [] };
+  return { v: 1, plan: { repeats, observationMs: WINDOW_MS }, trials, failures: [] };
+}
+
+function receiptWithMatchedMedia(repeats = 1) {
+  const input = receipt(repeats);
+  input.v = 2;
+  const objectSize = 6_000_000;
+  input.media = { sha256: "a".repeat(64), objects: [[1, 4, objectSize], [1, 5, objectSize], [1, 6, objectSize]] };
+  for (const { delaySeconds, viewers, roomHttp } of input.trials) {
+    if (delaySeconds === 0) viewers.find(viewer => viewer.role === "audience").verifiedPeerBytes = 1_000_000;
+    for (const sample of roomHttp.viewers) {
+      const audience = sample.role === "audience";
+      const id = audience ? 1 : 0;
+      const commonBodyBytes = audience ? (delaySeconds === 0 ? 5_000_000 : 2_000_000) : objectSize;
+      sample.originRequests = 21;
+      sample.matchedMedia = { acceptedBefore: 1, acceptedAfter: 1, accepted: [[id, objectSize]],
+        http: [[id, commonBodyBytes, 1], [2, sample.originBodyBytes - commonBodyBytes, 20]] };
+    }
+  }
+  return input;
 }
 
 test("scores complete measured stagger pairs independently of receipt ordering", () => {
@@ -43,8 +62,10 @@ test("scores complete measured stagger pairs independently of receipt ordering",
   assert.deepEqual(summary.execution, { ok: true, expectedArms: 4, completeArms: 4, issues: [] });
   assert.equal(summary.comparison.ok, true);
   assert.equal(summary.comparison.status, "pass");
+  assert.deepEqual(summary.comparison.matchedMedia, { status: "unavailable" });
   assert.deepEqual(summary.pairs.map(pair => pair.trial), [1, 2]);
   const [pair] = summary.pairs;
+  assert.deepEqual(pair.matchedMedia, { status: "unavailable" });
   assert.equal(pair.control.viewers.audience.fourKShare, 0.9);
   assert.equal(pair.lag.p50DeltaMs, 3000);
   assert.equal(pair.lag.donorP50DeltaMs, 0);
@@ -145,4 +166,78 @@ test("keeps verified audience delivery and whole-room HTTP gates independent", (
   assert.equal(summary.comparison.originHttp.status, "fail");
   assert.equal(summary.pairs[0].originHttp.bodyBytes.delta, 1_000_000);
   assert.equal(summary.comparison.status, "fail");
+});
+
+test("v2 matches accepted objects in two peer-first arms and reconciles signed common and residual HTTP bodies", () => {
+  const input = receiptWithMatchedMedia();
+  const candidateAudience = input.trials[1].roomHttp.viewers.find(viewer => viewer.role === "audience");
+  const original = summarizeLiveAudienceDelay(input);
+  assert.equal(original.execution.ok, true);
+  assert.equal(original.comparison.ok, true);
+  assert.equal(original.comparison.matchedMedia.status, "pass");
+  assert.deepEqual(original.comparison.matchedMedia.commonBodyBytes, { control: 11_000_000, candidate: 8_000_000, delta: -3_000_000 });
+  assert.deepEqual(original.comparison.matchedMedia.residualBodyBytes, { control: 195_000_000, candidate: 169_000_000, delta: -26_000_000 });
+  assert.deepEqual(original.pairs[0].matchedMedia.viewers.map(({ role, commonObjects }) => [role, commonObjects]), [["donor", 1], ["audience", 1]]);
+
+  candidateAudience.originBodyBytes += 30_000_000;
+  candidateAudience.matchedMedia.http[1][1] += 30_000_000;
+  const summary = summarizeLiveAudienceDelay(input);
+  assert.equal(summary.execution.ok, true);
+  assert.equal(summary.comparison.ok, false);
+  assert.equal(summary.comparison.originHttp.status, "fail");
+  assert.equal(summary.comparison.matchedMedia.status, "pass");
+  assert.equal(summary.pairs[0].matchedMedia.commonBodyBytes.delta, -3_000_000);
+  assert.equal(summary.pairs[0].matchedMedia.residualBodyBytes.delta, 4_000_000);
+  assert.equal(summary.pairs[0].originHttp.bodyBytes.delta, 1_000_000);
+});
+
+test("v2 requires a strict common-body reduction in every pair even when total HTTP falls", () => {
+  const input = receiptWithMatchedMedia(2);
+  const room = input.trials[3].roomHttp;
+  const viewer = room.viewers.find(row => row.role === "audience");
+  viewer.matchedMedia.http[0][1] += 3_000_000;
+  viewer.matchedMedia.http[1][1] -= 3_000_000;
+  const summary = summarizeLiveAudienceDelay(input);
+  assert.equal(summary.execution.ok, true);
+  assert.equal(summary.comparison.originHttp.status, "pass");
+  assert.equal(summary.comparison.matchedMedia.status, "fail");
+  assert.equal(summary.comparison.matchedMedia.commonBodyBytes.delta, -3_000_000);
+  assert.equal(summary.pairs[1].matchedMedia.commonBodyBytes.delta, 0);
+  assert.equal(summary.comparison.ok, false);
+
+  delete input.trials[0].roomHttp.viewers[0].matchedMedia;
+  const missing = summarizeLiveAudienceDelay(input);
+  assert.equal(missing.execution.ok, true);
+  assert.equal(missing.pairs[1].matchedMedia.status, "fail");
+  assert.deepEqual(missing.comparison.matchedMedia, { status: "incomplete", completePairs: 1, expectedPairs: 2,
+    commonBodyBytes: null, residualBodyBytes: null });
+});
+
+test("v2 cannot match accepted objects across viewer roles", () => {
+  const input = receiptWithMatchedMedia();
+  const [audience, donor] = input.trials[1].roomHttp.viewers;
+  [audience.matchedMedia.accepted, donor.matchedMedia.accepted] = [donor.matchedMedia.accepted, audience.matchedMedia.accepted];
+  const summary = summarizeLiveAudienceDelay(input);
+  assert.equal(summary.execution.ok, true);
+  assert.equal(summary.comparison.ok, false);
+  assert.equal(summary.comparison.matchedMedia.status, "incomplete");
+  assert.deepEqual(summary.pairs[0].matchedMedia.viewers.map(({ role, reason }) => [role, reason]), [
+    ["donor", "no-common-accepted-objects"], ["audience", "no-common-accepted-objects"],
+  ]);
+});
+
+test("v2 leaves absent or invalid accepted-object accounting incomplete without marking execution failed", () => {
+  for (const mutate of [input => { delete input.media; },
+    (_, sample) => { delete sample.matchedMedia; },
+    (_, sample) => { sample.matchedMedia.acceptedAfter++; },
+    (_, sample) => { sample.matchedMedia.http[0][1]--; }]) {
+    const input = receiptWithMatchedMedia();
+    mutate(input, input.trials[0].roomHttp.viewers[0]);
+    const summary = summarizeLiveAudienceDelay(input);
+    assert.equal(summary.execution.ok, true);
+    assert.equal(summary.comparison.originHttp.status, "pass");
+    assert.equal(summary.comparison.matchedMedia.status, "incomplete");
+    assert.equal(summary.comparison.matchedMedia.commonBodyBytes, null);
+    assert.equal(summary.comparison.ok, false);
+  }
 });

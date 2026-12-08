@@ -1,3 +1,4 @@
+import { compareMatchedMedia, matchedMediaCatalogue } from "./playback-qualification-media.mjs";
 import { hasUsableVideoVisibility } from "./playback-qualification-report.mjs";
 
 const ROLES = ["donor", "audience"];
@@ -129,6 +130,23 @@ function delta(control, candidate) {
   return Number.isFinite(control) && Number.isFinite(candidate) ? { control, candidate, delta: candidate - control } : null;
 }
 
+function matchedBodyTotals(sample) {
+  return { commonObjects: sample.commonObjects, commonAcceptedBytes: sample.commonAcceptedBytes,
+    commonBodyBytes: delta(sample.originOnlyMatchedBytes, sample.candidateMatchedBytes),
+    residualBodyBytes: delta(sample.originOnlyResidualBytes, sample.candidateResidualBytes) };
+}
+
+function scoreMatchedMedia(control, candidate, sizes) {
+  const measurement = compareMatchedMedia(control, candidate, ROLES, sizes, { referenceOriginOnly: false });
+  const viewers = measurement.viewers?.map(({ role, status, reason, originReason, candidateReason, ...sample }) => ({ role, status,
+    ...(status === "complete" ? matchedBodyTotals(sample) : {
+      ...(reason && { reason }), ...(originReason && { controlReason: originReason }), ...(candidateReason && { candidateReason }),
+    }) }));
+  if (measurement.status !== "complete") return { status: "incomplete",
+    ...(measurement.reason && { reason: measurement.reason }), ...(viewers && { viewers }) };
+  return { status: pass(measurement.matchedDeltaBytes < 0), ...matchedBodyTotals(measurement), viewers };
+}
+
 function scorePair(trial, control, candidate) {
   const result = { trial, control, candidate, exposure: { status: "incomplete" }, quality: { status: "incomplete" }, lag: { status: "incomplete" },
     sharing: { status: "incomplete" }, originHttp: { status: "incomplete" }, uploadReservations: { bytes: null } };
@@ -167,12 +185,14 @@ function totalPairedBytes(rows) {
   return count(control) && count(candidate) ? delta(control, candidate) : null;
 }
 
-export function summarizeLiveAudienceDelay({ plan, trials, failures }) {
+export function summarizeLiveAudienceDelay({ v = 1, media, plan, trials, failures }) {
   if (!Number.isSafeInteger(plan?.repeats) || plan.repeats <= 0 || !Number.isSafeInteger(plan.observationMs) || plan.observationMs <= 0) {
     throw new TypeError("Expected a live audience-delay plan with positive repeats and observationMs");
   }
   const issues = Array.isArray(failures) ? failures.map(message => `Run: ${message}`) : ["Missing run failure records"];
   if (!Array.isArray(trials)) issues.push("Missing arm records");
+  const requiresMatchedMedia = v >= 2;
+  const sizes = requiresMatchedMedia ? matchedMediaCatalogue(media) : null;
   const attempts = new Map();
   for (const row of Array.isArray(trials) ? trials : []) {
     const { trial, delaySeconds } = row ?? {};
@@ -201,9 +221,12 @@ export function summarizeLiveAudienceDelay({ plan, trials, failures }) {
       const arm = readArm(rows[0], plan.observationMs, issues, key);
       if (issues.length !== before) return null;
       completeArms++;
-      return arm;
+      return { arm, room: rows[0].roomHttp };
     });
-    return scorePair(trial, ...arms);
+    const [control, candidate] = arms;
+    const pair = scorePair(trial, control?.arm ?? null, candidate?.arm ?? null);
+    pair.matchedMedia = requiresMatchedMedia ? scoreMatchedMedia(control?.room, candidate?.room, sizes) : { status: "unavailable" };
+    return pair;
   });
   const execution = { ok: issues.length === 0, expectedArms: plan.repeats * DELAYS.length, completeArms, issues };
   const groups = ["exposure", "quality", "lag", "sharing", "originHttp"];
@@ -213,6 +236,18 @@ export function summarizeLiveAudienceDelay({ plan, trials, failures }) {
   comparison.originHttp.status = statusOf([comparison.originHttp.status,
     comparison.originHttp.bodyBytes && comparison.originHttp.incompleteBytes ? "pass" : "incomplete"]);
   comparison.uploadReservations = { bytes: totalPairedBytes(pairs.map(pair => pair.uploadReservations.bytes)) };
+  comparison.matchedMedia = { status: "unavailable" };
+  if (requiresMatchedMedia) {
+    const matched = pairs.map(pair => pair.matchedMedia);
+    const commonBodyBytes = totalPairedBytes(matched.map(pair => pair.commonBodyBytes));
+    const residualBodyBytes = totalPairedBytes(matched.map(pair => pair.residualBodyBytes));
+    comparison.matchedMedia = {
+      status: commonBodyBytes && residualBodyBytes ? statusOf(matched.map(pair => pair.status)) : "incomplete",
+      completePairs: matched.filter(pair => pair.status !== "incomplete").length, expectedPairs: pairs.length,
+      commonBodyBytes, residualBodyBytes,
+    };
+    groups.push("matchedMedia");
+  }
   comparison.status = execution.ok ? statusOf(groups.map(name => comparison[name].status)) : "incomplete";
   comparison.ok = comparison.status === "pass";
   return { execution, comparison, pairs, thresholds: { min4kShare: MIN_4K_SHARE, maxStalls: 0, maxDroppedFrames: 0, maxFatalErrors: 0,
