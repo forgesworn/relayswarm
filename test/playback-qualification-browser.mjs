@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
-import { LIVE_ENGINES, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
+import { LIVE_ENGINES, readPeerEgress, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
 import { projectAcceptedMedia } from "./playback-qualification-media.mjs";
 import {
@@ -18,6 +18,7 @@ import {
 } from "./playback-qualification-report.mjs";
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
+import { installPlaybackStartupTiming } from "./support/playback-startup-timing.mjs";
 import { buildNovageControl, fenceComparisonNetwork } from "./support/novage/comparison.mjs";
 import { startNovageTracker } from "./support/novage/tracker.mjs";
 
@@ -29,6 +30,7 @@ const REGIMES = [
 ];
 const SUSTAINED_4K_MS = 2000;
 const SIMULTANEOUS_START_MS = 250;
+const STARTUP_ADMISSION_HOLD_MS = 3500;
 const UHD_FINAL_FRAME_GRACE_MS = 100;
 const VIEWPORT = { width: 1280, height: 1440 };
 const MEDIA_BODY = /\/media\/[^?]+\.(?:ts|m4s|mp4)(?:\?|$)/u;
@@ -54,6 +56,7 @@ const { values } = parseArgs({ options: {
   "live-engine-comparison": { type: "boolean", default: false },
   "equal-peer-egress": { type: "boolean", default: false },
   "frame-drop-diagnostics": { type: "boolean", default: false },
+  "startup-diagnostics": { type: "boolean", default: false },
   "first-read-delay-ms": { type: "string", default: "6000" },
   "seeder-lead-ms": { type: "string", default: "3500" },
   "startup-timeout-ms": { type: "string", default: "25000" },
@@ -81,8 +84,10 @@ const liveAudienceDelay = values["live-audience-delay"];
 const liveEngineComparison = values["live-engine-comparison"];
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
+const startupDiagnostics = values["startup-diagnostics"];
 const liveBaselineSeconds = 8;
 assert.ok(!(liveAudienceDelay && liveEngineComparison), "Select one live measurement.");
+assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
 assert.ok(!equalPeerEgress || (liveEngineComparison && platform() === "linux"),
   "Equal peer egress requires the trusted Linux live engine comparison fixture.");
 if (liveAudienceDelay) {
@@ -412,6 +417,24 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     if (viewer.pageErrors.length < 8) viewer.pageErrors.push(error.message);
   });
   const origin = new URL(base).origin;
+  if (comparison?.deferAdmission) {
+    await page.route(origin + "/admission/challenge", async route => {
+      const hold = viewer.admissionHold = { startedAtEpochMs: performance.timeOrigin + performance.now(), releasedAtEpochMs: null };
+      const releaseAt = hold.startedAtEpochMs + STARTUP_ADMISSION_HOLD_MS;
+      try {
+        for (let remaining = releaseAt - (performance.timeOrigin + performance.now()); remaining > 0;
+          remaining = releaseAt - (performance.timeOrigin + performance.now())) {
+          await delay(Math.ceil(remaining), undefined, { signal });
+        }
+        hold.releasedAtEpochMs = performance.timeOrigin + performance.now();
+        // This handler owns the exact same-origin URL already allowed by the
+        // context fence. Resume it directly after the fixture delay.
+        await route.continue();
+      } catch (error) {
+        hold.error = error.message;
+      }
+    }, { times: 1 });
+  }
   let heldMediaPath = null;
   viewer.http = await measureHttp(context, page, origin, originMediaPacing, () => heldMediaPath, fixture.objectIdsByPath, live?.windowEnd);
   if (injectDelay) {
@@ -441,6 +464,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     await page.addInitScript(config => { window.playbackQualificationNovageConfig = config; }, { tracker, upload: live.upload, objects });
   }
   if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops);
+  if (startupDiagnostics) await page.addInitScript(installPlaybackStartupTiming);
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live), diagnoseDrops: frameDropDiagnostics });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
@@ -481,6 +505,7 @@ async function captureViewer(viewer) {
       navigation: window.playbackQualificationNavigation,
       fourKWindow: window.playbackQualification?.fourKWindow(),
       ...(live ? window.playbackQualification?.liveReport() : {}),
+      ...(window.playbackQualificationStartupTiming && { startupTiming: window.playbackQualificationStartupTiming() }),
       engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
       consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
@@ -499,6 +524,7 @@ async function captureViewer(viewer) {
     };
   }, Boolean(viewer.live));
   return { role: viewer.role, ...playback,
+    ...(viewer.admissionHold && { admissionHold: viewer.admissionHold }),
     ...(frameDropDiagnostics && !playback?.frameDropDiagnostics && { frameDropDiagnostics: null }),
     ...viewer.http?.(playback?.startEpochMs), ...(viewer.injection ? { firstReadInjection: { ...viewer.injection } } : {}),
     pageErrors: viewer.pageErrors ?? [] };
@@ -719,6 +745,21 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
           try {
             viewer.result = await captureViewer(viewer);
             validateViewer(viewer.result, mode, false, viewer.live, comparison?.engine);
+            if (startupDiagnostics) {
+              const { startupTiming: timing, admissionHold } = viewer.result;
+              assert.ok(timing?.mounts === 1 && !timing.omitted && !timing.omittedResources &&
+                timing.records.some(row => row.kind === "buffered") && timing.resources.some(row => row.path.endsWith(".ts")),
+                "Incomplete startup timing evidence.");
+              if (comparison.deferAdmission) {
+                const challenge = timing.resources.find(row => row.path === "/admission/challenge");
+                const ticket = timing.resources.find(row => row.path === "/admission/ticket");
+                assert.ok(!admissionHold?.error && admissionHold?.releasedAtEpochMs - admissionHold?.startedAtEpochMs >= STARTUP_ADMISSION_HOLD_MS &&
+                  challenge?.finishedAt >= admissionHold.releasedAtEpochMs - 2 &&
+                  ticket?.startAt >= admissionHold.releasedAtEpochMs - 2 &&
+                  timing.records.some(row => row.kind === "loaded" && row.source === "origin" && row.atEpochMs < admissionHold.releasedAtEpochMs),
+                  "No witnessed admission challenge hold before ticket acquisition.");
+              }
+            }
             if (comparison?.engine === "novage") {
               assert.equal(viewer.result.novage?.upload, viewer.live.upload, "Novage upload role did not match.");
               if (!viewer.live.upload) assert.equal(viewer.result.novage.queuedUploadBytes, 0, "Novage audience uploaded media.");
@@ -802,7 +843,7 @@ const liveRun = liveEngineComparison ? {
     plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs, engines: LIVE_ENGINES,
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + 3 },
       upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 }, novage: { version: "4.0.0", donorRate: "uncapped" } } },
-    trials: [], failures: [] },
+    trials: [], failures: [], ...(startupDiagnostics && { startupControls: [], startupAdmissionHoldMs: STARTUP_ADMISSION_HOLD_MS }) },
 } : liveAudienceDelay ? {
   name: "live-audience-delay", directory: runDirectory, output: join(runDirectory, "live-audience-delay.json"),
   receipt: { ...receiptBase, v: 2, kind: "relayswarm-live-audience-delay",
@@ -865,12 +906,22 @@ try {
       const arms = liveEngineComparison
         ? [...LIVE_ENGINES.slice(offset), ...LIVE_ENGINES.slice(0, offset)].map(engine => ({ delaySeconds: 3, comparison: { engine, novage, peerEgress } }))
         : (trial % 2 ? [0, 3] : [3, 0]).map(delaySeconds => ({ delaySeconds }));
+      if (startupDiagnostics) {
+        const peer = arms.findIndex(({ comparison }) => comparison.engine === "relayswarm");
+        arms.splice(peer + trial % 2, 0, { delaySeconds: 3, comparison: { ...arms[peer].comparison, deferAdmission: true } });
+      }
       for (const { delaySeconds, comparison } of arms) {
         abort.signal.throwIfAborted();
         const row = await runLiveAudienceTrial(browser, fixture, trial, delaySeconds, abort.signal, comparison);
-        liveRun.receipt.trials.push(row);
+        const deferred = comparison?.deferAdmission === true;
+        if (deferred && peerEgress && !row.failures.length && !readPeerEgress(row)) {
+          row.failures.push("Incomplete calibrated peer egress or selected path evidence.");
+        }
+        (deferred ? liveRun.receipt.startupControls : liveRun.receipt.trials).push(row);
+        if (deferred) liveRun.receipt.failures.push(...row.failures.map(failure => `Trial ${trial} deferred admission: ${failure}`));
         await save(liveRun);
-        console.error(`[${liveRun.name}]`, trial, comparison?.engine ?? delaySeconds, row.failures.join(" | ") || "measured");
+        console.error(`[${liveRun.name}]`, trial, deferred ? "deferred admission" : comparison?.engine ?? delaySeconds,
+          row.failures.join(" | ") || "measured");
       }
       continue;
     }

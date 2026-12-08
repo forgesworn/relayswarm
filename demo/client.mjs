@@ -300,6 +300,7 @@ function mountPlayer({ reloadNative = false } = {}) {
       hls = mountedHls = new Hls({ ...liveSync, maxBufferLength: 20, maxMaxBufferLength: 30,
         workerPath: `/hls-transmuxer-${Hls.version}.js`,
         playlistLoadPolicy: playlistRetry.loadPolicy, pLoader: playlistRetry.Loader, errorController: playlistRetry.ErrorController });
+      if (fieldOptions.liveSyncDuration !== undefined) window.observeQualificationStartup?.(hls, Hls.Events);
       initialLoader = hls.config.fLoader;
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (hls !== mountedHls) return;
