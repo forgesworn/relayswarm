@@ -6,17 +6,24 @@ import { once } from "node:events";
 import { generateSecretKey, getPublicKey, finalizeEvent, verifyEvent } from "nostr-tools/pure";
 import { createAdmissionControls } from "../demo/admission.mjs";
 const base = "https://stream.example";
-async function post(controls, path, input, { address = "127.0.0.1", origin = base, forwarded } = {}) {
-  const request = Readable.from([Buffer.from(JSON.stringify(input))]);
+async function post(controls, path, input, { address = "127.0.0.1", origin = base, forwarded, beforeBody } = {}) {
+  function* body() {
+    beforeBody?.();
+    yield Buffer.from(JSON.stringify(input));
+  }
+  const request = Readable.from(body());
   Object.assign(request, { method: "POST", socket: { remoteAddress: address }, headers: { origin, "content-type": "application/json", ...(forwarded ? { "x-forwarded-for": forwarded } : {}) } });
   let status, result;
   await controls.handle(request, { writeHead(code) { status = code; return this; }, end(body) { result = JSON.parse(body); } }, path, base);
   return { status, result };
 }
-async function issue(controls, secretKey, time, extra) {
+async function possessionProof(controls, secretKey, time, extra) {
   const pubkey = getPublicKey(secretKey), challenge = await post(controls, "/admission/challenge", { pubkey }, extra);
   assert.equal(challenge.status, 200);
-  const proof = finalizeEvent({ kind: 27235, tags: [], created_at: Math.floor(time / 1000), content: JSON.stringify({ challenge: challenge.result.challenge, epoch: challenge.result.epoch, swarmId: challenge.result.swarmId }) }, secretKey);
+  return finalizeEvent({ kind: 27235, tags: [], created_at: Math.floor(time / 1000), content: JSON.stringify({ challenge: challenge.result.challenge, epoch: challenge.result.epoch, swarmId: challenge.result.swarmId }) }, secretKey);
+}
+async function issue(controls, secretKey, time, extra) {
+  const proof = await possessionProof(controls, secretKey, time, extra);
   return { proof, response: await post(controls, "/admission/ticket", { proof }, extra) };
 }
 test("host signed admission binds possession, swarm, expiry and bounded revocation", async () => {
@@ -38,6 +45,43 @@ test("ticket lifetime expires and issuance quota ignores untrusted forwarded add
   const second = await issue(controls, generateSecretKey(), time, { forwarded: "different-address" }); assert.equal(second.response.status, 429);
   assert.equal((await post(controls, "/admission/challenge", { pubkey: getPublicKey(generateSecretKey()) }, { origin: "https://other.example" })).status, 403);
   time += 121000; assert.equal(controls.verify(JSON.parse(first.response.result.ticket).tags[0][1], first.response.result.ticket), false);
+});
+test("ticket issuance and request work keep their respective windows", async (t) => {
+  const cases = [
+    { name: "per-address issuance after a metrics sample", limits: { perAddressTickets: 1 }, sampleMetrics: true },
+    { name: "global issuance across addresses", limits: { globalTickets: 1 }, nextAddress: "192.0.2.2" },
+  ];
+  for (const { name, limits, sampleMetrics, nextAddress } of cases) {
+    await t.test(name, async () => {
+      let time = 100_000;
+      const controls = createAdmissionControls({ swarmId: "stream", now: () => time, requestCapacity: 2, perAddressRequests: 2, ...limits });
+      time += 59_000;
+      const proof = await possessionProof(controls, generateSecretKey(), time);
+      const first = await post(controls, "/admission/ticket", { proof }, {
+        beforeBody() {
+          time += 1_000;
+          if (sampleMetrics) controls.metrics();
+        },
+      });
+      assert.equal(first.status, 200);
+      assert.equal(JSON.parse(first.result.ticket).created_at, time / 1000);
+      const next = await issue(controls, generateSecretKey(), time, { address: nextAddress });
+      assert.deepEqual(next.response, { status: 429, result: { error: "Ticket issuance budget exceeded." } });
+      assert.equal(controls.metrics().tickets, 1);
+    });
+  }
+});
+test("an expired challenge does not take an address slot in the next window", async () => {
+  let time = 100_000;
+  const controls = createAdmissionControls({ swarmId: "stream", now: () => time, capacity: 1 });
+  time += 30_000;
+  const proof = await possessionProof(controls, generateSecretKey(), time);
+  const expired = await post(controls, "/admission/ticket", { proof }, {
+    beforeBody() { time += 30_000; },
+  });
+  assert.deepEqual(expired, { status: 403, result: { error: "Admission challenge unavailable." } });
+  const next = await issue(controls, generateSecretKey(), time, { address: "192.0.2.2" });
+  assert.equal(next.response.status, 200);
 });
 test("per-address refusals preserve the shared work allowance and window reset preserves revocation", async () => {
   let time = 100000;

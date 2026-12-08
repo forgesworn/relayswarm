@@ -40,23 +40,27 @@ export function createAdmissionControls({ secretKey = generateSecretKey(), swarm
     pruneExpired(at);
   }
   function address(request) { return createHash("sha256").update(request.socket?.remoteAddress || "unknown").digest("hex"); }
-  function budget(request) {
-    const at = now();
-    advanceWindow(at);
-    if (requests >= requestCapacity) throw fail("Admission request budget exceeded.", 429);
-    const id = address(request);
+  function addressBudget(id) {
     let entry = addresses.get(id);
     if (!entry) {
       if (addresses.size >= capacity) throw fail("Admission address capacity reached.", 429);
       entry = { requests: 0, issued: 0 };
       addresses.set(id, entry);
     }
+    return entry;
+  }
+  function budget(request) {
+    const at = now();
+    advanceWindow(at);
+    if (requests >= requestCapacity) throw fail("Admission request budget exceeded.", 429);
+    const id = address(request);
+    const entry = addressBudget(id);
     if (entry.requests >= perAddressRequests) throw fail("Admission address request budget exceeded.", 429);
     // Reserve shared capacity only for requests that can enter the handler.
     requests++;
     entry.requests++;
     pruneExpired(at);
-    return { id, entry };
+    return id;
   }
   function descriptor() { return { v: 1, issuer, epoch, swarmId, ticketTtlSeconds, challengeEndpoint: "/admission/challenge", ticketEndpoint: "/admission/ticket", verifyEndpoint: "/admission/verify" }; }
   function verify(pubkey, ticket) {
@@ -76,7 +80,7 @@ export function createAdmissionControls({ secretKey = generateSecretKey(), swarm
     if (!["/admission/challenge", "/admission/ticket", "/admission/verify"].includes(path)) return false;
     try {
       if (request.method !== "POST") { response.writeHead(405, { allow: "POST" }).end(); return true; }
-      sameOrigin(request, base); const { id, entry } = budget(request); const input = await json(request);
+      sameOrigin(request, base); const id = budget(request); const input = await json(request);
       let result;
       if (path === "/admission/challenge") {
         if (!input || Object.keys(input).length !== 1 || !key(input.pubkey)) throw fail("Supply only pubkey.");
@@ -86,19 +90,26 @@ export function createAdmissionControls({ secretKey = generateSecretKey(), swarm
         challenges.set(challenge, { pubkey: input.pubkey, address: id, expiresAt });
         result = { challenge, expiresAt, ...descriptor() };
       } else if (path === "/admission/ticket") {
-        if (issued >= globalTickets || entry.issued >= perAddressTickets || tickets.size >= capacity) throw fail("Ticket issuance budget exceeded.", 429);
+        // The body can finish in a different window from the request charge.
+        const at = now(), seconds = Math.floor(at / 1000);
+        advanceWindow(at);
+        if (issued >= globalTickets || tickets.size >= capacity) throw fail("Ticket issuance budget exceeded.", 429);
+        const entry = addresses.get(id);
+        if (entry?.issued >= perAddressTickets) throw fail("Ticket issuance budget exceeded.", 429);
+        if (!entry && addresses.size >= capacity) throw fail("Admission address capacity reached.", 429);
         const proof = input?.proof;
         if (!proof || Object.keys(input).length !== 1 || !key(proof.pubkey) || proof.kind !== 27235 || typeof proof.content !== "string" || Buffer.byteLength(proof.content) > 512
-            || !Array.isArray(proof.tags) || proof.tags.length !== 0 || !Number.isSafeInteger(proof.created_at) || Math.abs(Math.floor(now() / 1000) - proof.created_at) > 30) throw fail("Invalid key possession proof.");
+            || !Array.isArray(proof.tags) || proof.tags.length !== 0 || !Number.isSafeInteger(proof.created_at) || Math.abs(seconds - proof.created_at) > 30) throw fail("Invalid key possession proof.");
         let claim; try { claim = JSON.parse(proof.content); } catch { throw fail("Invalid key possession proof."); }
         const challenge = challenges.get(claim.challenge);
-        if (!challenge || challenge.address !== id || challenge.pubkey !== proof.pubkey || challenge.expiresAt <= now() || claim.swarmId !== swarmId || claim.epoch !== epoch || revoked.has(proof.pubkey)) throw fail("Admission challenge unavailable.", 403);
+        if (!challenge || challenge.address !== id || challenge.pubkey !== proof.pubkey || challenge.expiresAt <= at || claim.swarmId !== swarmId || claim.epoch !== epoch || revoked.has(proof.pubkey)) throw fail("Admission challenge unavailable.", 403);
         // Cheap limits and exact challenge binding precede signature work.
         if (!verifyEvent(proof)) throw fail("Invalid key possession signature.", 403);
-        challenges.delete(claim.challenge); issued++; entry.issued++;
-        const expiresAt = Math.floor(now() / 1000) + ticketTtlSeconds;
-        const event = finalizeEvent({ kind: 27236, created_at: Math.floor(now() / 1000), tags: [["p", proof.pubkey], ["x", swarmId], ["expiration", String(expiresAt)]], content: JSON.stringify({ v: 1, epoch }) }, secretKey);
+        const expiresAt = seconds + ticketTtlSeconds;
+        const event = finalizeEvent({ kind: 27236, created_at: seconds, tags: [["p", proof.pubkey], ["x", swarmId], ["expiration", String(expiresAt)]], content: JSON.stringify({ v: 1, epoch }) }, secretKey);
         const ticket = JSON.stringify(event);
+        const issuance = entry ?? addressBudget(id);
+        challenges.delete(claim.challenge); issued++; issuance.issued++;
         tickets.set(ticket, { pubkey: proof.pubkey, expiresAt: expiresAt * 1000 });
         result = { ticket, expiresAt, ...descriptor() };
       } else {
