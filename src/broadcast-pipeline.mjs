@@ -13,6 +13,8 @@ const RENDITIONS = Object.freeze([
   Object.freeze({ name: "low", width: 640, height: 360, bitrate: 700, bandwidth: 850000 }),
   Object.freeze({ name: "high", width: 1280, height: 720, bitrate: 2500, bandwidth: 2800000 }),
 ]);
+const SEGMENT_TARGET_SECONDS = 2;
+const PUBLICATION_FRESHNESS_MS = 6 * SEGMENT_TARGET_SECONDS * 1000;
 const localHost = (value) => ["localhost", "127.0.0.1", "[::1]"].includes(value);
 const inspectExecutable = promisify(execFile);
 
@@ -68,7 +70,7 @@ export function broadcastEncoderArgs(input, runDirectory, { startNumber = 0 } = 
     args.push("-map", "0:v:0", "-map", "0:a:0", "-vf", `scale=${level.width}:${level.height}:force_original_aspect_ratio=decrease,pad=${level.width}:${level.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30`,
       "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-profile:v", "main", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
       "-b:v", `${level.bitrate}k`, "-maxrate", `${level.bitrate}k`, "-bufsize", `${level.bitrate * 2}k`, "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-      "-f", "hls", "-hls_time", "2", "-hls_list_size", "12", "-hls_delete_threshold", "12", "-hls_start_number_source", "generic", "-start_number", String(startNumber),
+      "-f", "hls", "-hls_time", String(SEGMENT_TARGET_SECONDS), "-hls_list_size", "12", "-hls_delete_threshold", "12", "-hls_start_number_source", "generic", "-start_number", String(startNumber),
       "-hls_flags", "delete_segments+independent_segments+temp_file+program_date_time+omit_endlist", "-hls_segment_filename", join(runDirectory, level.name, "segment-%019d.ts"), join(runDirectory, level.name, "index.m3u8"));
   }
   return args;
@@ -89,12 +91,13 @@ async function atomicText(path, value) {
 }
 
 export async function startBroadcastPipeline({ input = "rtsp://127.0.0.1:8554/live", mediaDir, ffmpeg = "ffmpeg", forwardUrl, allowInsecureLoopbackForward = false,
-  retryFloorMs = 1000, retryCeilingMs = 15000, publicationIntervalMs = 250, retainGenerations = 3, generationGraceMs = 120000, watchDirectory = watch } = {}) {
+  retryFloorMs = 1000, retryCeilingMs = 15000, publicationIntervalMs = 250, retainGenerations = 3, generationGraceMs = 120000, watchDirectory = watch,
+  publicationNow = () => performance.now() } = {}) {
   const source = inputAddress(input);
   const target = forwardUrl ? outputAddress(forwardUrl, allowInsecureLoopbackForward) : undefined;
   if (!mediaDir || typeof ffmpeg !== "string" || !ffmpeg || !Number.isSafeInteger(retryFloorMs) || retryFloorMs < 50 || !Number.isSafeInteger(retryCeilingMs) || retryCeilingMs < retryFloorMs || retryCeilingMs > 60000
       || !Number.isSafeInteger(publicationIntervalMs) || publicationIntervalMs < 20 || publicationIntervalMs > 5000 || !Number.isSafeInteger(retainGenerations) || retainGenerations < 2 || retainGenerations > 16
-      || !Number.isSafeInteger(generationGraceMs) || generationGraceMs < 60000) throw new Error("Invalid broadcast pipeline limits.");
+      || !Number.isSafeInteger(generationGraceMs) || generationGraceMs < 60000 || typeof publicationNow !== "function") throw new Error("Invalid broadcast pipeline limits.");
   if (source.protocol === "rtmps:" || target?.protocol === "rtmps:") await requireVerifiedTlsBuild(ffmpeg);
   const root = resolve(mediaDir);
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -130,7 +133,7 @@ export async function startBroadcastPipeline({ input = "rtsp://127.0.0.1:8554/li
     await writeFile(marker, "1\n", { mode: 0o600, flag: "wx" });
   }
   const counters = { hls: { state: "starting", starts: 0, restarts: 0, exitCode: null, progress: null }, forward: { state: forwardUrl ? "starting" : "disabled", starts: 0, restarts: 0, exitCode: null }, publications: 0, lastPublishedAt: null, generation: 0 };
-  let stopped = false, generation, lastCopies = new Map(), stopPromise;
+  let stopped = false, generation, lastCopies = new Map(), lastCompletePublicationAtMs = null, stopPromise;
   const children = new Set(), wakeups = new Set();
   const pause = (ms) => new Promise((done) => {
     const finish = () => { clearTimeout(timer); wakeups.delete(finish); done(); };
@@ -241,28 +244,42 @@ export async function startBroadcastPipeline({ input = "rtsp://127.0.0.1:8554/li
       try { raw = await readFile(join(current.directory, level.name, "index.m3u8"), "utf8"); }
       catch (error) { if (error.code === "ENOENT") return; throw error; }
       if (raw.length > 256 * 1024 || !raw.startsWith("#EXTM3U\n") || !raw.includes("#EXTINF:")) return;
+      let newestSequence = -1;
       const body = raw.split("\n").map((line) => {
         if (!line || line.startsWith("#")) return line;
-        if (!/^segment-\d+\.ts$/u.test(line)) throw new Error("Unexpected encoder media filename.");
+        const segment = /^segment-(\d+)\.ts$/u.exec(line);
+        if (!segment) throw new Error("Unexpected encoder media filename.");
+        const sequence = Number(segment[1]);
+        if (Number.isSafeInteger(sequence)) newestSequence = Math.max(newestSequence, sequence);
         return `../${current.entry}/${level.name}/${line}`;
       });
       body.splice(2, 0, `#EXT-X-DISCONTINUITY-SEQUENCE:${current.discontinuity}`);
-      pending.set(level.name, { raw, body: body.join("\n") });
+      pending.set(level.name, { raw, body: body.join("\n"), newestSequence });
     }
     // Publish a generation only after both renditions exist. Failed retries
     // keep the last complete publication available for origin fallback.
     for (const level of RENDITIONS) {
       if (generation !== current || stopped) return;
-      const { raw, body } = pending.get(level.name);
-      if (lastCopies.get(level.name) === raw) continue;
+      const { raw, body, newestSequence } = pending.get(level.name);
+      const previous = lastCopies.get(level.name);
+      if (previous?.raw === raw) continue;
       await atomicText(join(root, level.name, "index.m3u8"), body);
       if (generation !== current || stopped) return;
-      lastCopies.set(level.name, raw); counters.publications++; counters.lastPublishedAt = new Date().toISOString();
+      const previousSequence = previous?.newestSequence ?? -1;
+      const advancedAtMs = newestSequence > previousSequence ? publicationNow() : previous?.advancedAtMs;
+      lastCopies.set(level.name, { raw, newestSequence: Math.max(newestSequence, previousSequence), advancedAtMs });
+      counters.publications++; counters.lastPublishedAt = new Date().toISOString();
       counters.hls.state = "publishing";
     }
     if (lastCopies.size === RENDITIONS.length && !stopped) {
       const master = `#EXTM3U\n#EXT-X-VERSION:3\n${RENDITIONS.map((level) => `#EXT-X-STREAM-INF:BANDWIDTH=${level.bandwidth},RESOLUTION=${level.width}x${level.height},FRAME-RATE=30\n${level.name}/index.m3u8\n`).join("")}`;
       if (!await readFile(join(root, "master.m3u8"), "utf8").then((value) => value === master).catch(() => false)) await atomicText(join(root, "master.m3u8"), master);
+      if (generation !== current || stopped) return;
+      current.published = true;
+      // The slower rendition bounds freshness. Keep the last complete time
+      // across encoder attempts so a short reconnect has the same grace period.
+      const oldestAdvanceAtMs = Math.min(...Array.from(lastCopies.values(), (copy) => copy.advancedAtMs ?? -Infinity));
+      if (Number.isFinite(oldestAdvanceAtMs)) lastCompletePublicationAtMs = oldestAdvanceAtMs;
     }
   }
 
@@ -334,13 +351,18 @@ export async function startBroadcastPipeline({ input = "rtsp://127.0.0.1:8554/li
   })();
   const control = {
     failure, mediaDir: root, manifest: "master.m3u8",
+    hasFreshPublication() {
+      if (stopped || lastCompletePublicationAtMs === null) return false;
+      const ageMs = publicationNow() - lastCompletePublicationAtMs;
+      return ageMs >= 0 && ageMs < PUBLICATION_FRESHNESS_MS;
+    },
     metrics() { return { v: 1, hls: { ...counters.hls, progress: counters.hls.progress ? { ...counters.hls.progress } : null }, forward: { ...counters.forward }, publications: counters.publications, lastPublishedAt: counters.lastPublishedAt, generation: counters.generation,
       renditions: RENDITIONS.map((value) => ({ ...value })), scope: "process/publication status; forwarding connection acceptance and platform playback are not measured" }; },
     async ready({ timeoutMs = 120000 } = {}) {
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) throw new Error("Invalid broadcast startup timeout.");
       const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
       while (!stopped) {
-        if (lastCopies.size === RENDITIONS.length) {
+        if (generation?.published) {
           try { await readFile(join(root, "master.m3u8")); return; } catch {}
         }
         if (counters.hls.state === "failed") throw new Error("Broadcast output preparation failed.");

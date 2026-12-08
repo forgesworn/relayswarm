@@ -92,7 +92,7 @@ export function httpRange(header, size) {
 }
 
 export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host = "127.0.0.1", port = 0, publicUrl, tlsKey, tlsCert, relays = [], iceServers, iceTransportPolicy = "all",
-  publisherState, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen,
+  publisherState, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen, hasFreshPublication,
   admissionOptions, accountBudget, turnCredentials, policySessionSnapshot = true, blockingPlaylistReload = true, mediaCapabilities = { parts: false }, allowEncryptedMedia = false, pieceCommitments = false, commitmentSecretKey, delegation, revokedDelegationIds = [], delegationRevocations = [], playbackQualification = false, qualificationTrackerOrigin } = {}) {
   if (!["all", "relay"].includes(iceTransportPolicy)) throw new Error("Invalid ICE transport policy; use all or relay.");
   // Programmatic compatibility option; there is no viewer control or CLI flag.
@@ -104,6 +104,7 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     validateTurnCredentialsUrl(turnCredentials.url);
   }
   if (beforeListen !== undefined && typeof beforeListen !== "function") throw new Error("beforeListen must be a function.");
+  if (hasFreshPublication !== undefined && typeof hasFreshPublication !== "function") throw new Error("hasFreshPublication must be a function.");
   if (qualificationTrackerOrigin !== undefined && (playbackQualification !== true || host !== "127.0.0.1" || publicUrl || tlsKey ||
       typeof qualificationTrackerOrigin !== "string" || !/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(qualificationTrackerOrigin))) {
     throw new Error("Qualification tracker must be a loopback WebSocket origin on the HTTP playback fixture.");
@@ -247,12 +248,19 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     relay = relays.length ? null : attachDemoRelay(server, { swarmId: publisher.swarmId, origin: () => base, publisherEvent: publisher.streamEvent, admit: admission.verify });
     requestDiagnostics = createRequestDiagnostics();
     const startedAt = Math.floor(Date.now() / 1000);
-    function advertise(status = "live") {
+    let advertisedStatus, advertisedAtMs;
+    function advertise(status) {
       const relayUrls = relays.length ? relays : [`${base.replace(/^http/u, "ws")}/relay`];
       advertisement = publisher.advertisement({ manifestUrl: new URL(publisher.manifestPath, base).href, relays: relayUrls, status,
         starts: startedAt, previousEvent: advertisement, allowLoopback: !publicBase && !tlsKey });
+      advertisedStatus = status;
+      advertisedAtMs = performance.now();
       relay?.publishStreamEvent(advertisement);
       advertisementPool?.publish(advertisement);
+    }
+    function refreshAdvertisement() {
+      const status = !hasFreshPublication || hasFreshPublication() === true ? "live" : "ended";
+      if (!hasFreshPublication || status !== advertisedStatus || performance.now() - advertisedAtMs >= 60_000) advertise(status);
     }
     await controls.ready();
     await beforeListen?.();
@@ -260,12 +268,15 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     const localHost = host === "127.0.0.1" ? "localhost" : host.includes(":") ? `[${host}]` : host === "0.0.0.0" ? "localhost" : host;
     base = publicBase?.origin || `${tlsKey ? "https" : "http"}://${localHost}:${server.address().port}`;
     relay?.publishStreamEvent(publisher.streamEvent);
-    advertise();
+    refreshAdvertisement();
     if (relays.length) {
       advertisementPool = new RelayPool(relays, { connectTimeoutMs: 5000, reconnect: true });
-      advertisementPool.connect().then(() => { if (!closing) { advertisementPool.publish(publisher.streamEvent); advertisementPool.publish(advertisement); } }).catch(() => {});
+      advertisementPool.onRelayOpen((publish) => {
+        if (!closing) { publish(publisher.streamEvent); publish(advertisement); }
+      });
+      advertisementPool.connect().catch(() => {});
     }
-    renewal = setInterval(() => { try { advertise(); } catch { /* HTTP remains available if advertisement refresh fails. */ } }, 60000); renewal.unref();
+    renewal = setInterval(() => { try { refreshAdvertisement(); } catch { /* HTTP remains available if advertisement refresh fails. */ } }, hasFreshPublication ? 1000 : 60_000); renewal.unref();
     return { base, publisher, relay, admission, playlistReloadMetrics: () => playlistReload.snapshot(), advertisement: () => structuredClone(advertisement), close() {
       if (closing) return closing;
       closing = (async () => {

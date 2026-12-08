@@ -127,6 +127,37 @@ async function encoderPlaylist(directory, run, level, sequence) {
   await rename(join(directory, run, level, "index.m3u8.tmp"), join(directory, run, level, "index.m3u8"));
 }
 
+test("broadcast discovery freshness requires both published renditions to advance", { timeout: 5000 }, async (t) => {
+  const directory = await fixture(t);
+  let nowMs = 0;
+  const value = await pipeline(t, directory, { publicationNow: () => nowMs });
+  await until(() => value.metrics().hls.state === "failed");
+  const run = await currentRun(directory);
+  assert.equal(value.hasFreshPublication(), false);
+  await encoderPlaylist(directory, run, "low", 21);
+  await encoderPlaylist(directory, run, "high", 21);
+  await until(() => value.hasFreshPublication());
+  await value.ready({ timeoutMs: 2000 });
+  assert.equal(value.hasFreshPublication(), true);
+
+  nowMs = 11_999;
+  assert.equal(value.hasFreshPublication(), true);
+  nowMs++;
+  assert.equal(value.hasFreshPublication(), false);
+  await encoderPlaylist(directory, run, "low", 22);
+  await until(() => value.metrics().publications === 3);
+  const highPlaylist = join(directory, run, "high", "index.m3u8");
+  await writeFile(highPlaylist + ".tmp", rawAt(21).replace("#EXTINF:2,", "#EXTINF:2,same segment"));
+  await rename(highPlaylist + ".tmp", highPlaylist);
+  await until(() => value.metrics().publications === 4);
+  assert.equal(value.hasFreshPublication(), false);
+
+  await encoderPlaylist(directory, run, "high", 22);
+  await until(() => value.hasFreshPublication());
+  await value.close();
+  assert.equal(value.hasFreshPublication(), false);
+});
+
 test("an encoder playlist rename publishes without waiting for the fallback interval", { timeout: 5000 }, async (t) => {
   const directory = await fixture(t);
   const value = await pipeline(t, directory, { publicationIntervalMs: 5000 });
