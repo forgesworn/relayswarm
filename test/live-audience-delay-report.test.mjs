@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
+import { summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
 
 const WINDOW_MS = 30_000;
 const visible = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
@@ -54,6 +55,53 @@ function receiptWithMatchedMedia(repeats = 1) {
   }
   return input;
 }
+
+test("engine comparison checks actual lag and scopes Novage whole-peer bytes to the accepted HTTP window", () => {
+  const input = receiptWithMatchedMedia();
+  const [, relayswarm] = input.trials;
+  const origin = { ...structuredClone(relayswarm), engine: "origin" };
+  Object.assign(relayswarm, { engine: "relayswarm" });
+  const novage = { ...structuredClone(relayswarm), engine: "novage", tracker: { forwardedAnswers: 1 } };
+  input.trials = [origin, relayswarm, novage];
+  for (const row of input.trials) for (const viewer of row.viewers) viewer.visibleThroughout = true;
+  const originAudienceHttp = origin.roomHttp.viewers.find(viewer => viewer.role === "audience");
+  originAudienceHttp.matchedMedia.http[0][1] += 4_000_000;
+  originAudienceHttp.originBodyBytes += 4_000_000;
+  const novageAudienceHttp = novage.roomHttp.viewers.find(viewer => viewer.role === "audience");
+  const { matchedMedia } = novageAudienceHttp;
+  matchedMedia.http[0][1] = 0;
+  novageAudienceHttp.originBodyBytes -= 2_000_000;
+  const [donor, audience] = novage.viewers;
+  const validated = [{ id: 1, epochMs: novage.cutoffEpochMs - 1 }];
+  donor.novage = { upload: true, downloadedBytes: 0, queuedUploadBytes: 6_000_000, peerConnects: 1 };
+  audience.novage = { upload: false, downloadedBytes: 8_000_000, queuedUploadBytes: 0, peerConnects: 1, validated };
+  const score = () => summarizeLiveEngineComparison(input);
+  let summary = score();
+  assert.equal(summary.execution.ok, true);
+  assert.equal(summary.uploadLimitsEquivalent, false);
+  assert.equal(summary.comparisons[0].controls.novage.comparableLag, true);
+  assert.equal(summary.comparisons[0].controls.novage.playbackQuality, true);
+  assert.equal(summary.comparisons[0].controls.novage.matchedOriginBodies.matchedDeltaBytes, -6_000_000);
+  assert.deepEqual(summary.comparisons[0].novageWholePeerMedia, { objects: 1, bytes: 6_000_000 });
+
+  validated[0].epochMs += 2;
+  donor.liveLagSamples.forEach(sample => { sample.latencyMs += 1200; });
+  summary = score();
+  assert.equal(summary.execution.ok, true);
+  assert.equal(summary.comparisons[0].controls.novage.comparableLag, false);
+  assert.deepEqual(summary.comparisons[0].novageWholePeerMedia, { objects: 0, bytes: 0 });
+  novageAudienceHttp.matchedMedia = null;
+  assert.equal(score().execution.ok, false);
+  novageAudienceHttp.matchedMedia = matchedMedia;
+  audience.novage.queuedUploadBytes = 1;
+  assert.equal(score().execution.ok, false);
+  audience.novage.queuedUploadBytes = 0;
+  novage.delaySeconds = 0;
+  assert.equal(score().execution.ok, false);
+  novage.delaySeconds = 3;
+  novage.tracker.forwardedAnswers = 0;
+  assert.equal(score().execution.ok, false);
+});
 
 test("scores complete measured stagger pairs independently of receipt ordering", () => {
   const input = receipt(2);
