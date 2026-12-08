@@ -18,6 +18,8 @@ const MAX_SIGNAL_PLAINTEXT_BYTES = 8 * 1024;
 const MAX_TICKET_BYTES = 2 * 1024;
 const FUTURE_TOLERANCE_SECONDS = 30;
 const CLOCK_SAMPLE_CAPACITY = 64;
+// Ten seconds exceeds each of the first three retry delays.
+const RECONNECT_STABLE_OPEN_MS = 10_000;
 // NIP-44 conversation keys by peer pubkey. Deriving one is an ECDH, several
 // times the cost of encrypting or decrypting a signal with it, and both
 // directions of a pairwise exchange share the key. Bounded because anyone
@@ -164,9 +166,9 @@ export class RelayPool {
     this.connected = true;
   }
 
-  #connectOne(url) {
+  #connectOne(url, retryStep = 0) {
     return new Promise((resolve, reject) => {
-      let settled = false;
+      let settled = false, openedAt;
       const socket = new this.WebSocketImpl(url);
       const finish = (error) => {
         if (settled) return;
@@ -188,6 +190,7 @@ export class RelayPool {
           try { socket.close(); } catch {}
           return;
         }
+        openedAt = performance.now();
         this.sockets.push(socket);
         for (const [subscriptionId, filter] of this.subscriptions) socket.send(JSON.stringify(["REQ", subscriptionId, filter]));
         finish();
@@ -207,19 +210,23 @@ export class RelayPool {
         const wasOpen = this.sockets.includes(socket);
         this.sockets = this.sockets.filter((candidate) => candidate !== socket);
         finish(new Error(`${url} closed`));
-        if (this.reconnect && this.connected && wasOpen) this.#redial(url, 1);
+        if (this.reconnect && this.connected && wasOpen) {
+          const stable = performance.now() - openedAt >= RECONNECT_STABLE_OPEN_MS;
+          this.#redial(url, stable ? 1 : retryStep + 1);
+        }
       });
     });
   }
 
   #redial(url, attempt) {
     if (this.closed) return;
-    const delay = Math.min(this.reconnectMaxMs, 1_000 * 2 ** Math.min(attempt, 5)) * (0.5 + Math.random() * 0.5);
+    const retryStep = Math.min(attempt, 5);
+    const delay = Math.min(this.reconnectMaxMs, 1_000 * 2 ** retryStep) * (0.5 + Math.random() * 0.5);
     const timer = setTimeout(() => {
       this.retryTimers.delete(timer);
       if (!this.connected) return;
-      this.#connectOne(url).catch(() => {
-        if (this.connected && !this.sockets.some((socket) => socket.url === url)) this.#redial(url, attempt + 1);
+      this.#connectOne(url, retryStep).catch(() => {
+        if (this.connected && !this.sockets.some((socket) => socket.url === url)) this.#redial(url, retryStep + 1);
       });
     }, delay);
     this.retryTimers.add(timer);
