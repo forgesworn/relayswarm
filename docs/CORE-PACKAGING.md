@@ -39,9 +39,9 @@ node scripts/package-core-release.mjs verify artifacts/core-release-download
 The entry point already exists on the default branch, so the dispatch can test
 a new reusable-workflow file on an unmerged candidate branch. Use a fresh
 empty download directory and check out the exact dispatched commit before
-verification. The verifier rejects mismatched source commits, missing or
-unexpected assets and invalid checksums. Actions artefacts are retained for
-30 days; a successful dispatch is not a release or publication.
+verification. The verifier rejects mismatched source commits or package
+versions, missing or unexpected assets and invalid checksums. Actions
+artefacts from a dispatch are retained for 30 days.
 
 ## Assets
 
