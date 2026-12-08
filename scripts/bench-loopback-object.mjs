@@ -10,11 +10,12 @@ import { NativeDhtTransport } from "../src/native-dht-transport.mjs";
 import { requestObject, serveAuthorizedObject, sha256Hex } from "../src/object-transfer.mjs";
 import { startLocalDht } from "../test/support/local-dht.mjs";
 import { openBrowserObjectBenchmark } from "./bench-loopback-browser.mjs";
-import { openQuicObjectBenchmark } from "./bench-loopback-quic.mjs";
+import { openQuicObjectBenchmark, openWebTransportObjectBenchmark } from "./bench-loopback-quic.mjs";
 
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
   "quic-binary": { type: "string" },
+  "webtransport-binary": { type: "string" },
   "compare-chrome-drain": { type: "boolean" },
   "trace-chrome-drain": { type: "boolean" },
   samples: { type: "string", default: "10" },
@@ -29,7 +30,9 @@ function integer(value, name, max) {
 const samples = integer(values.samples, "--samples", 30);
 const deadlineMs = integer(values["deadline-ms"], "--deadline-ms", 30_000);
 const compareChromeDrain = values["compare-chrome-drain"];
-assert(!(compareChromeDrain && values["quic-binary"]), "--compare-chrome-drain compares Chrome arms only");
+const compareWebTransport = values["webtransport-binary"];
+assert(!(compareChromeDrain && (values["quic-binary"] || compareWebTransport)), "--compare-chrome-drain compares Chrome thresholds only");
+assert(!(compareWebTransport && values["quic-binary"]), "--webtransport-binary compares the two Chrome transports only");
 const require = createRequire(import.meta.url);
 const localAddresses = new Set(Object.values(networkInterfaces()).flat().map(({ address }) => address));
 const sizes = [200_000, 670_000, 6 * 1024 * 1024];
@@ -101,11 +104,15 @@ function summarise(rows) {
   };
 }
 
-let quic, native, browser;
+let quic, native, browser, webTransport;
 try {
   if (values["quic-binary"]) quic = await openQuicObjectBenchmark(values["quic-binary"]);
-  if (!compareChromeDrain) native = await openNativeBenchmark();
+  if (!compareChromeDrain && !compareWebTransport) native = await openNativeBenchmark();
   browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: values["trace-chrome-drain"] });
+  if (compareWebTransport) {
+    webTransport = await openWebTransportObjectBenchmark(compareWebTransport, browser.origin);
+    assert.equal(await browser.verifyWebTransportPin(webTransport.endpoint), true);
+  }
   const measurements = [];
   for (const size of sizes) {
     const bytes = Buffer.alloc(size);
@@ -114,6 +121,8 @@ try {
     const modes = [{ name: "chromeWebRtc", measure: () => browser.sample(size, sha256, deadlineMs), rows: [] }];
     if (compareChromeDrain) {
       modes.push({ name: "chromeEarlierRefill", measure: () => browser.sample(size, sha256, deadlineMs, { earlierRefill: true }), rows: [] });
+    } else if (webTransport) {
+      modes.push({ name: "chromeWebTransport", measure: () => browser.sampleWebTransport(webTransport.endpoint, size, sha256, deadlineMs), rows: [] });
     } else {
       modes.push({ name: "hyperDht", measure: () => native.sample(bytes, sha256), rows: [] });
     }
@@ -141,10 +150,13 @@ try {
     chrome: browser.version,
     ...(native ? { hyperDht: require("hyperdht/package.json").version } : {}),
     ...(quic ? { nativeQuic: { implementation: "quic-go", version: quic.version, goVersion: quic.goVersion } } : {}),
+    ...(webTransport ? { chromeWebTransport: { implementation: "webtransport-go", version: webTransport.webTransportVersion,
+      quicGoVersion: webTransport.quicGoVersion, goVersion: webTransport.goVersion, wrongCertificateHashRejected: true } } : {}),
     scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
     measurements,
   };
   console.log(JSON.stringify(receipt, null, 2));
 } finally {
-  await Promise.all([native?.close(), browser?.close(), quic?.close()]);
+  try { await Promise.all([native?.close(), browser?.close(), quic?.close()]); }
+  finally { await webTransport?.close(); }
 }

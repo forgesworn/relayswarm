@@ -9203,6 +9203,55 @@ threshold produced no additional timely verified bytes in either run,
 and the p90 moved in opposite directions. These measurements leave the
 shipping threshold at 32 KiB.
 
+### WebRTC and WebTransport in Chrome
+
+Run the two browser arms against the same three objects with Go 1.27 or
+later and the pinned [webtransport-go v0.13.0](https://github.com/quic-go/webtransport-go/releases/tag/v0.13.0)
+and [quic-go v0.66.0](https://github.com/quic-go/quic-go/releases/tag/v0.66.0)
+helper.
+
+~~~sh
+mkdir -p artifacts
+go -C test/support/webtransport-loopback build -mod=readonly -trimpath -o "$PWD/artifacts/webtransport-loopback" .
+node scripts/bench-loopback-object.mjs --webtransport-binary "$PWD/artifacts/webtransport-loopback" --samples 20
+~~~
+
+The WebRTC arm uses two Chrome peer connections and the committed WASM.
+The WebTransport arm uses one Chrome client and a Go server bound to
+`127.0.0.1`. The server accepts the fixture origin and requires a fresh
+QUIC v1 connection. Chrome uses a dedicated session and pins an ephemeral
+certificate through [`serverCertificateHashes`](https://developer.mozilla.org/en-US/docs/Web/API/WebTransport/WebTransport).
+The harness verifies that Chrome rejects a different hash before timing
+samples. Each object uses one stream and a fresh session.
+
+Both arms use the same Chrome renderer and WebCrypto SHA-256 verification.
+Readiness ends when the WebRTC channels or WebTransport session open. The
+request interval ends at whole-object verification and includes the
+timed WebTransport stream open. The two arms use different sender runtimes
+and framing. WebRTC confirms host UDP candidates after timing, while the
+WebTransport helper requires IPv4 loopback. Compare the measured
+implementations on this host. Public-network traversal, fan-out and
+playback qualification need separate evidence.
+
+On 8 December 2026, the Apple M1 ran two comparisons at 30 attempts per
+size and arm, using Node 24.21.0, Chrome 158.0.8127.108 and Go 1.27.4.
+The deadline was 3,000 ms after readiness. WebTransport completed 180/180
+objects on time, and WebRTC completed 179/180. The only miss was a 6 MiB
+WebRTC request that delivered 5,521,408 B before abort and credited zero
+verified bytes.
+
+| Object | WebRTC request p90, runs 1 / 2 | WebTransport request p90, runs 1 / 2 |
+|---|---:|---:|
+| 200,000 B | 6.7 / 9.0 ms | 3.2 / 3.1 ms |
+| 670,000 B | 18.7 / 23.0 ms | 7.0 / 7.3 ms |
+| 6 MiB | 183.3 / 347.1 ms | 45.6 / 99.9 ms |
+
+For the two 6 MiB runs, median readiness was 4.1 / 5.1 ms for WebRTC
+and 15.7 / 18.6 ms for WebTransport. The separate 1 ms control credited
+zero bytes on both arms at every size. Chrome rejected a changed
+certificate hash, and the receiver rejected an entire WebTransport object
+when given the wrong expected SHA-256.
+
 ## 4K playback qualification
 
 Generate one synthetic H.264/AAC HLS asset with 720p and 2160p renditions, then

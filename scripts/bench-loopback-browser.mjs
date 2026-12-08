@@ -9,6 +9,11 @@ import { chromium } from "playwright-core";
 const fixtureRoot = fileURLToPath(new URL("../", import.meta.url));
 const readyTimeoutMs = 10_000;
 
+async function digestObject(bytes) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return [...hash].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 // Serialized into the loopback page by esbuild. All measured times use the
 // same renderer's monotonic clock. Compilation and payload creation are outside.
 async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill }) {
@@ -166,9 +171,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
         return false;
       }
       check(report?.outcome === "payload" && bytes.byteLength === source.length, "Whole-object framing returned the wrong size or outcome");
-      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-      const digest = [...hash].map(byte => byte.toString(16).padStart(2, "0")).join("");
-      check(digest === sha256, "Received object does not match the independent SHA-256");
+      check(await digestObject(bytes) === sha256, "Received object does not match the independent SHA-256");
       return true;
     };
     // Abort a still-pending receive at the absolute deadline. If bytes already
@@ -207,6 +210,73 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
   }
 }
 
+// This runs in the same page as the WebRTC sample, using its monotonic clock
+// and independent WebCrypto digest. A session and stream carry one object.
+async function webTransportSample({ url, certSha256, bytesLength, sha256, deadlineMs, readyTimeoutMs, rejectPin }) {
+  if (typeof WebTransport !== "function") throw new Error("Chrome did not expose WebTransport in the loopback fixture");
+  const certificate = Uint8Array.from(certSha256.match(/../gu), byte => Number.parseInt(byte, 16));
+  const readyAt = performance.now();
+  const transport = new WebTransport(url, { allowPooling: false,
+    serverCertificateHashes: [{ algorithm: "sha-256", value: certificate }] });
+  const closed = transport.closed.catch(() => {});
+  let readyTimer, requestTimer;
+  try {
+    const ready = rejectPin ? transport.ready.then(() => true, () => false) : transport.ready;
+    const connected = await Promise.race([ready, new Promise((_, reject) => {
+      readyTimer = setTimeout(() => reject(new Error("Chrome WebTransport readiness watchdog expired")), readyTimeoutMs);
+    })]);
+    const readyMs = performance.now() - readyAt;
+    clearTimeout(readyTimer);
+    if (rejectPin) {
+      if (connected) throw new Error("Chrome accepted the wrong WebTransport certificate hash");
+      return true;
+    }
+
+    const requestAt = performance.now();
+    let receivedBytes = 0, firstByteMs = null, ended = false;
+    const transfer = async () => {
+      const { readable, writable } = await transport.createBidirectionalStream();
+      const request = new Uint8Array(4);
+      new DataView(request.buffer).setUint32(0, bytesLength);
+      const writer = writable.getWriter();
+      await writer.write(request);
+      await writer.close();
+
+      const body = new Uint8Array(bytesLength);
+      const reader = readable.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (firstByteMs === null && value.byteLength > 0) firstByteMs = performance.now() - requestAt;
+        if (receivedBytes + value.byteLength > bytesLength) throw new Error("WebTransport returned extra object bytes");
+        body.set(value, receivedBytes);
+        receivedBytes += value.byteLength;
+      }
+      if (receivedBytes !== bytesLength) throw new Error("WebTransport returned an incomplete object before FIN");
+      ended = true;
+      if (await digestObject(body) !== sha256) throw new Error("WebTransport object does not match the independent SHA-256");
+      return true;
+    };
+    const expired = new Promise(resolve => {
+      requestTimer = setTimeout(() => {
+        // Once FIN arrives, finish the digest to detect corruption even when
+        // verification takes the sample past its deadline.
+        if (!ended) resolve(false);
+      }, Math.max(0, deadlineMs - (performance.now() - requestAt)));
+    });
+    const verified = await Promise.race([transfer(), expired]);
+    const requestMs = performance.now() - requestAt;
+    const deadlineMet = verified && requestMs <= deadlineMs;
+    return { readyMs, requestMs, verifiedBytes: deadlineMet ? bytesLength : 0, deadlineMet,
+      ...(!deadlineMet ? { deadlineDiagnostics: { receivedBytes, firstByteMs } } : {}) };
+  } finally {
+    clearTimeout(readyTimer);
+    clearTimeout(requestTimer);
+    transport.close();
+    await closed;
+  }
+}
+
 async function bounded(operation, ms, label) {
   let timer;
   try {
@@ -223,8 +293,10 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
   const bundle = await build({ stdin: { contents: `
     import { loadCore } from "./src/browser/core-wasm.mjs";
     const cores = Promise.all([loadCore("/core.wasm"), loadCore("/core.wasm")]);
+    const digestObject = ${digestObject.toString()};
     window.objectBenchmarkReady = async () => { await cores; };
     window.sampleObjectBenchmark = async input => (${browserSample.toString()})(await cores, input);
+    window.sampleWebTransportBenchmark = ${webTransportSample.toString()};
   `, resolveDir: fixtureRoot }, bundle: true, platform: "browser", format: "esm", write: false });
   const server = createServer((req, res) => {
     if (req.url === "/") res.writeHead(200, { "content-type": "text/html" }).end('<!doctype html><script type="module" src="/fixture.mjs"></script>');
@@ -254,28 +326,44 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
     const page = await browser.newPage();
     const pageErrors = [];
     page.on("pageerror", error => pageErrors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.address().port}/`, { timeout: readyTimeoutMs });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    await page.goto(origin + "/", { timeout: readyTimeoutMs });
     await bounded(page.evaluate(() => window.objectBenchmarkReady()), readyTimeoutMs, "Browser WASM initialisation");
     assert.deepEqual(pageErrors, []);
+    async function evaluateSample(name, input, deadlineMs) {
+      assert.ok(!closing && !active, "Browser samples must run serially in the open fixture");
+      active = true;
+      try {
+        const result = await bounded(page.evaluate(({ name, input }) => window[name](input), { name, input }),
+          readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
+        assert.deepEqual(pageErrors, []);
+        return result;
+      } catch (error) {
+        await close().catch(() => {});
+        throw error;
+      } finally {
+        active = false;
+      }
+    }
+    function validateObject(bytesLength, sha256, deadlineMs) {
+      assert.ok(Number.isSafeInteger(bytesLength) && bytesLength > 0, "Invalid object size");
+      assert.match(sha256, /^[a-f0-9]{64}$/u);
+      assert.ok(Number.isInteger(deadlineMs) && deadlineMs > 0 && deadlineMs <= 60_000, "Invalid request deadline");
+    }
     return {
+      origin,
       version: browser.version(),
       async sample(bytesLength, sha256, deadlineMs, { earlierRefill = false } = {}) {
-        assert.ok(!closing && !active, "Browser samples must run serially in the open fixture");
-        assert.ok(Number.isSafeInteger(bytesLength) && bytesLength > 0, "Invalid object size");
-        assert.match(sha256, /^[a-f0-9]{64}$/u);
-        assert.ok(Number.isInteger(deadlineMs) && deadlineMs > 0 && deadlineMs <= 60_000, "Invalid request deadline");
-        active = true;
-        try {
-          const result = await bounded(page.evaluate(input => window.sampleObjectBenchmark(input),
-            { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill }), readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
-          assert.deepEqual(pageErrors, []);
-          return result;
-        } catch (error) {
-          await close().catch(() => {});
-          throw error;
-        } finally {
-          active = false;
-        }
+        validateObject(bytesLength, sha256, deadlineMs);
+        return evaluateSample("sampleObjectBenchmark", { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill }, deadlineMs);
+      },
+      async sampleWebTransport(endpoint, bytesLength, sha256, deadlineMs) {
+        validateObject(bytesLength, sha256, deadlineMs);
+        return evaluateSample("sampleWebTransportBenchmark", { ...endpoint, bytesLength, sha256, deadlineMs, readyTimeoutMs }, deadlineMs);
+      },
+      async verifyWebTransportPin({ url, certSha256 }) {
+        const wrongHash = (certSha256.startsWith("0") ? "1" : "0") + certSha256.slice(1);
+        return evaluateSample("sampleWebTransportBenchmark", { url, certSha256: wrongHash, readyTimeoutMs, rejectPin: true }, 0);
       },
       close,
     };

@@ -13,10 +13,8 @@ async function bounded(operation, timeoutMs, label) {
   }
 }
 
-// The optional, persistent native helper binds its own UDP loopback listener.
-// Process startup and JSON IPC are excluded from the helper's measurements.
-export async function openQuicObjectBenchmark(executablePath) {
-  const child = spawn(executablePath, [], { stdio: ["pipe", "pipe", "pipe"] });
+function openHelper(executablePath, args, name) {
+  const child = spawn(executablePath, args, { stdio: ["pipe", "pipe", "pipe"] });
   let diagnostics = "";
   let spawnError;
   let closing;
@@ -28,8 +26,8 @@ export async function openQuicObjectBenchmark(executablePath) {
   async function read(timeoutMs, label) {
     const line = await bounded(lines.next(), timeoutMs, label);
     if (line.done) {
-      const { code, signal } = await bounded(exited, 1_000, "QUIC helper exit");
-      throw new Error("QUIC helper exited before " + label + " (" + (signal ?? code) + "). " +
+      const { code, signal } = await bounded(exited, 1_000, name + " helper exit");
+      throw new Error(name + " helper exited before " + label + " (" + (signal ?? code) + "). " +
         (spawnError?.message ?? diagnostics.trim()));
     }
     return JSON.parse(line.value);
@@ -39,28 +37,51 @@ export async function openQuicObjectBenchmark(executablePath) {
     return closing ??= (async () => {
       child.stdin.end();
       try {
-        const { code, signal } = await bounded(exited, 3_000, "QUIC helper shutdown");
-        assert.equal(code, 0, "QUIC helper shut down with " + (signal ?? code) + ". " + diagnostics.trim());
+        const { code, signal } = await bounded(exited, 3_000, name + " helper shutdown");
+        assert.equal(code, 0, name + " helper shut down with " + (signal ?? code) + ". " + diagnostics.trim());
       } catch (error) {
         child.kill("SIGKILL");
-        await bounded(exited, 1_000, "QUIC helper forced exit");
+        await bounded(exited, 1_000, name + " helper forced exit");
         throw error;
       }
     })();
   }
 
+  return { read, close, write: record => child.stdin.write(JSON.stringify(record) + "\n") };
+}
+
+// Process startup and JSON IPC are excluded from the native measurements.
+export async function openQuicObjectBenchmark(executablePath) {
+  const { read, close, write } = openHelper(executablePath, [], "QUIC");
   try {
     const { version, goVersion } = await read(5_000, "startup");
     assert.equal(version, "v0.66.0", "Use the pinned RelaySwarm QUIC helper.");
     assert.match(goVersion, /^go\d+\.\d+(\.\d+)?$/u, "QUIC helper must report its Go version.");
     return { version, goVersion, close, async sample(bytesLength, sha256, deadlineMs) {
-      child.stdin.write(JSON.stringify({ bytesLength, sha256, deadlineMs }) + "\n");
+      write({ bytesLength, sha256, deadlineMs });
       const sample = await read(deadlineMs + 15_000, "object sample");
       assert(Number.isFinite(sample.readyMs) && sample.readyMs >= 0);
       assert(Number.isFinite(sample.requestMs) && sample.requestMs >= 0);
       assert.equal(typeof sample.deadlineMet, "boolean");
       return sample;
     } };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+}
+
+export async function openWebTransportObjectBenchmark(executablePath, origin) {
+  const { read, close } = openHelper(executablePath, [origin], "WebTransport");
+  try {
+    const { url, certSha256, goVersion, webTransportVersion, quicGoVersion } = await read(5_000, "startup");
+    assert.match(url, /^https:\/\/127\.0\.0\.1:\d{1,5}\/object$/u, "Expected a loopback WebTransport endpoint.");
+    assert(Number(new URL(url).port) > 0, "Expected an explicit nonzero WebTransport port.");
+    assert.match(certSha256, /^[a-f0-9]{64}$/u, "Expected the leaf certificate's SHA-256.");
+    assert.match(goVersion, /^go\d+\.\d+(\.\d+)?$/u, "WebTransport helper must report its Go version.");
+    assert.equal(webTransportVersion, "v0.13.0", "Use the pinned RelaySwarm WebTransport helper.");
+    assert.equal(quicGoVersion, "v0.66.0", "Use the pinned quic-go version for the WebTransport helper.");
+    return { endpoint: { url, certSha256 }, goVersion, webTransportVersion, quicGoVersion, close };
   } catch (error) {
     await close().catch(() => {});
     throw error;
