@@ -11831,7 +11831,7 @@ async function bufferedMixedFixture(t, clock, options = {}) {
   return f;
 }
 
-for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending", "expired"]) {
+for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending", "expired", "cached-handoff"]) {
   test("buffered commitment lookahead on genuine mixed demand: " + scenario, async t => {
     const clock = virtualClock(t);
     const url = "https://origin.example/media/next.ts";
@@ -11841,7 +11841,7 @@ for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending"
     try {
       f = await bufferedMixedFixture(t, clock, {
         untrained: true,
-        swarmOptions: { bufferedCommitmentLookahead: scenario !== "default", zeroBudgetPeerRace: false },
+        swarmOptions: { bufferedCommitmentLookahead: scenario !== "default", zeroBudgetPeerRace: scenario === "cached-handoff" },
         successor: { key, sequence: 2, ...(scenario === "expired" ? { expiresAt: Math.floor(Date.now() / 1000) + 3 } : {}) },
         beforeCommitment: (ctx, { signal }) => {
           assert.equal(ctx.frag.sn, 2);
@@ -11872,6 +11872,17 @@ for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending"
       }
       if (scenario === "seek") f.hls.media.dispatchEvent(new Event("seeking"));
       if (scenario === "playlist-change") details.fragments = [source.frag, { ...next.frag, start: next.frag.start + 0.25 }];
+      if (scenario === "cached-handoff") {
+        const core = await loadCore(multiCore), handle = core.transfer({ size: 1, sha256: "0".repeat(64),
+          pieces: ["0".repeat(64)], deadline: 10000, maxHolders: 1, originReserveMs: 0 });
+        const prototype = Object.getPrototypeOf(handle), start = prototype.start;
+        handle.free();
+        t.mock.method(prototype, "start", function (at, estimates) {
+          return start.call(this, at, { ...estimates, probePeers: [],
+            peers: estimates.peers.map(([id]) => [id, 0, 1_000_000]), origin: [100000, .001] });
+        });
+        f.channels[0].firstByteMs = 1; f.channels[0].flowMs = 40;
+      }
       const demand = beginCountedMultiLoad(f, next);
       if (scenario === "pending") {
         assert.equal(requests[0].signal.aborted, true);
@@ -11885,6 +11896,13 @@ for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending"
         assert.equal(f.wholeLoads.length, wholeBefore + 1);
         assert(f.ranges.length > 0 && f.channels[0].wants.length > 0);
         assert(metrics.bytes.peerFirst > 0, "verified peer pieces contributed to the accepted fragment");
+      } else if (scenario === "cached-handoff") {
+        assert.equal(requests.length, 1, "the same demand carries its verified proof into the cached race");
+        assert.deepEqual(metrics.commitmentLookahead, { requested: 1, ready: 1, reused: 1 });
+        assert.equal(f.wholeLoads.length, wholeBefore + 2, "the cached race still starts whole origin");
+        assert.deepEqual(f.ranges, []);
+        assert(f.channels[0].wants.length > 0);
+        assert.equal(metrics.bytes.peerFirst, f.bytes.length);
       } else {
         assert.equal(requests.length, scenario === "default" ? 1 : 2);
         assert.equal(metrics.commitmentLookahead?.reused ?? 0, 0);

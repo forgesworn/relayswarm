@@ -1303,17 +1303,22 @@ class HlsSwarm {
 
   #takeCommitmentLookahead(plan, options) {
     const slot = this.lookaheadSlot;
-    if (!slot?.event || !plan.lookaheadDemand || slot.consumer !== plan.lookaheadDemand ||
-        this.lookaheadDemand !== slot.consumer) return null;
+    if (!slot?.event || !plan.lookaheadDemand || slot.consumer !== plan.lookaheadDemand) return null;
     this.#clearCommitmentLookahead();
+    const proof = this.#verifyLookaheadProof(slot, plan, options);
+    if (proof) this.lookaheadReused = increment(this.lookaheadReused ?? 0);
+    return proof;
+  }
+
+  #verifyLookaheadProof(slot, plan, options) {
     const identity = warmContext(options.context);
-    if (slot.key !== options.key || now() >= slot.expiry || !this.#lookaheadMediaCurrent(slot.media) ||
+    if (this.lookaheadDemand !== slot.consumer || slot.key !== options.key ||
+        now() >= slot.expiry || !this.#lookaheadMediaCurrent(slot.media) ||
         !plan.cachedHolders.has(slot.link) || !this.#lookaheadLinkCurrent(slot) ||
         !sameWholeFragment(slot.next, identity) || !sameWholeFragment(slot.next, this.#lookaheadPlaylistFragment(identity))) return null;
     const commitment = this.#verifyCommitment(slot.event, options);
     if (commitment?.v !== 3 || now() >= plan.deadline || !plan.currentValid()) return null;
-    this.lookaheadReused = increment(this.lookaheadReused ?? 0);
-    return { event: slot.event, commitment };
+    return { event: slot.event, commitment, slot };
   }
 
   #commitmentOptions(key, context) {
@@ -1827,7 +1832,8 @@ class HlsSwarm {
                 if (settled) return; settled = true; callbacks[name]?.(...args);
               };
               try { return this.loadCachedRace(context, remaining, handed, geometry, cached,
-                { enteredAt, recoveryDeadline, firstDeadline, scopeCurrent, entryLinkCurrent, ownerCurrent: warmOwner?.current, parentLoad: traceLoad }); }
+                { enteredAt, recoveryDeadline, firstDeadline, scopeCurrent, entryLinkCurrent, ownerCurrent: warmOwner?.current,
+                  parentLoad: traceLoad, lookaheadProof: plan.lookaheadProof }); }
               catch {
                 traceMixed('cached-handoff-threw');
                 this.cancel?.(); this.pendingCallbacks = null;
@@ -2038,6 +2044,7 @@ class HlsSwarm {
           originReserveMs: 0, expired: false, onDeadline: null, cachedOnly: cached, lateHaveRace: swarm.options.lateHaveRace,
           peerOnly: true, extend: () => false, [OWNED_HTTP_WINNER]: partial };
         if (absolute) Object.assign(plan, { revalidateAuthority: true, entryLinkCurrent: absolute.entryLinkCurrent,
+          lookaheadProof: absolute.lookaheadProof,
           currentValid: () => originPending && !originClaimed && this.active === token && absolute.scopeCurrent() && now() < peerDeadline });
         swarm.#peerFirst(context, controller.signal, plan, 0, budgetGeometry).then(result => {
           if (!result || !originPending || originClaimed || this.active !== token || controller.signal.aborted || swarm.stopped || now() >= plan.limit) return;
@@ -3146,8 +3153,15 @@ class HlsSwarm {
     if (signal.aborted || this.stopped || commitmentRemaining <= 0) return null;
     // Every null/error, load abort and stop reaches the original loader's
     // cancellation path. Catch both outcomes before waiting for HAVE.
-    const staged = plan.bufferedMixed && plan.lookaheadDemand
-      ? this.#takeCommitmentLookahead(plan, this.#commitmentOptions(key, context)) : null;
+    let staged = null;
+    if (plan.lookaheadProof) {
+      staged = this.#verifyLookaheadProof(plan.lookaheadProof, plan, this.#commitmentOptions(key, context));
+    } else if (plan.bufferedMixed && plan.lookaheadDemand) {
+      staged = this.#takeCommitmentLookahead(plan, this.#commitmentOptions(key, context));
+      // A peer-only Core plan can hand this same demand to the existing
+      // cached race. It can reverify the proof after starting whole origin.
+      if (staged) plan.lookaheadProof = staged.slot;
+    }
     let commitmentResult;
     if (!staged) {
       this.counters.commitmentRequests += 1;
