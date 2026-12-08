@@ -13,6 +13,7 @@ on:
       - test/support/calibrate-peer-egress.py
       - test/support/peer-egress-browser-*.mjs
       - test/support/peer_egress_qdisc.py
+      - test/support/playback-frame-drops.mjs
       - test/support/live-audience-horizon-probe.mjs
       - test/support/playback-startup-timing.mjs
       - test/support/rtc-path-witness*.mjs
@@ -35,6 +36,10 @@ on:
         description: Run one five-minute plain HLS and RelaySwarm pair (choose 1 repetition)
         type: boolean
         default: false
+      frameDropDiagnostics:
+        description: Record Chrome frame-counter timing during a sustained comparison
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,9 +59,9 @@ jobs:
           echo 'Audience horizon requires three repetitions and must run separately from startup diagnostics.'
           exit 1
       - name: Validate sustained comparison
-        if: inputs.sustainedComparison && (inputs.audienceHorizon || inputs.startupDiagnostics || inputs.repeats != '1')
+        if: (inputs.sustainedComparison && (inputs.audienceHorizon || inputs.startupDiagnostics || inputs.repeats != '1')) || (inputs.frameDropDiagnostics && !inputs.sustainedComparison)
         run: |
-          echo 'Sustained comparison requires one repetition and must run separately from the other experiments.'
+          echo 'Sustained comparison uses one repetition. The frame-drop option is for this experiment only.'
           exit 1
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -92,6 +97,7 @@ jobs:
           STARTUP_DIAGNOSTICS: ${{ inputs.startupDiagnostics || false }}
           AUDIENCE_HORIZON: ${{ inputs.audienceHorizon || false }}
           SUSTAINED_COMPARISON: ${{ inputs.sustainedComparison || false }}
+          FRAME_DROP_DIAGNOSTICS: ${{ inputs.frameDropDiagnostics || false }}
         run: |
           options=()
           experiment=--live-engine-comparison
@@ -108,6 +114,9 @@ jobs:
             options+=(--sustained-live-comparison)
             results=sustained-comparison
             observation=300000
+          fi
+          if [[ "$FRAME_DROP_DIAGNOSTICS" == true ]]; then
+            options+=(--frame-drop-diagnostics)
           fi
           npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome \
             "$experiment" --equal-peer-egress --repeats "$REPEATS" --observation-ms "$observation" --warm-ahead off \

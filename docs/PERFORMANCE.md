@@ -258,6 +258,9 @@ both matched and whole-room origin body bytes fall. Match lag within one second
 at both p50 and p95 for each seat. Whole-room bytes include incomplete
 responses. The receipt separately shows the shaper's packet drops. One serial
 pair measures this synthetic direct path with loopback origin and signalling.
+Select **frameDropDiagnostics** to add per-frame timing brackets around any
+increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
+per viewer and reports omitted brackets and changes after its last sample.
 
 ## Changes and measurements
 

@@ -118,9 +118,19 @@ prerelease of 21 October 2026, including failures recorded then, is in
   one frame in the second pair. The candidate moved requests into a more
   favourable peer window, with the all-repeat playback gate still open.
   [Hosted audience fetch timing run](https://github.com/forgesworn/relayswarm/actions/runs/48083848540)
+- **Five-minute capped comparison.** One hosted Chrome pair on clean source
+  `6a3e713` compared plain HLS first and RelaySwarm second. Both arms accepted
+  the same 308 media objects. With a verified 10 Mbit/s donor link cap,
+  RelaySwarm used 22,560,768 B less for those objects and across the whole
+  room (1.15%). The audience accepted the same amount as verified peer media.
+  All four seats spent 99.22–99.56% of their windows rendering visible UHD,
+  with zero stalls or fatal errors. Lag percentiles stayed within 86 ms of
+  plain HLS. RelaySwarm's donor dropped three frames and its audience dropped
+  one. Plain HLS dropped zero, so the strict playback gate failed.
+  [Hosted five-minute run and receipt](https://github.com/forgesworn/relayswarm/actions/runs/48093925608)
 
 These runs use synthetic media and a single hosted machine per run. Physical devices,
-public NAT paths, sustained rooms and provider egress remain under the
+public NAT paths, sustained field rooms and provider egress remain under the
 [field gates](FIELD-TEST.md).
 
 ## v0.4.5 security maintenance prerelease (3 December 2026)

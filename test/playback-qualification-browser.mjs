@@ -98,8 +98,8 @@ const liveBaselineSeconds = 8;
 const comparisonEngines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
 assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison].filter(Boolean).length <= 1, "Select one live measurement.");
 assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
-assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats === 1 && !startupDiagnostics && !frameDropDiagnostics),
-  "Sustained live comparison requires one calibrated live engine repetition without startup or drop diagnostics.");
+assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats === 1 && !startupDiagnostics),
+  "Sustained live comparison requires one calibrated live engine repetition without startup diagnostics.");
 assert.ok(!equalPeerEgress || ((liveEngineComparison || liveAudienceHorizon) && platform() === "linux"),
   "Equal peer egress requires a trusted Linux live engine or audience horizon comparison.");
 if (liveAudienceHorizon) {
