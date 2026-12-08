@@ -54,6 +54,16 @@ prerelease of 21 October 2026, including failures recorded then, is in
   The receipt covers this profile and leaves comparative performance under equal
   network limits open.
   [PR 139 and hosted receipt](https://github.com/forgesworn/relayswarm/pull/139)
+- **Rotated repeats.** On merged source `57b38ea`, RelaySwarm saved
+  1,556,480 B of origin bodies in each of three repeats (0.66% of whole-room
+  bodies), all for media in the common accepted set. In each repeat the
+  RelaySwarm donor dropped one frame and failed the zero-drop playback gate.
+  Plain HLS and Novage dropped none. All 18 viewer windows met the visible
+  UHD floor with zero stalls and fatal errors. Lag percentiles remained
+  within 95 ms of plain HLS for both roles. Novage again connected the peers
+  and delivered zero peer media under the stock settings. The cap difference
+  from the first comparison applies to these repeats as well.
+  [Hosted run and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48068466221)
 
 These runs use synthetic media and loopback transport. Physical devices,
 public NAT paths, sustained rooms and provider egress remain under the
