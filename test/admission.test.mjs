@@ -39,6 +39,37 @@ test("ticket lifetime expires and issuance quota ignores untrusted forwarded add
   assert.equal((await post(controls, "/admission/challenge", { pubkey: getPublicKey(generateSecretKey()) }, { origin: "https://other.example" })).status, 403);
   time += 121000; assert.equal(controls.verify(JSON.parse(first.response.result.ticket).tags[0][1], first.response.result.ticket), false);
 });
+test("per-address refusals preserve the shared work allowance and window reset preserves revocation", async () => {
+  let time = 100000;
+  const controls = createAdmissionControls({ swarmId: "stream", now: () => time, ticketTtlSeconds: 180,
+    perAddressRequests: 2, requestCapacity: 4 });
+  const viewer = generateSecretKey(), independent = { address: "192.0.2.2" };
+  const { response } = await issue(controls, viewer, time, independent);
+  assert.equal(response.status, 200);
+  const verification = { pubkey: getPublicKey(viewer), ticket: response.result.ticket };
+  const challenge = { pubkey: getPublicKey(generateSecretKey()) };
+  const requestChallenge = () => post(controls, "/admission/challenge", challenge, { address: "192.0.2.1" });
+  const requestVerification = ({ address } = independent) => post(controls, "/admission/verify", verification, { address });
+
+  time += 60_000;
+  assert.equal((await requestChallenge()).status, 200);
+  assert.equal((await requestChallenge()).status, 200);
+  assert.deepEqual(await requestChallenge(), { status: 429, result: { error: "Admission address request budget exceeded." } });
+  for (let request = 0; request < 2; request++) {
+    const reply = await requestVerification();
+    assert.equal(reply.status, 200);
+    assert.equal(reply.result.admitted, true);
+  }
+  assert.deepEqual(await requestVerification({ address: "192.0.2.3" }),
+    { status: 429, result: { error: "Admission request budget exceeded." } });
+
+  controls.revoke(verification.pubkey);
+  time += 60_000;
+  assert.ok(response.result.expiresAt * 1000 > time);
+  const revoked = await requestVerification();
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.result.admitted, false);
+});
 test("explicit 32-ticket proxy allowance retains all other admission defaults", { timeout: 5000 }, async () => {
   const time = 100000, controls = createAdmissionControls({ swarmId: "stream", now: () => time, perAddressTickets: 32 });
   const defaults = createAdmissionControls({ swarmId: "stream" }).metrics();
