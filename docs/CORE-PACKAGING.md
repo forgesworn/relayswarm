@@ -21,10 +21,11 @@ flag; a dispatch cannot attach assets, including when dispatched at a tag.
 
 On a tag push, attachment requires an already existing GitHub release for that
 tag. It fails if the release does not exist, and never creates one. Uploads
-omit `--clobber`, so existing release assets are not replaced. Both platforms
-must build and pass the combined verification before attachment. The caller
-grants write permission only to the reusable workflow; only its attachment
-job uses that permission.
+omit `--clobber`, so existing release assets are not replaced. Native attachment
+waits for Apple and Android to pass combined verification and for the clean
+JavaScript consumer checks on both Node versions. The caller grants write
+permission only to the reusable workflow; only its attachment job uses that
+permission.
 
 ## Dry run
 
