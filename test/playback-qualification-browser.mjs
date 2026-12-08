@@ -421,12 +421,18 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     await page.route(origin + "/admission/challenge", async route => {
       const hold = viewer.admissionHold = { startedAtEpochMs: performance.timeOrigin + performance.now(), releasedAtEpochMs: null };
       const releaseAt = hold.startedAtEpochMs + STARTUP_ADMISSION_HOLD_MS;
-      for (let remaining = releaseAt - (performance.timeOrigin + performance.now()); remaining > 0;
-        remaining = releaseAt - (performance.timeOrigin + performance.now())) {
-        await delay(Math.ceil(remaining), undefined, { signal });
+      try {
+        for (let remaining = releaseAt - (performance.timeOrigin + performance.now()); remaining > 0;
+          remaining = releaseAt - (performance.timeOrigin + performance.now())) {
+          await delay(Math.ceil(remaining), undefined, { signal });
+        }
+        hold.releasedAtEpochMs = performance.timeOrigin + performance.now();
+        // This handler owns the exact same-origin URL already allowed by the
+        // context fence. Resume it directly after the fixture delay.
+        await route.continue();
+      } catch (error) {
+        hold.error = error.message;
       }
-      hold.releasedAtEpochMs = performance.timeOrigin + performance.now();
-      await route.fallback();
     }, { times: 1 });
   }
   let heldMediaPath = null;
@@ -747,9 +753,9 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
               if (comparison.deferAdmission) {
                 const challenge = timing.resources.find(row => row.path === "/admission/challenge");
                 const ticket = timing.resources.find(row => row.path === "/admission/ticket");
-                assert.ok(admissionHold?.releasedAtEpochMs - admissionHold?.startedAtEpochMs >= STARTUP_ADMISSION_HOLD_MS &&
+                assert.ok(!admissionHold?.error && admissionHold?.releasedAtEpochMs - admissionHold?.startedAtEpochMs >= STARTUP_ADMISSION_HOLD_MS &&
                   challenge?.finishedAt >= admissionHold.releasedAtEpochMs - 2 &&
-                  ticket?.requestAt >= admissionHold.releasedAtEpochMs - 2 &&
+                  ticket?.startAt >= admissionHold.releasedAtEpochMs - 2 &&
                   timing.records.some(row => row.kind === "loaded" && row.source === "origin" && row.atEpochMs < admissionHold.releasedAtEpochMs),
                   "No witnessed admission challenge hold before ticket acquisition.");
               }

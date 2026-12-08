@@ -39,13 +39,14 @@ export function installPlaybackStartupTiming() {
     const resources = [];
     let omittedResources = 0;
     for (const entry of performance.getEntriesByType("resource")) {
-      const requestAt = performance.timeOrigin + entry.startTime;
-      if (requestAt < publicationEpochMs || requestAt > publicationEpochMs + 8000) continue;
+      const startAt = performance.timeOrigin + entry.startTime;
+      if (startAt < publicationEpochMs || startAt > publicationEpochMs + 8000) continue;
       const { origin, pathname } = new URL(entry.name);
       if (origin !== location.origin || !(/^\/media\/[^?]+\.(?:m3u8|ts)$/u.test(pathname) ||
         ["/admission/challenge", "/admission/ticket", "/relayswarm-core.wasm", "/commitment"].includes(pathname))) continue;
       if (resources.length >= 48) { omittedResources++; continue; }
-      resources.push({ path: pathname, requestAt,
+      resources.push({ path: pathname, startAt,
+        requestAt: entry.requestStart > 0 ? performance.timeOrigin + entry.requestStart : null,
         responseAt: entry.responseStart > 0 ? performance.timeOrigin + entry.responseStart : null,
         finishedAt: performance.timeOrigin + entry.responseEnd });
     }
