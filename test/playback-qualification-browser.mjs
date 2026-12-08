@@ -17,6 +17,7 @@ import {
   evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
 } from "./playback-qualification-report.mjs";
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
+import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { buildNovageControl, fenceComparisonNetwork } from "./support/novage/comparison.mjs";
 import { startNovageTracker } from "./support/novage/tracker.mjs";
 
@@ -45,6 +46,7 @@ const { values } = parseArgs({ options: {
   "observation-ms": { type: "string", default: "10000" },
   "live-audience-delay": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
+  "frame-drop-diagnostics": { type: "boolean", default: false },
   "first-read-delay-ms": { type: "string", default: "6000" },
   "seeder-lead-ms": { type: "string", default: "3500" },
   "startup-timeout-ms": { type: "string", default: "25000" },
@@ -70,6 +72,7 @@ if (min4kShare !== undefined) {
 const observationMs = integer("observation-ms", 4000, 30000);
 const liveAudienceDelay = values["live-audience-delay"];
 const liveEngineComparison = values["live-engine-comparison"];
+const frameDropDiagnostics = values["frame-drop-diagnostics"];
 const liveBaselineSeconds = 8;
 assert.ok(!(liveAudienceDelay && liveEngineComparison), "Select one live measurement.");
 if (liveAudienceDelay) {
@@ -112,10 +115,11 @@ const receiptBase = {
     accounting: "CDP media response bodies include bytes observed on unfinished requests. Room capture samples all roles before teardown, after the last observation. Excludes headers, signalling and TURN.",
     mediaTiming: "frame submission callback timestamps; 4K share uses the requested fixed media-time window from the first frame",
     videoVisibility: "Video viewport intersection and document visibility sampled at Start and capture; frame drops are Chromium pipeline counters.",
+    ...(frameDropDiagnostics && { frameDropDiagnostics: "Opt-in per-frame counter reads, bounded brackets for increases. The terminal counter can include changes after the last in-window frame callback." }),
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
-function installFrameProbe({ sustained4kMs, observationMs, live }) {
+function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }) {
   // Record when the real Start control becomes actionable, before the harness
   // sets playback options or asks Chromium to expose loopback ICE candidates.
   const readyObserver = new MutationObserver(() => {
@@ -149,6 +153,7 @@ function installFrameProbe({ sustained4kMs, observationMs, live }) {
     const startEpochMs = performance.timeOrigin + start;
     const visibilityAtClick = sampleVisibility(video, startControl);
     const bounds = live ? window.playbackQualificationBounds : null;
+    const dropWitness = diagnoseDrops ? window.createPlaybackFrameDrops?.(video, startEpochMs, bounds?.cutoffEpochMs) : null;
     const liveLagSamples = [];
     let visibleThroughout = document.visibilityState === "visible";
     let previousFrameEpochMs = null, liveFourKMs = 0, lastLagEpochMs = -Infinity, targetLatencyMs = null;
@@ -186,8 +191,10 @@ function installFrameProbe({ sustained4kMs, observationMs, live }) {
         : { horizonMs: observationMs, coveredMs: observedUs / 1000, fourKMs: observed4kUs / 1000 },
       liveReport: () => ({ firstFrameEpochMs,
         captureEpochMs: performance.timeOrigin + performance.now(), liveLagSamples, targetLatencyMs, visibleThroughout }),
+      ...(dropWitness && { frameDrops: dropWitness.snapshot }),
     };
     const frame = (now, metadata) => {
+      dropWitness?.observe(now, metadata);
       const { width, height, mediaTime } = metadata;
       const atEpochMs = bounds ? performance.timeOrigin + now : null;
       if (!firstFrame) {
@@ -418,7 +425,8 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     await page.route(origin + "/client.js", route => route.fulfill({ contentType: "text/javascript", body }));
     await page.addInitScript(config => { window.playbackQualificationNovageConfig = config; }, { tracker, upload: live.upload, objects });
   }
-  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live) });
+  if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops);
+  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live), diagnoseDrops: frameDropDiagnostics });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
@@ -451,8 +459,10 @@ async function captureViewer(viewer) {
     const consumedMediaBytes = player.fragments.length === player.fragmentsLoaded
       ? player.fragments.filter(fragment => fragment.mediaType === "main").reduce((sum, fragment) => sum + fragment.size, 0)
       : null;
+    const frames = window.playbackQualification?.snapshot() ?? {};
     return {
-      ...(window.playbackQualification?.snapshot() ?? {}), visibility: window.playbackQualification?.visibility(),
+      ...frames, visibility: window.playbackQualification?.visibility(),
+      ...(window.playbackQualification?.frameDrops && { frameDropDiagnostics: window.playbackQualification.frameDrops(frames.droppedFrames) }),
       navigation: window.playbackQualificationNavigation,
       fourKWindow: window.playbackQualification?.fourKWindow(),
       ...(live ? window.playbackQualification?.liveReport() : {}),
@@ -473,7 +483,9 @@ async function captureViewer(viewer) {
       ...(window.playbackQualificationNovage && { novage: window.playbackQualificationNovage.snapshot() }),
     };
   }, Boolean(viewer.live));
-  return { role: viewer.role, ...playback, ...viewer.http?.(playback?.startEpochMs), ...(viewer.injection ? { firstReadInjection: { ...viewer.injection } } : {}),
+  return { role: viewer.role, ...playback,
+    ...(frameDropDiagnostics && !playback?.frameDropDiagnostics && { frameDropDiagnostics: null }),
+    ...viewer.http?.(playback?.startEpochMs), ...(viewer.injection ? { firstReadInjection: { ...viewer.injection } } : {}),
     pageErrors: viewer.pageErrors ?? [] };
 }
 
