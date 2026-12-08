@@ -15,6 +15,7 @@ import { createNativeObjectSeeder, fetchNativeObject, validateNativeDescriptor }
 import { sha256Hex } from "../src/object-transfer.mjs";
 import { startLocalRelay } from "./support/local-relay.mjs";
 import { startNativeTestInfrastructure } from "./support/native-fixture.mjs";
+import { checkNativeCliOriginFallback } from "./support/native-cli-origin.mjs";
 import { NativeDhtTransport } from "../src/native-dht-transport.mjs";
 import { RelaySwarmSession } from "../src/relay-session.mjs";
 
@@ -190,6 +191,14 @@ test("native installed client discovers cached presence, transfers in a separate
     await assert.rejects(promisify(execFile)(process.execPath, args, { timeout: 15000 }));
     assert.deepEqual(await readFile(output), context.bytes);
   } finally { await seeder?.close(); await context.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("the native CLI on Node-API 9 uses only verified origin fallback", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "relayswarm-legacy-native-cli-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const napi9 = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process.versions, "napi", { value: "9" });');
+  await checkNativeCliOriginFallback(directory, args => promisify(execFile)(process.execPath,
+    ["--import", napi9, "scripts/native-client.mjs", ...args], { timeout: 5000 }));
 });
 
 test("a relay that accepts but never answers does not spend the native peer deadline", { timeout: 20000 }, async () => {
