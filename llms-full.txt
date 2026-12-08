@@ -9017,8 +9017,10 @@ HTTP `.ts` segment URLs. It sets a 60 ms minimum response latency and an
 aggregate download cap of 8,000,000 bytes/s on matching requests. Playlists,
 commitments, relays and WebRTC keep their normal timing. Each viewer's room
 capture checks the applied rule and records headers, first data and completion
-times for its largest completed media body. Each origin-only viewer provides
-a throughput sample even when a peer-assisted viewer uses mostly peers. Read
+times for its largest completed media body. Each origin-only viewer records
+a pacing `witness` from a completed response with at least 500,000 bytes after
+the first data event. The delayed-first-read regime requires a witness from a
+different media object so the injected hold stays outside the latency check. Read
 each profile's receipt separately when comparing playback and byte outcomes.
 The HTTP rule models a slower origin on loopback.
 
