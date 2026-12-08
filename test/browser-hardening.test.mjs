@@ -10650,17 +10650,19 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     }
   }
   const callbackPause = { armed: false, calls: 0, startedAtMs: null, finishedAtMs: null };
+  const calls = { success: 0, error: 0, abort: 0, timeout: 0 };
+  let beforeDemandLoadAtMs = null, preparedKeyUsedAtMs = null;
   const observed = [];
-  f = await settle(multiFixture(t, { size, OriginLoader: HttpLoader, holders: [{ Channel: PacedPeer }],
-    traceRequests: 4096, onPeerDelivery: row => observed.push(row),
-    ...(forceScopeExpiry ? { beforeCommitment: () => {
-      if (!callbackPause.armed) return;
-      callbackPause.armed = false; callbackPause.calls++; callbackPause.startedAtMs = performance.now();
-      while (performance.now() - callbackPause.startedAtMs < 30) {} // Actual synchronous callback work; no clock/timer changes.
-      callbackPause.finishedAtMs = performance.now();
-    } } : {}),
-    swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, maxPeerWaitMs: 2500, ...workerOptions } }));
   try {
+    f = await settle(multiFixture(t, { size, OriginLoader: HttpLoader, holders: [{ Channel: PacedPeer }],
+      traceRequests: 4096, onPeerDelivery: row => observed.push(row),
+      ...(forceScopeExpiry ? { beforeCommitment: () => {
+        if (!callbackPause.armed) return;
+        callbackPause.armed = false; callbackPause.calls++; callbackPause.startedAtMs = performance.now();
+        while (performance.now() - callbackPause.startedAtMs < 30) {} // Actual synchronous callback work; no clock/timer changes.
+        callbackPause.finishedAtMs = performance.now();
+      } } : {}),
+      swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, maxPeerWaitMs: 2500, ...workerOptions } }));
     if (worker) await wait(() => f.swarm.metrics().core.transferWorker.state === 'ready');
     const ctx = { url, responseType: 'arraybuffer', frag: { ...multiContext.frag, url,
       baseurl: new URL('index.m3u8', url).href, start: 10, duration: 2 } };
@@ -10683,11 +10685,23 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     const authority = { media: f.hls.media, buffered: f.hls.media.buffered, frag: ctx.frag,
       start: ctx.frag.start, duration: ctx.frag.duration, pc: f.connections[0], channel: f.channels[0] };
     if (forceSetupExpiry) bridge.workers[0].holdNew = true;
-    if (forceScopeExpiry) callbackPause.armed = true;
-    const calls = { success: 0, error: 0, abort: 0, timeout: 0 };
-    if (logical) demandAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
+    if (forceScopeExpiry) {
+      // Stage the fixture's exact key so Web Crypto queueing cannot pre-empt
+      // the real callback pause this cell is meant to exercise.
+      const subtle = globalThis.crypto.subtle, digest = subtle.digest.bind(subtle);
+      const keyInput = Buffer.from(`${base.swarmId}\n${new URL(ctx.url).pathname}`);
+      const preparedKey = await digest('SHA-256', keyInput);
+      assert.equal(Buffer.from(preparedKey).toString('hex'), f.key);
+      const stagedDigest = t.mock.method(subtle, 'digest', (algorithm, input) => {
+        if (algorithm !== 'SHA-256' || !(input instanceof Uint8Array) || Buffer.compare(input, keyInput) !== 0) return digest(algorithm, input);
+        preparedKeyUsedAtMs = performance.now();
+        stagedDigest.mock.restore();
+        return Promise.resolve(preparedKey);
+      });
+      callbackPause.armed = true;
+    }
+    if (logical || forceScopeExpiry) demandAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
     const demandLoader = new f.hls.config.fLoader(f.hlsConfig);
-    let beforeDemandLoadAtMs;
     const response = new Promise((resolve, reject) => {
       const callbacks = {
         onSuccess: value => { calls.success++; resolve(new Uint8Array(value.data)); },
@@ -10760,7 +10774,12 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
     const mixedLoad = trace.rows.filter(row => row.k === 'mixedScope' && row.reason === 'entry').at(-1)?.load;
     const diagnosticRows = trace.rows.filter(row => row.load === mixedLoad &&
       ['load', 'mixedScope', 'xfer', 'xferFinish', 'request', 'origin', 'originStart', 'originProgress', 'originTerminal'].includes(row.k));
-    if (forceScopeExpiry) { assert.equal(callbackPause.calls, 1); assert(callbackPause.finishedAtMs - callbackPause.startedAtMs >= 30); }
+    if (forceScopeExpiry) {
+      assert.equal(callbackPause.calls, 1);
+      assert(callbackPause.finishedAtMs - callbackPause.startedAtMs >= 30);
+      assert(Number.isFinite(preparedKeyUsedAtMs) && preparedKeyUsedAtMs >= beforeDemandLoadAtMs && preparedKeyUsedAtMs <= callbackPause.startedAtMs,
+        'the genuine load used the staged key before entering the callback');
+    }
     if (requests.filter(row => !row.range).length !== 1) {
       // The logical twin holds setup until the first origin invocation, so a
       // whole fallback there is a failure, not an accepted decline.
@@ -10902,6 +10921,20 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       configuredPeerBytesPerSecond: .3 * 1024 * 1024, configuredOriginBytesPerSecond: 3 * 1024 * 1024 }));
     assert.equal(observed.reduce((sum, row) => sum + row.bytes, 0), peer);
     assert.equal(metrics.segments.zeroBudgetPeerRaceWins, 0, 'mixed delivery is not a peer-only whole-object race');
+  } catch (error) {
+    if (forceScopeExpiry) {
+      const trace = f?.swarm.trace();
+      const demandLoad = demandAfterLoad === null ? null : trace?.rows.find(row => row.k === 'load' && row.load > demandAfterLoad)?.load;
+      const demandRows = Number.isFinite(demandLoad) ? trace.rows.filter(row => row.load === demandLoad) : [];
+      t.diagnostic(JSON.stringify({ fixture: 'buffered-mixed-real-pause-failure', callbackPause, preparedKeyUsedAtMs, beforeDemandLoadAtMs, calls,
+        demandLoad: demandLoad ?? null, traceDropped: trace?.dropped ?? null, demandRowsOmitted: Math.max(0, demandRows.length - 24),
+        trace: demandRows.slice(0, 24).map(({ k, at, ms, reason, op, leg, outcome, ranged, setupRemainingMs }) =>
+          ({ k, at, ms, reason, op, leg, outcome, ranged, setupRemainingMs })),
+        requests: requests.slice(-4).map(({ range, status, sent, complete }) => ({ ranged: Boolean(range), status, sent, complete })),
+        origin: received.slice(-4).map(({ range, status, bytes, complete, sdkEnteredAtMs, invokedAtMs, invocationProbe }) =>
+          ({ ranged: Boolean(range), status, bytes, complete, sdkEnteredAtMs, invokedAtMs, invocationProbe })) }));
+    }
+    throw error;
   } finally { try { if (f) await settle(f.close()); } finally { timers?.restore(); clock?.restore(); } }
 });
 

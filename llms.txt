@@ -300,7 +300,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 
 - [Core signature budget](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-SIGNATURE-BUDGET.md): Dated compressed asset and actual Chrome verification measurements; an isolated prototype, with no production verifier change.
 - [Playback qualification and hot-path performance](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md): Paired 4K playback with an optional absolute UHD floor, page readiness, JavaScript body sizes, video visibility and whole-room HTTP media-body measurements, real-clock setup procedures, field acceptance criteria and dated in-memory benchmarks.
-- [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md): Tag-gated release attachment, committed native build inputs, source and package version verification, and the local-path Swift package.
+- [Release packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md): Tag-gated release attachment, committed native build inputs, source and package version verification, Apple and Android artefact verification, the local-path Swift package and clean JavaScript installs on Node 24 and 22.13.0.
 
 - [Full documentation context](https://raw.githubusercontent.com/forgesworn/relayswarm/main/llms-full.txt): Generated maintained guides with absolute links; larger than the index.
 - [Landscape](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/LANDSCAPE.md): Primary-source comparison with other rendezvous/media projects.

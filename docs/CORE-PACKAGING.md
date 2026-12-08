@@ -12,18 +12,20 @@ when explicitly dispatched with `core_packages: true`. Ordinary branch pushes
 and pull requests do not run the release-packaging jobs. Their existing
 validation jobs retain their normal behaviour.
 
-The packaging-only dispatch skips the ordinary test matrix, builds Apple and
-Android artefacts, uploads them to Actions and verifies their checksums and
-source commit. Build/download jobs have read-only repository permission.
+The packaging-only dispatch skips the ordinary test matrix, builds Apple,
+Android and JavaScript artefacts, and uploads the checked files to Actions.
+The native verifier checks checksums and source commit for both platforms.
+Build/download jobs have read-only repository permission.
 The attachment job requires **both** a tag-push event and the caller's publish
 flag; a dispatch cannot attach assets, including when dispatched at a tag.
 
 On a tag push, attachment requires an already existing GitHub release for that
 tag. It fails if the release does not exist, and never creates one. Uploads
-omit `--clobber`, so existing release assets are not replaced. Both platforms
-must build and pass the combined verification before attachment. The caller
-grants write permission only to the reusable workflow; only its attachment
-job uses that permission.
+omit `--clobber`, so existing release assets are not replaced. Native attachment
+waits for Apple and Android to pass combined verification and for the clean
+JavaScript consumer checks on both Node versions. The caller grants write
+permission only to the reusable workflow; only its attachment job uses that
+permission.
 
 ## Dry run
 
@@ -91,9 +93,21 @@ no native WebRTC adapter, client application or transport dependency.
 
 ## JavaScript and WASM downloads
 
-From a clean release commit after `npm ci`, run `npm run release:build`.
-It checks the committed WASM source stamp, audits the npm package file list,
-bundles the browser loader without external imports and writes the tarball,
-separate module, source metadata and `SHA256SUMS` under `artifacts/release`.
-It creates no tag or release. Verify fresh consumption before uploading those
-files to the same release as the source-matched native assets.
+The packaging workflow builds these downloads from a clean commit with Node
+24. It checks the committed WASM source stamp, audits the npm package file
+list, bundles the browser loader without external imports and writes the
+tarball, separate modules, source metadata and `SHA256SUMS` under
+`artifacts/release`. For a local build, run `npm ci` and `npm run release:build`.
+
+On macOS, the workflow installs the same checksum-verified tarball in a clean
+npm project under Node 24 and another under Node 22.13.0. The installed CLI
+must fetch and verify peer bytes without contacting the origin on Node 24.
+On Node 22.13.0 it must verify the trusted HTTP fallback, reject corrupt bytes
+and decline a peer-only request without opening a relay connection. The logs
+record the tarball digest, package and source version, runtime and resolved
+native dependencies. For a local check, run `node test/native-package-consumer.mjs peer`
+with Node 24 and `node test/native-package-consumer.mjs legacy` with Node 22.13.0.
+
+When attaching the JavaScript downloads to an existing release, use the
+`relayswarm-javascript` Actions artefact from the exact tag commit and verify
+its `SHA256SUMS` before upload. JavaScript attachment is manual.

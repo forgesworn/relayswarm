@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { WebSocket } from "ws";
-import { NativeDhtTransport, NATIVE_TRANSPORT } from "./native-dht-transport.mjs";
+import { NativeDhtTransport, NATIVE_RUNTIME_ERROR, NATIVE_TRANSPORT } from "./native-dht-transport.mjs";
 import { DEFAULT_MAX_OBJECT_BYTES, requestObject, serveAuthorizedObject, sha256Hex } from "./object-transfer.mjs";
 import { RelayPool, RelaySwarmSession } from "./relay-session.mjs";
 
@@ -155,7 +155,10 @@ export async function fetchNativeObject(input, { bootstrap, signal, peerTimeoutM
     bytes = await peerObject(descriptor, { bootstrap, signal: peerSignal, peerTimeoutMs, WebSocketImpl, maxObjectBytes }); source = NATIVE_TRANSPORT;
   } catch (error) {
     checkDeadline();
-    if (!descriptor.originUrl) throw new Error("Native peer attempt failed and no trusted origin fallback is configured.", { cause: error });
+    if (!descriptor.originUrl) {
+      if (error?.code === NATIVE_RUNTIME_ERROR) throw error;
+      throw new Error("Native peer attempt failed and no trusted origin fallback is configured.", { cause: error });
+    }
     bytes = await originObject(descriptor, { signal: overall, fetchImpl }); source = new URL(descriptor.originUrl).protocol === "https:" ? "https-origin" : "http-loopback-origin";
   }
   checkDeadline();

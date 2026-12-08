@@ -6298,9 +6298,13 @@ The current source additionally supplies `relayswarm-native` and the
 `relayswarm/native-client` API. It requires an independently trusted digest,
 size, seeder allowlist and explicit endpoint policy. A bounded native attempt
 precedes HTTPS fallback; redirects, excess bytes and wrong digests are refused.
-Cancellation stops rather than starting fallback. The executable creates a
-new verified output atomically and requires installed Node. The original PoC
-journey described above retains its original behaviour. See
+Cancellation stops rather than starting fallback. The executable requires
+installed Node and creates new verified output atomically.
+
+HyperDHT requires Node-API 10, available from Node 22.14 in the 22 series
+and in Node 24. On Node 22.13 the installed receiver can still verify objects
+from a trusted origin. Peer-only requests and seeders report the runtime
+requirement before loading the native addon. See
 [production features](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-FEATURES.md#installed-native-client) and
 [API](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/API.md#installed-native-client).
 
@@ -8279,18 +8283,20 @@ when explicitly dispatched with `core_packages: true`. Ordinary branch pushes
 and pull requests do not run the release-packaging jobs. Their existing
 validation jobs retain their normal behaviour.
 
-The packaging-only dispatch skips the ordinary test matrix, builds Apple and
-Android artefacts, uploads them to Actions and verifies their checksums and
-source commit. Build/download jobs have read-only repository permission.
+The packaging-only dispatch skips the ordinary test matrix, builds Apple,
+Android and JavaScript artefacts, and uploads the checked files to Actions.
+The native verifier checks checksums and source commit for both platforms.
+Build/download jobs have read-only repository permission.
 The attachment job requires **both** a tag-push event and the caller's publish
 flag; a dispatch cannot attach assets, including when dispatched at a tag.
 
 On a tag push, attachment requires an already existing GitHub release for that
 tag. It fails if the release does not exist, and never creates one. Uploads
-omit `--clobber`, so existing release assets are not replaced. Both platforms
-must build and pass the combined verification before attachment. The caller
-grants write permission only to the reusable workflow; only its attachment
-job uses that permission.
+omit `--clobber`, so existing release assets are not replaced. Native attachment
+waits for Apple and Android to pass combined verification and for the clean
+JavaScript consumer checks on both Node versions. The caller grants write
+permission only to the reusable workflow; only its attachment job uses that
+permission.
 
 ## Dry run
 
@@ -8358,12 +8364,24 @@ no native WebRTC adapter, client application or transport dependency.
 
 ## JavaScript and WASM downloads
 
-From a clean release commit after `npm ci`, run `npm run release:build`.
-It checks the committed WASM source stamp, audits the npm package file list,
-bundles the browser loader without external imports and writes the tarball,
-separate module, source metadata and `SHA256SUMS` under `artifacts/release`.
-It creates no tag or release. Verify fresh consumption before uploading those
-files to the same release as the source-matched native assets.
+The packaging workflow builds these downloads from a clean commit with Node
+24. It checks the committed WASM source stamp, audits the npm package file
+list, bundles the browser loader without external imports and writes the
+tarball, separate modules, source metadata and `SHA256SUMS` under
+`artifacts/release`. For a local build, run `npm ci` and `npm run release:build`.
+
+On macOS, the workflow installs the same checksum-verified tarball in a clean
+npm project under Node 24 and another under Node 22.13.0. The installed CLI
+must fetch and verify peer bytes without contacting the origin on Node 24.
+On Node 22.13.0 it must verify the trusted HTTP fallback, reject corrupt bytes
+and decline a peer-only request without opening a relay connection. The logs
+record the tarball digest, package and source version, runtime and resolved
+native dependencies. For a local check, run `node test/native-package-consumer.mjs peer`
+with Node 24 and `node test/native-package-consumer.mjs legacy` with Node 22.13.0.
+
+When attaching the JavaScript downloads to an existing release, use the
+`relayswarm-javascript` Actions artefact from the exact tag commit and verify
+its `SHA256SUMS` before upload. JavaScript attachment is manual.
 
 ---
 
@@ -9659,6 +9677,11 @@ origin. A bounded HyperDHT/Noise attempt precedes automatic verified HTTP
 fallback. Redirects are refused. Exact size and SHA-256 are checked before
 bytes are returned or a new output file is published. Cancellation does not
 start fallback, and existing output files are never replaced.
+
+The HyperDHT transport requires Node-API 10. On Node 22.13, a receiver
+with a trusted origin URL can still use verified HTTP fallback. Seeders and
+peer-only requests require a runtime with Node-API 10, such as Node 22.14 or
+Node 24.
 
 Connections require the expected Noise key and acknowledged handshake writes
 within one connection deadline. Final completion checks the absolute transfer
