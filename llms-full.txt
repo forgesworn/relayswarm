@@ -9403,6 +9403,17 @@ The offset therefore saved 65,536 HTTP body bytes in three of six pairs and
 zero in three. Across all six pairs that was 196,608 of 11,863,392 room HTTP
 body bytes (1.7%), or 196,608 of 3,823,392 audience HTTP body bytes (5.1%).
 
+The hosted 10 Mbit/s profile ran two pairs on Ubuntu with Chrome
+159.0.8154.58 and fixture revision `c506994`. Both simultaneous demands
+waited for the matching HAVE and accepted the same 65,536-byte peer piece as
+the two delayed demands. Every room used 604,464 audience HTTP body bytes and
+1,944,464 room HTTP body bytes. The offset saved zero bytes in each pair.
+Measured from each arm's own demand, the delayed loads took 64–65 ms and the
+simultaneous loads took 715–719 ms. Each donor shaper saw 73,192–74,248 bytes
+during the observed demand window, with zero drops. The receipts show the
+expected direct UDP path and clean namespace teardown for all four rooms.
+[Hosted receipt](https://github.com/forgesworn/relayswarm/actions/runs/48189459521/artifacts/16230642155)
+
 ## Changes and measurements
 
 ### Peer links and the WebAssembly boundary
