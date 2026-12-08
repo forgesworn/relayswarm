@@ -146,7 +146,7 @@ function installFrameProbe({ sustained4kMs, observationMs, live }) {
         visibleThroughout = false;
       }
     });
-    let firstFrame = null, timeTo4kMs = null, timeToSustained4kMs = null;
+    let firstFrame = null, firstFrameEpochMs = null, timeTo4kMs = null, timeToSustained4kMs = null;
     let previousMediaTime = null, previous4k = false, fourKRunMs = 0, fourKMediaMs = 0, elapsedMediaMs = 0;
     // Score in whole microseconds so the same media interval has the same weight in every arm.
     const observationUs = observationMs * 1000;
@@ -173,12 +173,16 @@ function installFrameProbe({ sustained4kMs, observationMs, live }) {
       fourKWindow: () => bounds
         ? { horizonMs: observationMs, coveredMs: observationMs, fourKMs: liveFourKMs }
         : { horizonMs: observationMs, coveredMs: observedUs / 1000, fourKMs: observed4kUs / 1000 },
-      liveReport: () => ({ firstFrameEpochMs: firstFrame ? startEpochMs + firstFrame.atMs : null,
+      liveReport: () => ({ firstFrameEpochMs,
         captureEpochMs: performance.timeOrigin + performance.now(), liveLagSamples, targetLatencyMs, visibleThroughout }),
     };
     const frame = (now, metadata) => {
       const { width, height, mediaTime } = metadata;
-      if (!firstFrame) firstFrame = { atMs: now - start, width, height, mediaTime };
+      const atEpochMs = bounds ? performance.timeOrigin + now : null;
+      if (!firstFrame) {
+        firstFrame = { atMs: now - start, width, height, mediaTime };
+        firstFrameEpochMs = atEpochMs;
+      }
       if (waitingSince !== null) {
         stalledMs += Math.max(0, now - waitingSince);
         waitingSince = null;
@@ -186,7 +190,6 @@ function installFrameProbe({ sustained4kMs, observationMs, live }) {
       presentedFrames = metadata.presentedFrames;
       const is4k = width >= 3840 && height >= 2160;
       if (bounds) {
-        const atEpochMs = performance.timeOrigin + now;
         const visible = document.visibilityState === "visible";
         // Startup and visible frame gaps longer than 150 ms earn no UHD credit.
         if (visible && previousFrameEpochMs !== null && atEpochMs - previousFrameEpochMs <= 150 && is4k && previous4k) {

@@ -7,6 +7,7 @@ const MIN_4K_SHARE = 0.9;
 const LAG_SAMPLE_MS = 1000;
 const MAX_SAMPLE_GAP_MS = 1500;
 const MIN_LAG_CONTRAST_MS = 2000;
+const EPOCH_ROUNDING_MS = 0.001;
 const nonnegative = value => Number.isFinite(value) && value >= 0;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const pass = ok => ok ? "pass" : "fail";
@@ -36,7 +37,8 @@ function scoreLag(samples, start, end, publicationEpochMs) {
   if (samples.length < minimumSamples || samples[0]?.atEpochMs - start > MAX_SAMPLE_GAP_MS ||
       end - samples.at(-1)?.atEpochMs > MAX_SAMPLE_GAP_MS) return null;
   if (!samples.every((sample, index) => {
-    if (!Number.isFinite(sample?.atEpochMs) || sample.atEpochMs < start || sample.atEpochMs > end ||
+    if (!Number.isFinite(sample?.atEpochMs) || sample.atEpochMs < publicationEpochMs ||
+        start - sample.atEpochMs > EPOCH_ROUNDING_MS || sample.atEpochMs > end ||
         !Number.isFinite(sample.latencyMs) || sample.latencyMs <= 0) return false;
     const gap = index ? sample.atEpochMs - samples[index - 1].atEpochMs : LAG_SAMPLE_MS;
     return gap >= LAG_SAMPLE_MS / 2 && gap <= MAX_SAMPLE_GAP_MS;
@@ -55,7 +57,7 @@ function readViewer(viewer, start, end, observationMs, expectedTarget, segmentMs
   const possibleFourKMs = frameSeen ? Math.max(0, end - lagStart) : 0;
   // Epoch conversion and the wall-time score can round at different boundaries.
   const fourKShare = horizonMs === observationMs && coveredMs === observationMs && nonnegative(fourKMs) &&
-      fourKMs <= observationMs && fourKMs <= possibleFourKMs + 0.001 && (frameSeen || fourKMs === 0)
+      fourKMs <= observationMs && fourKMs <= possibleFourKMs + EPOCH_ROUNDING_MS && (frameSeen || fourKMs === 0)
     ? fourKMs / observationMs : null;
   const visible = sampleVisibility(viewer.visibility);
   const counts = [stalls, droppedFrames, fatalErrors];
@@ -85,7 +87,7 @@ function publicationPhase(publication, end, observationMs) {
   if (!timeline.every((row, index) => {
     if (!count(row?.publishedSegments) || row.publishedSegments === 0 || !count(row.firstSequence) || !count(row.lastSequence) ||
         row.firstSequence > row.lastSequence || !Number.isFinite(row.atEpochMs) || row.atEpochMs > end || !nonnegative(row.driftMs) ||
-        Math.abs(row.atEpochMs - publicationEpochMs - index * segmentMs - row.driftMs) > 0.001) return false;
+        Math.abs(row.atEpochMs - publicationEpochMs - index * segmentMs - row.driftMs) > EPOCH_ROUNDING_MS) return false;
     if (!index) return true;
     const prior = timeline[index - 1];
     return row.atEpochMs > prior.atEpochMs && row.publishedSegments === prior.publishedSegments + 1 &&

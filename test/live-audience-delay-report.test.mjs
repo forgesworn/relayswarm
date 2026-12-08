@@ -123,6 +123,16 @@ test("requires observed lag separation and rejects gaps, window borrowing and a 
   assert.equal(lag().status, "fail");
 });
 
+test("does not lose a live-lag series to epoch rounding at the first frame", () => {
+  const input = receipt();
+  const viewer = input.trials[0].viewers[0];
+  viewer.liveLagSamples.unshift({ atEpochMs: viewer.firstFrameEpochMs - 0.000244140625, latencyMs: 8000 });
+  const lag = () => summarizeLiveAudienceDelay(input).pairs[0].lag.status;
+  assert.equal(lag(), "pass");
+  viewer.liveLagSamples[0].atEpochMs = viewer.firstFrameEpochMs - 0.01;
+  assert.equal(lag(), "incomplete");
+});
+
 test("retains failed, missing and duplicate arms without choosing a retry", () => {
   const input = receipt(2);
   const [control1, candidate1, control2] = input.trials;
