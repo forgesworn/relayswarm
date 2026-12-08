@@ -9141,6 +9141,14 @@ The 30-second window starts at fixture publication, so startup time earns no
 reservations are reported separately. The loopback measurement covers two
 viewers and excludes TURN, internet paths and provider costs.
 
+Version 2 receipts also compare the origin bodies for media objects accepted
+in both arms by the same viewer role before the shared cutoff. An object must
+match the encoded rendition, sequence and size. The remaining body bytes
+include work for objects unique to an arm and requests for unaccepted
+objects. Read both the matched and whole-room deltas. A lower matched total
+can coexist with higher traffic overall when the delayed player fetches more
+media. Version 1 receipts carry only the whole-room comparison.
+
 ## Changes and measurements
 
 ### Peer links and the WebAssembly boundary
