@@ -21,7 +21,7 @@ import {
   evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
 } from "./playback-qualification-report.mjs";
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
-import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
+import { installLiveAudienceHorizon, liveAudienceHorizonDemandLimit } from "./support/live-audience-horizon-probe.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { installPlaybackStartupTiming } from "./support/playback-startup-timing.mjs";
 import { buildNovageControl, fenceComparisonNetwork } from "./support/novage/comparison.mjs";
@@ -100,14 +100,15 @@ const liveBaselineSeconds = 8;
 const comparisonEngines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
 assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison].filter(Boolean).length <= 1, "Select one live measurement.");
 assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
-assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats <= SUSTAINED_LIVE_MAX_REPEATS && !startupDiagnostics),
-  "Sustained live comparison requires one or two calibrated live engine repetitions without startup diagnostics.");
+assert.ok(!sustained || (equalPeerEgress && !startupDiagnostics &&
+    ((liveEngineComparison && repeats <= SUSTAINED_LIVE_MAX_REPEATS) || (liveAudienceHorizon && repeats === 2))),
+  "Sustained live comparison requires one or two calibrated engine pairs, or two calibrated audience horizon pairs, without startup diagnostics.");
 assert.ok(!equalPeerEgress || ((liveEngineComparison || liveAudienceHorizon) && platform() === "linux"),
   "Equal peer egress requires a trusted Linux live engine or audience horizon comparison.");
 if (liveAudienceHorizon) {
-  assert.ok(equalPeerEgress && repeats >= 2 && !frameDropDiagnostics && observationMs === 30000 &&
+  assert.ok(equalPeerEgress && repeats >= 2 && !frameDropDiagnostics && observationMs === liveComparisonWindowMs &&
     values["warm-ahead"] === "off" && values["origin-media"] === "unpaced" && !values.headed && !values.regime && pairedCandidate === undefined,
-    "Live audience horizon requires calibrated peer egress, two or more repetitions, a 30-second window, stock headless playback and warm-ahead off.");
+    `Live audience horizon requires calibrated peer egress, at least two pairs, a ${liveComparisonWindowMs / 1000}-second window, stock headless playback and warm-ahead off.`);
 }
 if (liveAudienceDelay) {
   assert.ok(repeats >= 2 && observationMs === 30000 && values["warm-ahead"] === "off" &&
@@ -486,6 +487,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   if (startupDiagnostics) await page.addInitScript(installPlaybackStartupTiming);
   if (comparison?.horizon) await page.addInitScript(installLiveAudienceHorizon, {
     capAudience: comparison.horizon === "audience-6s" && role === "audience",
+    demandLimit: liveAudienceHorizonDemandLimit(observationMs),
   });
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live), diagnoseDrops: frameDropDiagnostics });
   const url = new URL(base);
@@ -529,7 +531,11 @@ async function captureViewer(viewer) {
       ...(live ? window.playbackQualification?.liveReport() : {}),
       ...(window.playbackQualificationStartupTiming && { startupTiming: window.playbackQualificationStartupTiming() }),
       ...(window.playbackQualificationAudienceHorizon && {
-        acquisitionHorizon: window.playbackQualificationAudienceHorizon(), uploadLimit: current?.uploadLimit ?? null,
+        acquisitionHorizon: {
+          ...window.playbackQualificationAudienceHorizon(),
+          priorPeerFirstSessions: report.sessions.filter(session => session.metrics.mode === "peer-first").length + report.retention.archivedSessions,
+        },
+        uploadLimit: current?.uploadLimit ?? null,
       }),
       engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
@@ -884,6 +890,7 @@ const liveRun = liveEngineComparison ? {
       acquisition: "Cutoff-bounded FRAG_LOADING playhead distance in the page clock. HAVE counts are first exact-key SDK eligibility decisions, including separately counted projection declines.",
     },
     plan: { profile: "equal-peer-egress", repeats, observationMs, engine: "relayswarm",
+      ...(sustained && { sustained }),
       arms: AUDIENCE_HORIZON_ARMS, targetLatencySeconds: { donor: 8, audience: 11 },
       bufferSeconds: { stock: { donor: [20, 30], audience: [20, 30] }, "audience-6s": { donor: [20, 30], audience: [6, 6] } },
       warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 },
