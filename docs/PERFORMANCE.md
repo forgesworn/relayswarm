@@ -202,6 +202,9 @@ viewers start together and the arm order reverses in the second repetition.
 npm run test:playback:qualification -- --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
 ```
 
+Use `--audience-delay` with the [two-build qualification command](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
+to run this same loopback comparison with stock and verified in-house FFmpeg.
+
 Read `live-audience-delay.json` in the run directory. `summary.execution`
 reports whether the harness captured the planned arms. `summary.comparison`
 reports achieved live lag, visible 4K share, stalls and drops, verified peer
@@ -228,6 +231,14 @@ seconds at the donor and eleven at the audience. The control keeps the
 player's configured 20/30-second forward buffer limits. The treatment sets
 both limits to six seconds at the audience only. Playback uses automatic
 rendition selection in each arm.
+
+Use `--audience-horizon` with the
+[two-build launcher](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds) to
+run two five-minute pairs in reversed order on each FFmpeg build. The
+longer run keeps up to 384 HLS demand events per viewer, requires a single
+peer-first session per viewer, and uses the SDK's cumulative HAVE counts
+across the full observation. The individual eligibility records retain the
+latest 64 decisions.
 
 Read `live-audience-horizon.json`. Harness execution and the comparison
 verdict are independent. A positive comparison needs more exact HAVEs at the
@@ -269,12 +280,11 @@ Select **frameDropDiagnostics** to add per-frame timing brackets around any
 increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
 per viewer and reports omitted brackets and changes after its last sample.
 
-For encoder qualification, run the same cases with stock FFmpeg and the
-in-house build. Give each run a separate results directory and pass the exact
-executable with `--ffmpeg /path/to/ffmpeg`. The receipt records the encoder's
-version line, executable SHA-256 and encoded media SHA-256. Each encoder
-gets a full plain HLS and RelaySwarm comparison on its own output. The public
-workflow uses Ubuntu's packaged FFmpeg.
+Use the [two-build qualification command](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
+to run both stock FFmpeg and the verified in-house build. Each build gets a
+full plain HLS and RelaySwarm comparison on its own output. The receipt records
+the encoder's version line, executable SHA-256 and encoded media SHA-256.
+The public workflow provides the stock control with Ubuntu's packaged FFmpeg.
 
 ## Changes and measurements
 

@@ -105,6 +105,50 @@ those opt-ins. An operator's origin-only policy stops uploading immediately.
 Local receipts retain failed control requests and bounded renewal observations;
 these timings do not identify the cause of a network timeout.
 
+## Qualify live playback with both FFmpeg builds
+
+Use a trusted, clean Linux checkout with Node, the repository dependencies,
+Chrome and jq. For the calibrated five-minute comparison, also install
+Python 3, iproute2, util-linux and iperf3 3.16 or later. Run as a normal user
+with non-interactive sudo for its network namespaces and traffic shaping.
+The command saves the calibration and Chrome routing smoke alongside the
+five-minute playback receipts. Supply an upstream FFmpeg executable and an in-house
+executable from the team's verified build. Both need libx264, AAC and HLS
+support. Keep the builds and their dependencies fixed throughout the run.
+Use a new results directory under ignored `artifacts/` or outside the checkout.
+
+```bash
+scripts/qualify-live-ffmpeg-builds.sh \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
+  artifacts/live-ffmpeg-qualification
+```
+
+The command runs two reversed-order five-minute comparisons per build.
+Pass an optional final `1` for one comparison per build. Each build encodes
+its own fixture and uses it for both playback engines. Both attempts run
+even if the first fails, and each leaves its own receipt. The command
+requires both strict playback and origin-savings verdicts to pass, the
+selected encoder hashes to match the receipts, and the same Chrome build
+throughout.
+
+To measure the effect of the extra three seconds themselves, add
+`--audience-delay` as the first argument and use a fresh results directory.
+This runs the two reversed-order, 30-second loopback pairs for each build,
+with the donor's target held at 8 seconds and the audience targeting 8 and
+11 seconds. It uses the same Chrome build for both encoders. The loopback run
+uses neither the calibrated peer-interface cap nor sudo. Each build saves a
+`live-audience-delay.json` receipt. The command succeeds only when both
+builds pass the existing delay comparison. A completed comparison that
+fails a playback or savings gate still leaves its receipt.
+
+For the sustained forward-buffer comparison, use `--audience-horizon` as
+the first argument and a fresh results directory. Both encoders run two
+reversed-order five-minute pairs under the calibrated cap, with 8-second
+donor and 11-second audience targets throughout. Each pair tests the stock
+buffer and a 6-second audience buffer with RelaySwarm. Each build saves
+`live-audience-horizon.json` with a separate verdict. The launcher requires
+both builds to pass and keeps complete receipts for failed comparisons.
+
 ## Publish your own media
 
 ```bash

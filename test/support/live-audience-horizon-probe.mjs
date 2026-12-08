@@ -1,7 +1,9 @@
+export const liveAudienceHorizonDemandLimit = observationMs => observationMs === 30_000 ? 96 : 384;
+
 // Serialised by Playwright and called by the existing qualification-only hook
 // before hls.js loads its source. Preserve stock ABR and the loader.
-export function installLiveAudienceHorizon({ capAudience }) {
-  const limit = 96, loads = [];
+export function installLiveAudienceHorizon({ capAudience, demandLimit }) {
+  const loads = [];
   let player, initial, mounts = 0, dropped = 0;
   const config = hls => ({ maxBufferLength: hls.config.maxBufferLength, maxMaxBufferLength: hls.config.maxMaxBufferLength,
     liveSyncDuration: hls.config.liveSyncDuration, autoLevelEnabled: hls.autoLevelEnabled, enableWorker: hls.config.enableWorker });
@@ -18,7 +20,7 @@ export function installLiveAudienceHorizon({ capAudience }) {
       const atEpochMs = performance.timeOrigin + performance.now();
       if (player !== hls || atEpochMs < publicationEpochMs || atEpochMs > cutoffEpochMs ||
           part || frag?.type !== "main" || !Number.isSafeInteger(frag.sn)) return;
-      if (loads.length >= limit) { dropped++; return; }
+      if (loads.length >= demandLimit) { dropped++; return; }
       const video = hls.media;
       const playing = video?.readyState >= 3 && !video.paused && !video.seeking;
       const currentTime = Number.isFinite(video?.currentTime) ? video.currentTime : null;

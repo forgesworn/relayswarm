@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
 import { SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
-import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
+import { installLiveAudienceHorizon, liveAudienceHorizonDemandLimit } from "./support/live-audience-horizon-probe.mjs";
 
 const WINDOW_MS = 30_000;
 const visible = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
@@ -154,22 +154,30 @@ function sustainedReceipt(repeats = 1) {
     originAudience.originBodyBytes += 4_000_000;
     return relayswarm.trial % 2 ? [origin, relayswarm] : [relayswarm, origin];
   });
-  const first = input.trials[0].publication.publicationEpochMs;
-  for (const [index, row] of input.trials.entries()) {
+  spaceSustainedArms(input.trials);
+  for (const row of input.trials) {
     const peerRoom = row.engine === "relayswarm";
-    const offsetMs = first + index * (SUSTAINED_LIVE_WINDOW_MS + 1000) - row.publication.publicationEpochMs;
-    row.publication.publicationEpochMs += offsetMs;
-    row.cutoffEpochMs += offsetMs;
-    for (const tick of row.publication.timeline) tick.atEpochMs += offsetMs;
     for (const viewer of row.viewers) {
       viewer.visibleThroughout = true;
-      viewer.firstFrameEpochMs += offsetMs;
-      for (const sample of viewer.liveLagSamples) sample.atEpochMs += offsetMs;
       if (!peerRoom) viewer.verifiedPeerBytes = 0;
     }
     row.egress = capReceipt(row, peerRoom);
   }
   return input;
+}
+
+function spaceSustainedArms(trials) {
+  const first = trials[0].publication.publicationEpochMs;
+  for (const [index, row] of trials.entries()) {
+    const offsetMs = first + index * (SUSTAINED_LIVE_WINDOW_MS + 1000) - row.publication.publicationEpochMs;
+    row.publication.publicationEpochMs += offsetMs;
+    row.cutoffEpochMs += offsetMs;
+    for (const tick of row.publication.timeline) tick.atEpochMs += offsetMs;
+    for (const viewer of row.viewers) {
+      viewer.firstFrameEpochMs += offsetMs;
+      for (const sample of viewer.liveLagSamples) sample.atEpochMs += offsetMs;
+    }
+  }
 }
 
 test("sustained engine comparison requires the complete capped pair and scores playback and savings separately", () => {
@@ -226,13 +234,20 @@ test("two sustained repeats require four serial arms in reversed order on one Ch
   assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
 });
 
-function horizonReceipt() {
-  const input = receiptWithMatchedMedia(2);
+function horizonReceipt(sustained = false) {
+  const input = receiptWithMatchedMedia(2, sustained ? SUSTAINED_LIVE_WINDOW_MS : WINDOW_MS);
   input.plan.profile = "equal-peer-egress";
-  input.trials = input.trials.filter(row => row.delaySeconds === 3).flatMap(stock => [stock, structuredClone(stock)]);
-  for (const [index, row] of input.trials.entries()) {
-    const treatment = (index % 2) === 1;
-    row.horizon = treatment ? "audience-6s" : "stock";
+  input.trials = input.trials.filter(row => row.delaySeconds === 3).flatMap(stock => {
+    const capped = { ...structuredClone(stock), horizon: "audience-6s" };
+    stock.horizon = "stock";
+    return sustained && stock.trial === 2 ? [capped, stock] : [stock, capped];
+  });
+  if (sustained) {
+    input.plan.sustained = true;
+    spaceSustainedArms(input.trials);
+  }
+  for (const row of input.trials) {
+    const treatment = row.horizon === "audience-6s";
     row.engine = "relayswarm";
     row.egress = capReceipt(row, true);
     for (const viewer of row.viewers) {
@@ -243,6 +258,7 @@ function horizonReceipt() {
       Object.assign(viewer, { mode: "peer-first", serving: !audience, uploadLimit: 1_250_000, warmAheadEnabled: false,
         core: "ready", steadyPeerWindow: false, visibleThroughout: true,
         acquisitionHorizon: { initial: { ...config }, terminal: { ...config }, mounts: 1, dropped: 0,
+          ...(sustained && { priorPeerFirstSessions: 0 }),
           loads: [{ atEpochMs: row.cutoffEpochMs - 1000, sequence: 5, level: 1, discontinuity: 0,
             playing: true, fragmentStart: 12, currentTime: cap ? 8 : 4 }] },
         peerTimeline: { eligibility: { dropped: 0, records: [{ reason, matchingHave: true }],
@@ -339,11 +355,64 @@ test("audience horizon treats capped-arm divergence and missing evidence separat
   assert.equal(score().comparison.status, "incomplete");
 });
 
+test("sustained audience horizon verifies reversed serial arms, one Chrome and retained demand", () => {
+  const input = horizonReceipt(true);
+  const score = () => summarizeLiveAudienceHorizon(input);
+  const [, , secondCapped, secondStock] = input.trials;
+  const [, audience] = secondCapped.viewers;
+  const probe = audience.acquisitionHorizon;
+  const [load] = probe.loads;
+  probe.loads = Array.from({ length: 120 }, (_, index) =>
+    ({ ...load, sequence: load.sequence + index, atEpochMs: load.atEpochMs - (119 - index) * 2000 }));
+  assert.deepEqual(score().execution, { ok: true, issues: [], expectedArms: 4, completeArms: 4 });
+  assert.equal(score().comparison.status, "pass");
+  probe.dropped = 1;
+  assert.equal(score().execution.ok, false);
+  probe.dropped = 0;
+  probe.priorPeerFirstSessions = 1;
+  assert.equal(score().execution.ok, false);
+  probe.priorPeerFirstSessions = 0;
+
+  for (const row of [secondCapped, secondStock]) row.egress.browserVersions = { donor: "159.0", audience: "159.0" };
+  assert.match(score().execution.issues.join("\n"), /different Chrome builds/u);
+  for (const row of [secondCapped, secondStock]) row.egress.browserVersions = { donor: "158.0", audience: "158.0" };
+  input.trials.splice(2, 2, secondStock, secondCapped);
+  assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+  input.trials.splice(2, 2, secondCapped, secondStock);
+  input.trials[1].cutoffEpochMs = secondCapped.publication.publicationEpochMs + 1;
+  assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+});
+
+test("audience horizon uses cumulative HAVE evidence when eligibility rows were evicted", () => {
+  const input = horizonReceipt(true);
+  const score = () => summarizeLiveAudienceHorizon(input);
+  const eligibility = input.trials[1].viewers[1].peerTimeline.eligibility;
+  const atEntry = { reason: "projected-late", matchingHave: true, projection: { stage: "entry" } };
+  const atCommitment = { ...atEntry, projection: { stage: "commitment" } };
+  Object.assign(eligibility, {
+    records: [atEntry, atCommitment, ...Array.from({ length: 62 }, () => ({ reason: "have-after-wait", matchingHave: true }))],
+    dropped: 65, counters: { "have-at-entry": 5, "have-after-wait": 120, "projected-late": 4 },
+    projectedLateWithHaveAtEntry: 2,
+  });
+  assert.equal(score().comparison.status, "pass");
+  assert.deepEqual(score().comparison.pairs[0].audience6s.acquisition.audience.have,
+    { decisionRows: 129, haveAtEntry: 5, haveAfterWait: 120, projectedLateWithHaveAtEntry: 2 });
+  assert.equal(score().comparison.pairs[0].entryHaveDecisions.delta, 7);
+  for (const invalid of [undefined, 0, 4]) {
+    eligibility.projectedLateWithHaveAtEntry = invalid;
+    assert.equal(score().comparison.status, "incomplete");
+  }
+  eligibility.projectedLateWithHaveAtEntry = 2;
+  eligibility.counters["have-after-wait"]--;
+  assert.equal(score().comparison.status, "incomplete");
+});
+
 test("audience horizon probe changes only the treatment buffer and omits post-cutoff demand", () => {
   for (const capAudience of [false, true]) {
     let now = 10, loading;
     const window = { playbackQualificationBounds: { publicationEpochMs: 1000, cutoffEpochMs: 1100 } };
-    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience },
+    const demandLimit = liveAudienceHorizonDemandLimit(WINDOW_MS);
+    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience, demandLimit },
       performance: { timeOrigin: 1000, now: () => now } });
     const hls = { config: { maxBufferLength: 20, maxMaxBufferLength: 30, liveSyncDuration: 11, unrelated: 7 },
       autoLevelEnabled: true, on: (_event, record) => { loading = record; } };

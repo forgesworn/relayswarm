@@ -5259,6 +5259,50 @@ those opt-ins. An operator's origin-only policy stops uploading immediately.
 Local receipts retain failed control requests and bounded renewal observations;
 these timings do not identify the cause of a network timeout.
 
+## Qualify live playback with both FFmpeg builds
+
+Use a trusted, clean Linux checkout with Node, the repository dependencies,
+Chrome and jq. For the calibrated five-minute comparison, also install
+Python 3, iproute2, util-linux and iperf3 3.16 or later. Run as a normal user
+with non-interactive sudo for its network namespaces and traffic shaping.
+The command saves the calibration and Chrome routing smoke alongside the
+five-minute playback receipts. Supply an upstream FFmpeg executable and an in-house
+executable from the team's verified build. Both need libx264, AAC and HLS
+support. Keep the builds and their dependencies fixed throughout the run.
+Use a new results directory under ignored `artifacts/` or outside the checkout.
+
+```bash
+scripts/qualify-live-ffmpeg-builds.sh \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
+  artifacts/live-ffmpeg-qualification
+```
+
+The command runs two reversed-order five-minute comparisons per build.
+Pass an optional final `1` for one comparison per build. Each build encodes
+its own fixture and uses it for both playback engines. Both attempts run
+even if the first fails, and each leaves its own receipt. The command
+requires both strict playback and origin-savings verdicts to pass, the
+selected encoder hashes to match the receipts, and the same Chrome build
+throughout.
+
+To measure the effect of the extra three seconds themselves, add
+`--audience-delay` as the first argument and use a fresh results directory.
+This runs the two reversed-order, 30-second loopback pairs for each build,
+with the donor's target held at 8 seconds and the audience targeting 8 and
+11 seconds. It uses the same Chrome build for both encoders. The loopback run
+uses neither the calibrated peer-interface cap nor sudo. Each build saves a
+`live-audience-delay.json` receipt. The command succeeds only when both
+builds pass the existing delay comparison. A completed comparison that
+fails a playback or savings gate still leaves its receipt.
+
+For the sustained forward-buffer comparison, use `--audience-horizon` as
+the first argument and a fresh results directory. Both encoders run two
+reversed-order five-minute pairs under the calibrated cap, with 8-second
+donor and 11-second audience targets throughout. Each pair tests the stock
+buffer and a 6-second audience buffer with RelaySwarm. Each build saves
+`live-audience-horizon.json` with a separate verdict. The launcher requires
+both builds to pass and keeps complete receipts for failed comparisons.
+
 ## Publish your own media
 
 ```bash
@@ -9256,6 +9300,9 @@ viewers start together and the arm order reverses in the second repetition.
 npm run test:playback:qualification -- --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
 ```
 
+Use `--audience-delay` with the [two-build qualification command](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
+to run this same loopback comparison with stock and verified in-house FFmpeg.
+
 Read `live-audience-delay.json` in the run directory. `summary.execution`
 reports whether the harness captured the planned arms. `summary.comparison`
 reports achieved live lag, visible 4K share, stalls and drops, verified peer
@@ -9282,6 +9329,14 @@ seconds at the donor and eleven at the audience. The control keeps the
 player's configured 20/30-second forward buffer limits. The treatment sets
 both limits to six seconds at the audience only. Playback uses automatic
 rendition selection in each arm.
+
+Use `--audience-horizon` with the
+[two-build launcher](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds) to
+run two five-minute pairs in reversed order on each FFmpeg build. The
+longer run keeps up to 384 HLS demand events per viewer, requires a single
+peer-first session per viewer, and uses the SDK's cumulative HAVE counts
+across the full observation. The individual eligibility records retain the
+latest 64 decisions.
 
 Read `live-audience-horizon.json`. Harness execution and the comparison
 verdict are independent. A positive comparison needs more exact HAVEs at the
@@ -9323,12 +9378,11 @@ Select **frameDropDiagnostics** to add per-frame timing brackets around any
 increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
 per viewer and reports omitted brackets and changes after its last sample.
 
-For encoder qualification, run the same cases with stock FFmpeg and the
-in-house build. Give each run a separate results directory and pass the exact
-executable with `--ffmpeg /path/to/ffmpeg`. The receipt records the encoder's
-version line, executable SHA-256 and encoded media SHA-256. Each encoder
-gets a full plain HLS and RelaySwarm comparison on its own output. The public
-workflow uses Ubuntu's packaged FFmpeg.
+Use the [two-build qualification command](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
+to run both stock FFmpeg and the verified in-house build. Each build gets a
+full plain HLS and RelaySwarm comparison on its own output. The receipt records
+the encoder's version line, executable SHA-256 and encoded media SHA-256.
+The public workflow provides the stock control with Ubuntu's packaged FFmpeg.
 
 ## Changes and measurements
 
