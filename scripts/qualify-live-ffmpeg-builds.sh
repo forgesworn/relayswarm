@@ -24,7 +24,7 @@ fi
 
 hash_binary() {
   local digest
-  digest=$(sha256sum < "$1")
+  digest=$(sha256sum < "$1") || return
   printf '%s\n' "${digest%% *}"
 }
 stock_sha=$(hash_binary "$stock")
@@ -36,8 +36,13 @@ fi
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 commit=$(git rev-parse HEAD)
-if [[ -n "$(git status --porcelain)" ]]; then
+source_status=$(git status --porcelain)
+if [[ -n "$source_status" ]]; then
   echo 'Use a clean source checkout for qualification.' >&2
+  exit 2
+fi
+if [[ "$results" == "$(pwd -P)/"* ]] && ! git check-ignore -q -- "$results/"; then
+  echo 'Choose a new results directory outside the checkout or under ignored artifacts/.' >&2
   exit 2
 fi
 mkdir -p -- "$(dirname -- "$results")"
@@ -52,16 +57,21 @@ jq -e '.ok' "$results/browser-smoke.json" >/dev/null
 
 run_build() {
   local label=$1 encoder=$2 digest=$3
-  local output="$results/$label" child_status=0
+  local output="$results/$label" child_status=0 actual_sha
   printf 'Running %s FFmpeg (%s)\n' "$label" "$digest" >&2
   node test/playback-qualification-browser.mjs --chrome "$chrome" --ffmpeg "$encoder" \
     --live-engine-comparison --sustained-live-comparison --equal-peer-egress \
     --repeats "$repeats" --observation-ms 300000 --warm-ahead off --resultsDir "$output" || child_status=$?
+  actual_sha=$(hash_binary "$encoder") || actual_sha=''
+  if [[ "$actual_sha" != "$digest" ]]; then
+    printf '%s FFmpeg changed or became unreadable during qualification.\n' "$label" >&2
+    return 1
+  fi
   if (( child_status != 0 )) || ! jq -e --arg commit "$commit" --arg digest "$digest" --argjson repeats "$repeats" '
-    .source == {commit: $commit, dirty: false} and
+    .kind == "relayswarm-live-engine-comparison" and .source == {commit: $commit, dirty: false} and
     .media.encoderBinarySha256 == $digest and
     .plan.sustained == true and .plan.profile == "equal-peer-egress" and .plan.repeats == $repeats and
-    .summary.execution.ok and .summary.sustainedOutcome == "pass"
+    .summary.execution.ok == true and .summary.sustainedOutcome == "pass"
   ' "$output/live-engine-comparison.json" >/dev/null; then
     printf '%s FFmpeg did not pass sustained qualification. Results are under %s\n' "$label" "$output" >&2
     return 1

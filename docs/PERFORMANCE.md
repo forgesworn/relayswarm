@@ -264,12 +264,11 @@ Select **frameDropDiagnostics** to add per-frame timing brackets around any
 increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
 per viewer and reports omitted brackets and changes after its last sample.
 
-For encoder qualification, run the same cases with stock FFmpeg and the
-in-house build. Give each run a separate results directory and pass the exact
-executable with `--ffmpeg /path/to/ffmpeg`. The receipt records the encoder's
-version line, executable SHA-256 and encoded media SHA-256. Each encoder
-gets a full plain HLS and RelaySwarm comparison on its own output. The public
-workflow uses Ubuntu's packaged FFmpeg.
+Use the [two-build qualification command](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
+to run both stock FFmpeg and the verified in-house build. Each build gets a
+full plain HLS and RelaySwarm comparison on its own output. The receipt records
+the encoder's version line, executable SHA-256 and encoded media SHA-256.
+The public workflow provides the stock control with Ubuntu's packaged FFmpeg.
 
 ## Changes and measurements
 

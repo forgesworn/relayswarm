@@ -107,12 +107,14 @@ these timings do not identify the cause of a network timeout.
 
 ## Qualify live playback with both FFmpeg builds
 
-Use a clean Linux checkout with Node, the repository dependencies, Chrome,
+Use a trusted, clean Linux checkout with Node, the repository dependencies, Chrome,
 Python 3, jq, iproute2, util-linux and iperf3 3.16 or later. Run as a normal
 user with non-interactive sudo for the network namespaces and traffic shaping.
 The command saves the link calibration and the Chrome routing smoke alongside
-both playback receipts. Supply distinct stock and in-house FFmpeg executables
-with the H.264 and AAC encoders used by the fixture.
+both playback receipts. Supply an upstream FFmpeg executable and an in-house
+executable from the team's verified build. Both need libx264, AAC and HLS
+support. Keep the builds and their dependencies fixed throughout the run.
+Use a new results directory under ignored `artifacts/` or outside the checkout.
 
 ```bash
 scripts/qualify-live-ffmpeg-builds.sh \
