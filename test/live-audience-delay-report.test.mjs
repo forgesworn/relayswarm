@@ -3,19 +3,19 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
-import { summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
+import { SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
 import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
 
 const WINDOW_MS = 30_000;
 const visible = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
 
-function receipt(repeats = 1) {
+function receipt(repeats = 1, observationMs = WINDOW_MS) {
   const trials = [];
   for (let trial = 1; trial <= repeats; trial++) {
     for (const delaySeconds of [0, 3]) {
       const publicationEpochMs = 1_800_000_000_000 + trial * 120_000 + delaySeconds * 20_000 + 0.125;
-      const cutoffEpochMs = publicationEpochMs + WINDOW_MS;
-      const timeline = Array.from({ length: 15 }, (_, index) => ({ atEpochMs: publicationEpochMs + index * 2000 + (index ? 20 : 0),
+      const cutoffEpochMs = publicationEpochMs + observationMs;
+      const timeline = Array.from({ length: observationMs / 2000 }, (_, index) => ({ atEpochMs: publicationEpochMs + index * 2000 + (index ? 20 : 0),
         publishedSegments: index + 8, firstSequence: Math.max(0, index - 4), lastSequence: index + 7, driftMs: index ? 20 : 0 }));
       trials.push({ trial, delaySeconds, failures: [], cutoffEpochMs,
         publication: { publicationEpochMs, publishedSegments: timeline.at(-1).publishedSegments, segmentMs: 2000, timeline, error: null, exhausted: false },
@@ -25,8 +25,8 @@ function receipt(repeats = 1) {
           return { role, targetLatencyMs, firstFrameMs: 400, firstFrameEpochMs: publicationEpochMs + 400,
             stalls: 0, stalledMs: 0, droppedFrames: 0, fatalErrors: 0,
             visibility: { atClick: { ...visible }, atCapture: { ...visible } },
-            fourKWindow: { horizonMs: WINDOW_MS, coveredMs: WINDOW_MS, fourKMs: 27_000 },
-            liveLagSamples: Array.from({ length: 30 }, (_, index) => ({ atEpochMs: publicationEpochMs + (index + 1) * 1000,
+            fourKWindow: { horizonMs: observationMs, coveredMs: observationMs, fourKMs: observationMs * 0.9 },
+            liveLagSamples: Array.from({ length: observationMs / 1000 }, (_, index) => ({ atEpochMs: publicationEpochMs + (index + 1) * 1000,
               latencyMs: targetLatencyMs + index })),
             verifiedPeerBytes: audience && delaySeconds === 3 ? 28_000_000 : 0,
             uploadedBytes: !audience && delaySeconds === 3 ? 31_000_000 : 0,
@@ -37,11 +37,11 @@ function receipt(repeats = 1) {
       });
     }
   }
-  return { v: 1, plan: { repeats, observationMs: WINDOW_MS }, trials, failures: [] };
+  return { v: 1, plan: { repeats, observationMs }, trials, failures: [] };
 }
 
-function receiptWithMatchedMedia(repeats = 1) {
-  const input = receipt(repeats);
+function receiptWithMatchedMedia(repeats = 1, observationMs = WINDOW_MS) {
+  const input = receipt(repeats, observationMs);
   input.v = 2;
   const objectSize = 6_000_000;
   input.media = { sha256: "a".repeat(64), objects: [[1, 4, objectSize], [1, 5, objectSize], [1, 6, objectSize]] };
@@ -141,6 +141,42 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   novage.delaySeconds = 3;
   novage.tracker.forwardedAnswers = 0;
   assert.equal(score().execution.ok, false);
+});
+
+test("sustained engine comparison requires the complete capped pair and scores playback and savings separately", () => {
+  const input = receiptWithMatchedMedia(1, SUSTAINED_LIVE_WINDOW_MS);
+  const [, relayswarm] = input.trials;
+  const origin = { ...structuredClone(relayswarm), engine: "origin" };
+  Object.assign(relayswarm, { engine: "relayswarm" });
+  input.plan = { ...input.plan, sustained: true, profile: "equal-peer-egress", engines: ["origin", "relayswarm"] };
+  input.trials = [origin, relayswarm];
+  for (const row of input.trials) for (const viewer of row.viewers) viewer.visibleThroughout = true;
+  origin.egress = capReceipt(origin, false);
+  relayswarm.egress = capReceipt(relayswarm, true);
+  for (const viewer of origin.viewers) viewer.verifiedPeerBytes = 0;
+  const originAudience = origin.roomHttp.viewers.find(viewer => viewer.role === "audience");
+  originAudience.matchedMedia.http[0][1] += 4_000_000;
+  originAudience.originBodyBytes += 4_000_000;
+
+  const score = () => summarizeLiveEngineComparison(input);
+  const passing = score();
+  assert.deepEqual(passing.execution, { ok: true, expectedArms: 2, completeArms: 2, issues: [] });
+  assert.equal(passing.sustainedOutcome, "pass");
+  assert.deepEqual(Object.keys(passing.comparisons[0].controls), ["relayswarm"]);
+  const audience = relayswarm.viewers.find(viewer => viewer.role === "audience");
+  audience.droppedFrames++;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().sustainedOutcome, "fail");
+  audience.droppedFrames--;
+  audience.verifiedPeerBytes = 0;
+  assert.equal(score().sustainedOutcome, "fail");
+  input.trials.pop();
+  assert.equal(score().sustainedOutcome, "incomplete");
+  input.trials.push(relayswarm, { ...relayswarm, engine: "novage" });
+  assert.equal(score().sustainedOutcome, "incomplete");
+  input.trials.pop();
+  input.plan.observationMs = WINDOW_MS;
+  assert.equal(score().sustainedOutcome, "incomplete");
 });
 
 function horizonReceipt() {

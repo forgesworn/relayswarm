@@ -9,6 +9,7 @@ on:
       - test/live-audience-horizon-report.mjs
       - test/live-engine-comparison-report.mjs
       - test/playback-qualification-browser.mjs
+      - test/playback-qualification-fixture.mjs
       - test/support/calibrate-peer-egress.py
       - test/support/peer-egress-browser-*.mjs
       - test/support/peer_egress_qdisc.py
@@ -30,6 +31,10 @@ on:
         description: Compare stock with a 6-second audience buffer in RelaySwarm only (choose 3 repetitions)
         type: boolean
         default: false
+      sustainedComparison:
+        description: Run one five-minute plain HLS and RelaySwarm pair (choose 1 repetition)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,12 +46,17 @@ jobs:
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.sustainedComparison && 35 || 20 }}
     steps:
       - name: Validate requested experiment
         if: inputs.audienceHorizon && (inputs.startupDiagnostics || inputs.repeats != '3')
         run: |
           echo 'Audience horizon requires three repetitions and must run separately from startup diagnostics.'
+          exit 1
+      - name: Validate sustained comparison
+        if: inputs.sustainedComparison && (inputs.audienceHorizon || inputs.startupDiagnostics || inputs.repeats != '1')
+        run: |
+          echo 'Sustained comparison requires one repetition and must run separately from the other experiments.'
           exit 1
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -57,6 +67,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm ci --ignore-scripts --prefix test/support/novage
+        if: ${{ !inputs.sustainedComparison }}
       - run: npm run test:playback:qualification:report
       - run: node --test test/support/rtc-path-witness.test.mjs
       - run: npx playwright-core install --with-deps chrome
@@ -80,10 +91,12 @@ jobs:
           REPEATS: ${{ inputs.repeats || '1' }}
           STARTUP_DIAGNOSTICS: ${{ inputs.startupDiagnostics || false }}
           AUDIENCE_HORIZON: ${{ inputs.audienceHorizon || false }}
+          SUSTAINED_COMPARISON: ${{ inputs.sustainedComparison || false }}
         run: |
           options=()
           experiment=--live-engine-comparison
           results=comparison
+          observation=30000
           if [[ "$STARTUP_DIAGNOSTICS" == true ]]; then
             options+=(--startup-diagnostics --frame-drop-diagnostics)
           fi
@@ -91,8 +104,13 @@ jobs:
             experiment=--live-audience-horizon
             results=audience-horizon
           fi
+          if [[ "$SUSTAINED_COMPARISON" == true ]]; then
+            options+=(--sustained-live-comparison)
+            results=sustained-comparison
+            observation=300000
+          fi
           npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome \
-            "$experiment" --equal-peer-egress --repeats "$REPEATS" --observation-ms 30000 --warm-ahead off \
+            "$experiment" --equal-peer-egress --repeats "$REPEATS" --observation-ms "$observation" --warm-ahead off \
             --resultsDir "artifacts/matched-live-peer-egress/$results" "${options[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()

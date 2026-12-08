@@ -9276,6 +9276,26 @@ The HLS acquisition events separately report playhead distance at demand and
 the loader's recorded start where available. This synthetic run covers two
 viewers on direct links with loopback origin and signalling.
 
+### Five-minute capped live comparison
+
+In the **Matched live peer egress** workflow, select **sustainedComparison**
+and one repetition. The runner plays plain hls.js HLS first and RelaySwarm
+second. Each room uses the same synthetic 720p and 2160p encode, two-second
+segments, automatic rendition selection, eight-second donor and eleven-second
+audience targets, and a calibrated 10 Mbit/s cap on donor peer-link traffic.
+RelaySwarm shares from one consenting donor to a receive-only audience.
+
+Open `sustained-comparison/live-engine-comparison.json`. The 300-second window
+starts at publication, so startup time earns no UHD credit.
+`summary.execution` reports whether both arms produced the required evidence.
+`summary.sustainedOutcome` passes when publication and measured lag match,
+each seat renders visible 4K for at least 90% of the window with zero stalls,
+decoder drops or fatal errors, the audience receives verified peer bytes, and
+both matched and whole-room origin body bytes fall. Match lag within one second
+at both p50 and p95 for each seat. Whole-room bytes include incomplete
+responses. The receipt separately shows the shaper's packet drops. One serial
+pair measures this synthetic direct path with loopback origin and signalling.
+
 ## Changes and measurements
 
 ### Peer links and the WebAssembly boundary
