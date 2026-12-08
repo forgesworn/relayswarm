@@ -105,6 +105,29 @@ those opt-ins. An operator's origin-only policy stops uploading immediately.
 Local receipts retain failed control requests and bounded renewal observations;
 these timings do not identify the cause of a network timeout.
 
+## Qualify live playback with both FFmpeg builds
+
+Use a clean Linux checkout with Node, the repository dependencies, Chrome,
+Python 3, jq, iproute2, util-linux and iperf3 3.16 or later. Run as a normal
+user with non-interactive sudo for the network namespaces and traffic shaping.
+The command saves the link calibration and the Chrome routing smoke alongside
+both playback receipts. Supply distinct stock and in-house FFmpeg executables
+with the H.264 and AAC encoders used by the fixture.
+
+```bash
+scripts/qualify-live-ffmpeg-builds.sh \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
+  artifacts/live-ffmpeg-qualification
+```
+
+The command runs two reversed-order five-minute comparisons per build.
+Pass an optional final `1` for one comparison per build. Each build encodes
+its own fixture and uses it for both playback engines. Both attempts run
+even if the first fails, and each leaves its own receipt. The command
+requires both strict playback and origin-savings verdicts to pass, the
+selected encoder hashes to match the receipts, and the same Chrome build
+throughout.
+
 ## Publish your own media
 
 ```bash
