@@ -3529,8 +3529,27 @@ prerelease of 21 October 2026, including failures recorded then, is in
   and delivered zero peer media under the stock settings. The cap difference
   from the first comparison applies to these repeats as well.
   [Hosted run and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48068466221)
+- **Frame timing rerun.** An opt-in probe sampled the Chrome drop counter
+  during playback. All 18 viewer windows cleared the visible UHD gate with
+  zero drops, stalls and fatal errors, so there was no increase to bracket.
+  RelaySwarm again saved 1,556,480 B of origin bodies per room. This run used
+  a different encode and included the playlist revalidation fix. The earlier
+  drops remain unexplained.
+  [Hosted frame timing run](https://github.com/forgesworn/relayswarm/actions/runs/48072723094)
+- **Matched peer link.** One hosted comparison verified a 10 Mbit/s ceiling
+  on all outbound traffic on each donor's private peer interface. Calibration
+  measured 9.66 Mbit/s forward UDP payload, 16.00 Mbit/s reverse UDP and
+  31.99 Mbit/s on a separate donor loopback TCP connection. All six viewer
+  windows cleared the UHD gate with zero drops, stalls and fatal errors. Both
+  engines' lag percentiles were within 62 ms of plain HLS. RelaySwarm saved
+  1,556,480 B of origin bodies (0.66%) across 38 common accepted objects,
+  matching the audience's verified peer media. Stock Novage connected peers
+  and took zero media from them. Its whole-room origin bodies were 6,539,868 B
+  higher, entirely outside the common accepted set. The stock and RelaySwarm
+  application upload policies still differed under the shared link ceiling.
+  [Hosted capped comparison](https://github.com/forgesworn/relayswarm/actions/runs/48075063727)
 
-These runs use synthetic media and loopback transport. Physical devices,
+These runs use synthetic media and a single hosted machine per run. Physical devices,
 public NAT paths, sustained rooms and provider egress remain under the
 [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md).
 
