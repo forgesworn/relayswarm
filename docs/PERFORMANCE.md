@@ -35,6 +35,7 @@ npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first
 npm run test:playback:qualification -- --repeats 20 --warm-ahead off
 npm run test:playback:qualification -- --repeats 20 --warm-ahead both
 npm run test:playback:qualification -- --repeats 1 --warm-ahead off --origin-media both --regime simultaneous --regime ahead-seeder
+npm run test:playback:qualification -- --repeats 1 --warm-ahead off --commitment-lookahead --origin-media paced --regime ahead-seeder
 npm run test:playback:qualification -- --headed --repeats 1 --regime cold
 npm run test:playback:runtime -- --attempts 3
 ```

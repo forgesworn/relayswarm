@@ -1166,8 +1166,9 @@ function signedFixture(overrides = {}, signer) {
   const secret = generateSecretKey();
   const streamEvent = finalizeEvent({ kind: 30311, created_at: Math.floor(Date.now() / 1000), tags: [["d", "test"], ["relayswarm", "redistribute", "1"]], content: "" }, secret);
   const fields = { streamEventId: streamEvent.id, swarmId: base.swarmId, key: "a".repeat(64), rendition: "0", sequence: 1, discontinuity: 0, part: null, sha256: "b".repeat(64), size: 32, expiresAt: Math.floor(Date.now() / 1000) + 60, ...overrides };
-  const event = finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: Math.floor(Date.now() / 1000), tags: [["x", fields.swarmId], ["e", fields.streamEventId]], content: commitmentContent(fields) }, signer || secret);
-  return { event, options: { streamEvent, swarmId: base.swarmId, key: "a".repeat(64), context, maxSegmentBytes: 1024 } };
+  const sign = (changes = {}) => finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: Math.floor(Date.now() / 1000),
+    tags: [["x", fields.swarmId], ["e", fields.streamEventId]], content: commitmentContent({ ...fields, ...changes }) }, signer || secret);
+  return { event: sign(), sign, options: { streamEvent, swarmId: base.swarmId, key: "a".repeat(64), context, maxSegmentBytes: 1024 } };
 }
 
 function peerPlaybackOptions(originFallbackMs = 300) {
@@ -5188,7 +5189,7 @@ function sameBytes(actual, expected, message) {
     message ?? `got ${actual.length} bytes, expected ${expected.length}`);
 }
 
-async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, onPeerDelivery = null, swarmOptions = {} }) {
+async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, successor = null, onPeerDelivery = null, swarmOptions = {} }) {
   const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
   // The player's loader. It answers a range from the same object; its whole
   // segment is different bytes, so a whole-segment fallback shows.
@@ -5220,7 +5221,12 @@ async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, m
   const key = createHash("sha256").update(`${base.swarmId}\n/media/seg.ts`).digest("hex");
   const signed = signedFixture({ v: commitmentVersion, key, rendition: commitmentVersion === 1 ? "0" : "/media/index.m3u8", playlist: "/media/index.m3u8", mediaType: "main", encryption: null,
     sha256: createHash("sha256").update(bytes).digest("hex"), size, pieceSize, pieces });
-  const f = await linkedFixture({ mode: "peer-first", streamEvent: signed.options.streamEvent, getCommitment: async (...args) => { commitmentCalls++; await beforeCommitment?.(...args); return signed.event; }, originFallbackMs,
+  const successorEvent = successor ? signed.sign(successor) : null;
+  const f = await linkedFixture({ mode: "peer-first", streamEvent: signed.options.streamEvent, getCommitment: async (...args) => {
+    commitmentCalls++;
+    await beforeCommitment?.(...args);
+    return successor && args[0].frag.sn === successor.sequence ? successorEvent : signed.event;
+  }, originFallbackMs,
     segmentKey: (url) => new URL(url).pathname, coreWasm: multiCore, multiHolder, traceRequests, peerSupplyHint, onPlayerHint, onPeerDelivery, WebSocketImpl: memoryRelaySocket(), ...swarmOptions }, OriginLoader ?? RangeLoader);
   await until(() => f.swarm.metrics().core.state === "ready");
   const channels = [];
@@ -11823,6 +11829,125 @@ async function bufferedMixedFixture(t, clock, options = {}) {
   // work begun after this actual source/peer training stage.
   for (const channel of f.channels) channel.wants.length = 0;
   return f;
+}
+
+for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending", "expired", "cached-handoff", "cached-handoff-withdrawal"]) {
+  test("buffered commitment lookahead on genuine mixed demand: " + scenario, async t => {
+    const clock = virtualClock(t);
+    const url = "https://origin.example/media/next.ts";
+    const key = createHash("sha256").update(`${base.swarmId}\n${new URL(url).pathname}`).digest("hex");
+    const withdrawAtHandoff = scenario === "cached-handoff-withdrawal";
+    const cachedHandoff = scenario === "cached-handoff" || withdrawAtHandoff;
+    const requests = [];
+    let f, releaseProbe, reusedOnOriginInvoke;
+    try {
+      f = await bufferedMixedFixture(t, clock, {
+        untrained: true,
+        swarmOptions: { bufferedCommitmentLookahead: scenario !== "default", zeroBudgetPeerRace: cachedHandoff },
+        successor: { key, sequence: 2, ...(scenario === "expired" ? { expiresAt: Math.floor(Date.now() / 1000) + 3 } : {}) },
+        beforeCommitment: (ctx, { signal }) => {
+          assert.equal(ctx.frag.sn, 2);
+          requests.push({ signal, wholeCalls: f.wholeLoads.length });
+          if (scenario === "pending" && requests.length === 1) return new Promise(resolve => { releaseProbe = resolve; });
+          return sleep(60);
+        },
+      });
+      const source = { ...f.ctx, frag: { ...f.ctx.frag, url: f.ctx.url } };
+      const next = { ...source, url, frag: { ...source.frag, url, sn: 2, start: source.frag.start + source.frag.duration } };
+      const details = { live: false, fragments: [source.frag, next.frag] };
+      f.hls.levels = [{ details }];
+      f.hls.media = Object.assign(new EventTarget(), f.hls.media, { currentTime: 0 });
+      f.channels[0].receive(serving(STEADY_RENDITION));
+      f.channels[0].receive(JSON.stringify({ t: "have", keys: [key] }));
+      const wholeBefore = f.wholeLoads.length, sourceLoad = beginCountedMultiLoad(f, source);
+      if (scenario === "pending") {
+        await clock.advanceUntil(() => requests.length === 1, 100);
+      } else {
+        sameBytes(await clock.settle(sourceLoad.response), f.bytes);
+        sourceLoad.loader.destroy();
+      }
+      assert.equal(requests.length, scenario === "default" ? 0 : 1);
+      if (requests.length) assert.equal(requests[0].wholeCalls, wholeBefore + 1, "source invocation precedes the optional lookup");
+      if (scenario === "expired") {
+        assert.equal(f.swarm.metrics().commitmentLookahead.ready, 1);
+        t.mock.timers.setTime(Date.now() + 4000);
+      }
+      if (scenario === "seek") f.hls.media.dispatchEvent(new Event("seeking"));
+      if (scenario === "playlist-change") details.fragments = [source.frag, { ...next.frag, start: next.frag.start + 0.25 }];
+      if (cachedHandoff) {
+        const core = await loadCore(multiCore), handle = core.transfer({ size: 1, sha256: "0".repeat(64),
+          pieces: ["0".repeat(64)], deadline: 10000, maxHolders: 1, originReserveMs: 0 });
+        const prototype = Object.getPrototypeOf(handle), start = prototype.start;
+        handle.free();
+        t.mock.method(prototype, "start", function (at, estimates) {
+          return start.call(this, at, { ...estimates, probePeers: [],
+            peers: estimates.peers.map(([id]) => [id, 0, 1_000_000]), origin: [100000, .001] });
+        });
+        f.channels[0].firstByteMs = 1; f.channels[0].flowMs = 40;
+      }
+      if (withdrawAtHandoff) {
+        const prototype = Object.getPrototypeOf(f.wholeLoads.at(-1).loader), load = prototype.load;
+        t.mock.method(prototype, "load", function (context, config, callbacks) {
+          const result = load.call(this, context, config, callbacks);
+          if (context === next && !context.rangeEnd) {
+            // Cached HTTP has started, and its peer work begins only when this invocation returns.
+            reusedOnOriginInvoke = f.swarm.metrics().commitmentLookahead.reused;
+            f.channels[0].receive(JSON.stringify({ t: "have", add: [], del: [key] }));
+          }
+          return result;
+        });
+      }
+      const commitmentCallsBeforeDemand = f.commitmentCalls, beforeDemand = f.swarm.metrics();
+      const demand = beginCountedMultiLoad(f, next);
+      if (scenario === "pending") {
+        assert.equal(requests[0].signal.aborted, true);
+        releaseProbe();
+      }
+      sameBytes(await clock.settle(demand.response), f.bytes);
+      const metrics = f.swarm.metrics();
+      if (scenario === "reuse") {
+        assert.equal(requests.length, 1, "the real load reuses the completed proof");
+        assert.deepEqual(metrics.commitmentLookahead, { requested: 1, ready: 1, reused: 1 });
+        assert.equal(f.wholeLoads.length, wholeBefore + 1);
+        assert(f.ranges.length > 0 && f.channels[0].wants.length > 0);
+        assert(metrics.bytes.peerFirst > 0, "verified peer pieces contributed to the accepted fragment");
+      } else if (cachedHandoff) {
+        assert.equal(requests.length, 1, "the same demand carries its verified proof into the cached race");
+        assert.deepEqual(metrics.commitmentLookahead, { requested: 1, ready: 1, reused: 1 });
+        assert.equal(f.wholeLoads.length, wholeBefore + 2, "the cached race still starts whole origin");
+        assert.deepEqual(f.ranges, []);
+        if (withdrawAtHandoff) {
+          assert.equal(reusedOnOriginInvoke, 1, "the proof was reused before the target's whole loader invoked the withdrawal");
+          const rows = f.swarm.trace().rows;
+          const mixed = rows.findLast(row => row.k === "mixedScope" && row.reason === "cached-handoff");
+          assert(mixed, "the mixed owner handed the target to a cached race");
+          const cached = rows.find(row => row.k === "load" && row.sn === next.frag.sn && row.parentLoad === mixed.load);
+          assert(cached);
+          assert(rows.some(row => row.k === "originStart" && row.load === cached.load && row.leg === "cached"));
+          assert(rows.some(row => row.k === "eligibility" && row.load === cached.load && row.reason === "cached-no-matching-have"));
+          assert.equal(f.commitmentCalls, commitmentCallsBeforeDemand, "withdrawal does not fetch another proof");
+          assert.equal(metrics.segments.originLoaded, beforeDemand.segments.originLoaded + 1);
+          assert.equal(metrics.bytes.peerFirst, beforeDemand.bytes.peerFirst);
+          assert.deepEqual(f.channels[0].wants, []);
+          assert.deepEqual(demand.calls.abort, []);
+          assert.deepEqual(demand.calls.error, []);
+        } else {
+          assert(f.channels[0].wants.length > 0);
+          assert.equal(metrics.bytes.peerFirst, f.bytes.length);
+        }
+      } else {
+        assert.equal(requests.length, scenario === "default" ? 1 : 2);
+        assert.equal(metrics.commitmentLookahead?.reused ?? 0, 0);
+        if (scenario === "pending") assert.equal(metrics.commitmentLookahead.ready, 0);
+        assert.equal(f.wholeLoads.length, wholeBefore + 2);
+        assert.equal(f.wholeLoads.at(-1).config.loadPolicy.maxLoadTimeMs, 9975);
+        assert.equal(metrics.bytes.peerFirst, 0);
+        assert.deepEqual(f.ranges, []);
+        assert.deepEqual(f.channels[0].wants, []);
+      }
+      assert.equal(demand.calls.success.length, 1);
+    } finally { releaseProbe?.(); if (f) await clock.settle(f.close()); clock.restore(); }
+  });
 }
 
 // These SDK integration controls model the internal descriptor supplied by the

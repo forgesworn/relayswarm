@@ -33,6 +33,7 @@ const { values } = parseArgs({ options: {
   headed: { type: "boolean", default: false },
   repeats: { type: "string", default: "3" },
   "warm-ahead": { type: "string", default: "on" },
+  "commitment-lookahead": { type: "boolean", default: false },
   "origin-media": { type: "string", default: "unpaced" },
   regime: { type: "string", multiple: true },
   "require-paired-gates": { type: "string" },
@@ -59,6 +60,8 @@ const firstReadDelayMs = integer("first-read-delay-ms", 1, 9000);
 const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
 const startupTimeoutMs = integer("startup-timeout-ms", 5000, 90000);
 assert.ok(["on", "off", "both"].includes(values["warm-ahead"]), "Invalid --warm-ahead (expected on, off or both).");
+const commitmentLookahead = values["commitment-lookahead"];
+assert.ok(!commitmentLookahead || values["warm-ahead"] === "off", "--commitment-lookahead requires --warm-ahead off.");
 const warmAheadProfiles = values["warm-ahead"] === "both" ? [true, false] : [values["warm-ahead"] === "on"];
 assert.ok(["unpaced", "paced", "both"].includes(values["origin-media"]), "Invalid --origin-media (expected unpaced, paced or both).");
 const originMediaProfiles = values["origin-media"] === "both" ? ["unpaced", "paced"] : [values["origin-media"]];
@@ -70,7 +73,8 @@ if (pairedCandidate !== undefined) {
   assert.ok(!values.headed && regimes.length === REGIMES.length, "--require-paired-gates requires the full set of playback regimes in headless Chrome.");
 }
 assert.ok(!values.headed || regimes.every(regime => regime.roles.length === 1), "Headed Chrome is a single-viewer control. Select cold or delayed-first-read.");
-const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs };
+const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs,
+  ...(commitmentLookahead ? { commitmentLookahead } : {}) };
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
@@ -354,6 +358,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
+  if (commitmentLookahead) url.searchParams.set("qualificationCommitmentLookahead", "1");
   await page.goto(url.href);
   const ready = await page.waitForFunction(() => window.playbackQualificationNavigation);
   await ready.dispose();
@@ -400,6 +405,7 @@ async function captureViewer(viewer) {
         requests: metrics.peerRequestDiagnostics,
       } : null,
       warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
+      ...(current?.bufferedCommitmentLookahead ? { commitmentLookahead: metrics?.commitmentLookahead } : {}),
     };
   });
   return { role: viewer.role, ...playback, ...viewer.http?.(playback?.startEpochMs), ...(viewer.injection ? { firstReadInjection: { ...viewer.injection } } : {}),
@@ -414,6 +420,7 @@ function validateViewer(result, mode, warmAhead) {
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
   assert.equal(result.warmAheadEnabled, peer && warmAhead, result.role + " warm-ahead mode did not match");
+  assert.equal(Boolean(result.commitmentLookahead), peer && commitmentLookahead, result.role + " commitment lookahead mode did not match");
   assert.equal(result.steadyPeerWindow, mode === "peer-first-steady-on", result.role + " steady mode did not match");
   if (!peer) {
     assert.ok(result.originBodyBytes > 0, result.role + " origin-only control did not account for media bytes");
