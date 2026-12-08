@@ -200,6 +200,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
+      - run: node --test test/package-core-release.test.mjs
       - run: npm run test:native
       - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm
@@ -220,6 +221,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
+      - run: node --test test/package-core-release.test.mjs
       - run: npm run test:native
       - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm

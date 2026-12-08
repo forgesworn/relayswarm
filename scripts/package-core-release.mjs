@@ -49,7 +49,15 @@ if (command === "verify") {
 }
 
 if (command === "apple" && process.platform !== "darwin") throw new Error("Apple packaging requires macOS and Xcode");
-run("git", ["diff", "--exit-code", "HEAD", "--", "core"]);
+const buildInputs = ["package.json", "package-lock.json", "scripts", "core", ".npmrc", ".cargo", "rust-toolchain", "rust-toolchain.toml"];
+if (run("git", ["status", "--porcelain=v1", "--untracked-files=normal", "--", ...buildInputs]).length) {
+  throw new Error("Commit source changes before packaging native release artefacts");
+}
+const swiftFacade = "core/apple/Sources/RelaySwarmCore/relayswarm_ffi.swift";
+if (command === "apple") {
+  const localSources = run("git", ["ls-files", "--others", "-z", "--", "core/apple/Sources"]).toString().split("\0").filter(Boolean);
+  if (localSources.some((path) => path !== swiftFacade)) throw new Error("Remove unexpected local files from the Apple package sources");
+}
 const out = resolve(process.argv[3] ?? join(root, "artifacts/core-release", command));
 // Each invocation owns these fixed output files, not the surrounding directory.
 mkdirSync(out, { recursive: true });
@@ -73,7 +81,7 @@ const zip = (name, cwd, inputs) => {
 };
 if (command === "apple") {
   const apple = join(root, "core/apple"), framework = "relayswarm_ffiFFI.xcframework";
-  safe([...walk(join(apple, framework)), join(apple, "Sources/RelaySwarmCore/relayswarm_ffi.swift")]);
+  safe([...walk(join(apple, framework)), join(root, swiftFacade)]);
   // Compile the handwritten Swift facade against the actual packaged slices.
   run("swift", ["build", "--package-path", apple, "--configuration", "release"], { stdio: "inherit" });
   const archive = zip("relayswarm-core.xcframework.zip", apple, [framework]);

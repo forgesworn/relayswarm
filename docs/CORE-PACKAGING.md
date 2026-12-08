@@ -67,6 +67,10 @@ rules and all six libraries.
 
 ## Local build and scope
 
+Commit changes to build inputs before packaging. Existing ignored build outputs
+can stay in place. In the Apple package's `Sources` directory, the only
+untracked file allowed is the Swift facade that the build regenerates.
+
 ```sh
 npm ci
 node scripts/package-core-release.mjs apple
