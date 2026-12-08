@@ -178,6 +178,13 @@ deadline. Run it while the reference machine
 is otherwise idle, preserve each attempt, and report a missed bound even when
 fallback succeeds. These timings end at the loader call in a Node fixture.
 
+On 8 December 2026, a clean checkout of `d0bd04c` on Apple M1 with Node
+24.21.0 passed all 18 cells across three attempts. The 12 unforced cases
+invoked the first range loader in 3.1–11.5 ms and each assembled the exact
+6,291,456-byte object. All six forced controls recovered inside the original
+budgets using one whole HTTP request and zero range or peer requests. The
+host's one-minute load averages before the attempts ranged from 5.9 to 6.7.
+
 For release acceptance, use an exact candidate on physical Android and iPhone,
 desktop Safari and Firefox, separate networks and TURN over TLS. Compare
 complete rooms at matched displayed quality and live-edge lag. Include the
