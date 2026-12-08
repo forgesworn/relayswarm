@@ -26,21 +26,36 @@ export function createAdmissionControls({ secretKey = generateSecretKey(), swarm
       || !Number.isSafeInteger(globalTickets) || globalTickets < 1 || globalTickets > 1000 || !Number.isSafeInteger(requestCapacity) || requestCapacity < 1 || requestCapacity > 10000 || !Number.isSafeInteger(perAddressRequests) || perAddressRequests < 1 || perAddressRequests > 10000) throw new Error("Invalid admission limits.");
   const issuer = getPublicKey(secretKey), challenges = new Map(), tickets = new Map(), addresses = new Map(), revoked = new Map();
   let epoch = randomBytes(16).toString("hex"), windowAt = now(), requests = 0, issued = 0;
-  function prune() {
-    const at = now();
+  function advanceWindow(at) {
+    if (at - windowAt >= 60000) { windowAt = at; requests = 0; issued = 0; addresses.clear(); }
+  }
+  function pruneExpired(at) {
     for (const [id, value] of challenges) if (value.expiresAt <= at) challenges.delete(id);
     for (const [id, value] of tickets) if (value.expiresAt <= at) tickets.delete(id);
     for (const [id, value] of revoked) if (value <= at) revoked.delete(id);
-    if (at - windowAt >= 60000) { windowAt = at; requests = 0; issued = 0; addresses.clear(); }
+  }
+  function prune() {
+    const at = now();
+    advanceWindow(at);
+    pruneExpired(at);
   }
   function address(request) { return createHash("sha256").update(request.socket?.remoteAddress || "unknown").digest("hex"); }
   function budget(request) {
-    prune(); if (++requests > requestCapacity) throw fail("Admission request budget exceeded.", 429);
+    const at = now();
+    advanceWindow(at);
+    if (requests >= requestCapacity) throw fail("Admission request budget exceeded.", 429);
     const id = address(request);
-    if (!addresses.has(id) && addresses.size >= capacity) throw fail("Admission address capacity reached.", 429);
-    const entry = addresses.get(id) || { requests: 0, issued: 0 };
-    addresses.set(id, entry);
-    if (++entry.requests > perAddressRequests) throw fail("Admission address request budget exceeded.", 429);
+    let entry = addresses.get(id);
+    if (!entry) {
+      if (addresses.size >= capacity) throw fail("Admission address capacity reached.", 429);
+      entry = { requests: 0, issued: 0 };
+      addresses.set(id, entry);
+    }
+    if (entry.requests >= perAddressRequests) throw fail("Admission address request budget exceeded.", 429);
+    // Reserve shared capacity only for requests that can enter the handler.
+    requests++;
+    entry.requests++;
+    pruneExpired(at);
     return { id, entry };
   }
   function descriptor() { return { v: 1, issuer, epoch, swarmId, ticketTtlSeconds, challengeEndpoint: "/admission/challenge", ticketEndpoint: "/admission/ticket", verifyEndpoint: "/admission/verify" }; }
