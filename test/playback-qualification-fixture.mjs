@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -40,24 +40,38 @@ export function fixturePlaylistSegments(playlist) {
   return paths.map((path, index) => ({ path, sequence: first + index }));
 }
 
-export async function createPlaybackQualificationFixture({ durationSeconds = 48, signal } = {}) {
+async function hashFile(hash, path, signal) {
+  for await (const bytes of createReadStream(path, { signal })) hash.update(bytes);
+}
+
+export async function createPlaybackQualificationFixture({ durationSeconds = 48, ffmpegPath, signal } = {}) {
   if (durationSeconds !== SUSTAINED_FIXTURE_SECONDS &&
       (!Number.isSafeInteger(durationSeconds) || durationSeconds < 24 || durationSeconds > 120 || durationSeconds % segmentSeconds)) {
     throw new RangeError(`Playback fixture duration must be an even number of seconds from 24 to 120, or ${SUSTAINED_FIXTURE_SECONDS}.`);
+  }
+  if (ffmpegPath === "") throw new Error("An explicit FFmpeg path must name an executable.");
+  const ffmpeg = ffmpegPath === undefined ? "ffmpeg" : await realpath(resolve(ffmpegPath));
+  let encoderBinarySha256;
+  if (ffmpegPath !== undefined) {
+    const binary = createHash("sha256");
+    await hashFile(binary, ffmpeg, signal);
+    encoderBinarySha256 = binary.digest("hex");
   }
   const encodeTimeout = durationSeconds === SUSTAINED_FIXTURE_SECONDS ? 600_000 : 180_000;
   const directory = await mkdtemp(join(tmpdir(), "relayswarm-playback-qualification-"));
   const close = () => rm(directory, { recursive: true, force: true });
   const manifest = "master.m3u8";
   try {
-    const { stdout } = await run("ffmpeg", ["-version"], { signal, timeout: 5000 });
+    const { stdout } = await run(ffmpeg, ["-version"], { signal, timeout: 5000 });
+    const encoder = stdout.split(/\r?\n/u, 1)[0];
+    if (!encoder) throw new Error("FFmpeg did not report its version.");
     const sha256 = createHash("sha256");
     const encodedRenditions = [], objects = [], mediaPaths = [];
     const objectIdsByPath = new Map(), objectIdsByFragment = new Map();
     for (const [level, rendition] of renditions.entries()) {
       const { name } = rendition;
       await mkdir(join(directory, name));
-      await run("ffmpeg", encode(rendition, durationSeconds), { cwd: directory, signal, timeout: encodeTimeout });
+      await run(ffmpeg, encode(rendition, durationSeconds), { cwd: directory, signal, timeout: encodeTimeout });
       const playlistPath = join(directory, name, "index.m3u8");
       const playlist = await readFile(playlistPath, "utf8");
       const segments = fixturePlaylistSegments(playlist);
@@ -93,11 +107,10 @@ export async function createPlaybackQualificationFixture({ durationSeconds = 48,
     const masterPath = join(directory, manifest);
     await writeFile(masterPath, master);
     sha256.update(master);
-    for (const path of mediaPaths) {
-      for await (const bytes of createReadStream(path, { signal })) sha256.update(bytes);
-    }
+    for (const path of mediaPaths) await hashFile(sha256, path, signal);
     const media = { kind: "vod", durationSeconds, segmentSeconds, frameRate, renditions: encodedRenditions,
-      sha256: sha256.digest("hex"), encoder: stdout.split("\n", 1)[0], objects };
+      sha256: sha256.digest("hex"), encoder,
+      ...(encoderBinarySha256 !== undefined && { encoderBinarySha256 }), objects };
     return { directory, manifest, media, objectIdsByPath, objectIdsByFragment, close };
   } catch (error) {
     await close();

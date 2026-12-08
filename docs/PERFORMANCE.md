@@ -242,25 +242,34 @@ viewers on direct links with loopback origin and signalling.
 ### Five-minute capped live comparison
 
 In the **Matched live peer egress** workflow, select **sustainedComparison**
-and one repetition. The runner plays plain hls.js HLS first and RelaySwarm
-second. Each room uses the same synthetic 720p and 2160p encode, two-second
-segments, automatic rendition selection, eight-second donor and eleven-second
+and one or two repetitions. The first pair plays plain hls.js HLS first and
+RelaySwarm second. A second pair reverses the order on the same host and
+reuses the same encode and Chrome build. Each room uses synthetic 720p and
+2160p media, two-second segments, automatic rendition selection, eight-second donor and eleven-second
 audience targets, and a calibrated 10 Mbit/s cap on donor peer-link traffic.
 RelaySwarm shares from one consenting donor to a receive-only audience.
 
 Open `sustained-comparison/live-engine-comparison.json`. The 300-second window
 starts at publication, so startup time earns no UHD credit.
-`summary.execution` reports whether both arms produced the required evidence.
-`summary.sustainedOutcome` passes when publication and measured lag match,
+`summary.execution` reports whether every arm produced the required evidence.
+Each pair records its own `sustainedOutcome`. The summary passes when every
+pair passes. A pair passes when publication and measured lag match,
 each seat renders visible 4K for at least 90% of the window with zero stalls,
 decoder drops or fatal errors, the audience receives verified peer bytes, and
 both matched and whole-room origin body bytes fall. Match lag within one second
 at both p50 and p95 for each seat. Whole-room bytes include incomplete
-responses. The receipt separately shows the shaper's packet drops. One serial
-pair measures this synthetic direct path with loopback origin and signalling.
+responses. The receipt separately shows the shaper's packet drops. The pairs
+measure a synthetic direct path with loopback origin and signalling.
 Select **frameDropDiagnostics** to add per-frame timing brackets around any
 increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
 per viewer and reports omitted brackets and changes after its last sample.
+
+For encoder qualification, run the same cases with stock FFmpeg and the
+in-house build. Give each run a separate results directory and pass the exact
+executable with `--ffmpeg /path/to/ffmpeg`. The receipt records the encoder's
+version line, executable SHA-256 and encoded media SHA-256. Each encoder
+gets a full plain HLS and RelaySwarm comparison on its own output. The public
+workflow uses Ubuntu's packaged FFmpeg.
 
 ## Changes and measurements
 

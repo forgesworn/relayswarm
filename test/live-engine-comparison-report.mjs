@@ -3,6 +3,7 @@ import { compareMatchedMedia, matchedMediaCatalogue } from "./playback-qualifica
 
 export const LIVE_ENGINES = ["origin", "relayswarm", "novage"];
 export const SUSTAINED_LIVE_ENGINES = ["origin", "relayswarm"];
+export const SUSTAINED_LIVE_MAX_REPEATS = 2;
 export const SUSTAINED_LIVE_WINDOW_MS = 300_000;
 const ROLES = ["donor", "audience"];
 const LAG_TOLERANCE_MS = 1000;
@@ -86,12 +87,20 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
   const equalPeerEgress = plan.profile === "equal-peer-egress";
   const sustained = plan.sustained === true;
   const engines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
-  if (sustained && (!equalPeerEgress || plan.observationMs !== SUSTAINED_LIVE_WINDOW_MS || plan.repeats !== 1 ||
+  if (sustained && (!equalPeerEgress || plan.observationMs !== SUSTAINED_LIVE_WINDOW_MS ||
+      !Number.isSafeInteger(plan.repeats) || plan.repeats < 1 || plan.repeats > SUSTAINED_LIVE_MAX_REPEATS ||
       !Array.isArray(plan.engines) || plan.engines.length !== engines.length || engines.some((engine, index) => plan.engines[index] !== engine))) {
-    issues.push("The sustained profile requires one calibrated 300-second origin and RelaySwarm pair.");
+    issues.push("The sustained profile requires one or two calibrated 300-second origin and RelaySwarm pairs.");
   }
   const sizes = matchedMediaCatalogue(media);
   const expectedArms = plan.repeats * engines.length;
+  if (sustained && plan.repeats === 2 && trials.length === expectedArms) {
+    const order = [...engines, ...engines.toReversed()];
+    const serial = trials.every((row, index) => row.trial === 1 + Math.floor(index / engines.length) &&
+      row.engine === order[index] && (index === 0 || row.publication?.publicationEpochMs >= trials[index - 1].cutoffEpochMs));
+    if (!serial) issues.push("Two sustained pairs require serial arms in reversed order.");
+  }
+  const chromeBuilds = new Set();
   let completeArms = 0;
   for (const row of trials) {
     if (!engines.includes(row.engine) || !Number.isSafeInteger(row.trial) || row.trial < 1 || row.trial > plan.repeats) {
@@ -122,6 +131,7 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
         issues.push(`${label}: incomplete calibrated peer egress or selected path evidence`);
         return [engine, null];
       }
+      if (sustained && egress) chromeBuilds.add(egress.chrome);
       completeArms++;
       return [engine, { row, arm, peer, egress }];
     }));
@@ -135,15 +145,22 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
       const versions = Object.values(egress).map(result => result?.chrome);
       if (versions.every(Boolean) && new Set(versions).size !== 1) issues.push(`${trial}: the engines used different Chrome builds`);
     }
-    return { trial, controls, ...(!sustained && { novageWholePeerMedia: novage?.peer ?? null }),
+    const comparison = { trial, controls, ...(!sustained && { novageWholePeerMedia: novage?.peer ?? null }),
       ...(sustained && { verifiedAudiencePeerBytes: relayswarm?.arm.viewers.audience.verifiedPeerBytes ?? null }),
       ...(egress && { egress }) };
+    if (sustained) {
+      comparison.sustainedOutcome = controls.relayswarm?.matchedOriginBodies.status === "complete"
+        ? sustainedOutcome(comparison) : "incomplete";
+    }
+    return comparison;
   });
+  if (sustained && plan.repeats > 1 && chromeBuilds.size > 1) issues.push("The sustained pairs used different Chrome builds across repeats.");
   const ok = !issues.length && completeArms === expectedArms;
+  const allPairsPassed = comparisons.every(pair => pair.sustainedOutcome === "pass");
   return { execution: { ok, expectedArms, completeArms, issues },
     lagToleranceMs: LAG_TOLERANCE_MS, uploadLimitsEquivalent: false,
     ...(equalPeerEgress && { peerNetworkCapVerified: ok }),
-    ...(sustained && { sustainedOutcome: ok ? sustainedOutcome(comparisons[0]) : "incomplete" }), comparisons };
+    ...(sustained && { sustainedOutcome: ok ? (allPairsPassed ? "pass" : "fail") : "incomplete" }), comparisons };
 }
 
 function sustainedOutcome({ controls: { relayswarm }, verifiedAudiencePeerBytes }) {

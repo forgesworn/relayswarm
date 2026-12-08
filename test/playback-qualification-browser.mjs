@@ -12,7 +12,8 @@ import { startDemoServer } from "../demo/server.mjs";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { AUDIENCE_HORIZON_ARMS, summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
 import {
-  LIVE_ENGINES, SUSTAINED_LIVE_ENGINES, SUSTAINED_LIVE_WINDOW_MS, readPeerEgress, summarizeLiveEngineComparison,
+  LIVE_ENGINES, SUSTAINED_LIVE_ENGINES, SUSTAINED_LIVE_MAX_REPEATS, SUSTAINED_LIVE_WINDOW_MS,
+  readPeerEgress, summarizeLiveEngineComparison,
 } from "./live-engine-comparison-report.mjs";
 import { createPlaybackQualificationFixture, SUSTAINED_FIXTURE_SECONDS } from "./playback-qualification-fixture.mjs";
 import { projectAcceptedMedia } from "./playback-qualification-media.mjs";
@@ -48,6 +49,7 @@ const browserArgs = [
 ];
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+  ffmpeg: { type: "string" },
   headed: { type: "boolean", default: false },
   repeats: { type: "string", default: "3" },
   "warm-ahead": { type: "string", default: "on" },
@@ -98,8 +100,8 @@ const liveBaselineSeconds = 8;
 const comparisonEngines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
 assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison].filter(Boolean).length <= 1, "Select one live measurement.");
 assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
-assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats === 1 && !startupDiagnostics),
-  "Sustained live comparison requires one calibrated live engine repetition without startup diagnostics.");
+assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats <= SUSTAINED_LIVE_MAX_REPEATS && !startupDiagnostics),
+  "Sustained live comparison requires one or two calibrated live engine repetitions without startup diagnostics.");
 assert.ok(!equalPeerEgress || ((liveEngineComparison || liveAudienceHorizon) && platform() === "linux"),
   "Equal peer egress requires a trusted Linux live engine or audience horizon comparison.");
 if (liveAudienceHorizon) {
@@ -927,7 +929,7 @@ process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
 try {
   const durationSeconds = sustained ? SUSTAINED_FIXTURE_SECONDS : liveRun ? 64 : 48;
-  fixture = await createPlaybackQualificationFixture({ durationSeconds, signal: abort.signal });
+  fixture = await createPlaybackQualificationFixture({ durationSeconds, ffmpegPath: values.ffmpeg, signal: abort.signal });
   const novage = liveEngineComparison && comparisonEngines.includes("novage") ? await buildNovageControl(fixture, abort.signal) : null;
   let peerEgress;
   if (equalPeerEgress) {
