@@ -112,7 +112,7 @@ async function main() {
         await waiting.close();
         if (stopping) throw new Error("Broadcaster stopped during listener handoff.");
       },
-      operatorExtraStatus: () => pipeline.metrics(), ...(iceServers ? { iceServers } : {}),
+      operatorExtraStatus: () => pipeline.metrics(), hasFreshPublication: pipeline.hasFreshPublication, ...(iceServers ? { iceServers } : {}),
       ...(values["turn-credentials-url"] !== undefined ? { turnCredentials: { url: values["turn-credentials-url"], urlProjection: values["turn-url-projection"] } } : {}) });
     if (stopping) { await server.close(); return; }
     console.log(`RelaySwarm broadcaster player: ${server.base}\nOperator token file: ${tokenFile}\nPublisher identity persists across restarts. Press Ctrl-C to stop.`);
