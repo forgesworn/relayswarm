@@ -27,8 +27,8 @@ function receipt(repeats, regimes = [{ id: "cold", roles: ["viewer"], healthySta
   return { v: 2, plan: { profile: "loopback", repeats, observationMs: 5000, startupTimeoutMs: 25_000, regimes }, trials, failures: [] };
 }
 
-function receiptWithRoomHttp() {
-  const record = receipt(2, [{ id: "ahead-seeder", roles: ["leader", "joiner"], healthyStart: true, sharingRoles: ["leader", "joiner"] }]);
+function receiptWithRoomHttp(repeats = 2) {
+  const record = receipt(repeats, [{ id: "ahead-seeder", roles: ["leader", "joiner"], healthyStart: true, sharingRoles: ["leader", "joiner"] }]);
   record.v = 3;
   for (const attempt of record.trials) {
     const extraSeederBytes = attempt.mode === steadyOff ? 350 : 100;
@@ -43,8 +43,8 @@ function receiptWithRoomHttp() {
   return record;
 }
 
-function receiptWithNavigation() {
-  const record = receiptWithRoomHttp();
+function receiptWithNavigation(repeats) {
+  const record = receiptWithRoomHttp(repeats);
   record.v = 4;
   for (const { mode, viewers } of record.trials) {
     for (const viewer of viewers) {
@@ -254,7 +254,8 @@ test("one measured shortfall fails an eligible per-viewer share even below the t
 
 test("paired gate status requires successful execution and every applicable target for the chosen candidate", () => {
   const regimes = [{ id: "ahead-seeder", roles: ["leader", "joiner"], healthyStart: true, sharingRoles: ["joiner"] }];
-  const record = receipt(20, regimes);
+  const record = receiptWithMatchedMedia(20, 2_000_000);
+  record.plan.regimes = regimes;
   const shortfall = record.trials.find(row => row.trial === 4 && row.mode === steadyOn).viewers[1];
   shortfall.verifiedPeerBytes = 49;
   for (const { mode, viewers } of record.trials) if (mode === steadyOn) viewers[0].stalledMs = 100;
@@ -324,8 +325,8 @@ test("a plan can tighten timing but cannot elevate the topology or loosen the in
   assert.throws(() => summarizePlaybackQualification(record), /Expected a loopback plan/u);
 });
 
-function receiptWithMatchedMedia() {
-  const record = receiptWithNavigation();
+function receiptWithMatchedMedia(repeats, candidateResidualReduction = 0) {
+  const record = receiptWithNavigation(repeats);
   const target = 6_441_068, extra = 6_537_700;
   record.v = 5;
   record.media = { sha256: "a".repeat(64), objects: [[1, 6, target], [1, 7, extra], [0, 6, 901_000]] };
@@ -333,7 +334,7 @@ function receiptWithMatchedMedia() {
     for (const viewer of roomHttp.viewers) {
       const leader = viewer.role === "leader";
       const candidate = mode !== origin;
-      const total = candidate ? (leader ? 86_778_775 : 86_958_627) : (leader ? 85_482_244 : 85_639_744);
+      const total = candidate ? (leader ? 86_778_775 : 86_958_627) - candidateResidualReduction : (leader ? 85_482_244 : 85_639_744);
       const matched = target - (candidate ? (leader ? 477_292 : 573_440) : 0);
       viewer.originBodyBytes = total;
       viewer.matchedMedia = candidate
@@ -344,6 +345,40 @@ function receiptWithMatchedMedia() {
   }
   return record;
 }
+
+test("paired qualification requires strictly lower matched and whole-room HTTP in sharing regimes", () => {
+  const regressions = summary => evaluatePairedPlaybackGates(summary, steadyOff).failedGates;
+  const cold = summarizePlaybackQualification(receipt(20));
+  assert.equal(evaluatePairedPlaybackGates(cold, steadyOff).ok, true);
+
+  const matchedSavingsOnly = summarizePlaybackQualification(receiptWithMatchedMedia(20));
+  assert.equal(matchedSavingsOnly.execution.ok, true);
+  assert.deepEqual(regressions(matchedSavingsOnly).map(({ metric, status, observed }) => [metric, status, observed]), [
+    ["originBodyBytes", "fail", 2_615_414],
+  ]);
+
+  const wholeRoomSavingsOnly = receiptWithMatchedMedia(20, 2_000_000);
+  for (const { trial, mode, roomHttp } of wholeRoomSavingsOnly.trials) {
+    if (trial > 2 || mode !== steadyOff) continue;
+    for (const viewer of roomHttp.viewers) {
+      const [target, , residual] = viewer.matchedMedia.http;
+      const originalBytes = wholeRoomSavingsOnly.media.objects[0][2];
+      residual[1] -= originalBytes - target[1];
+      target[1] = originalBytes;
+    }
+  }
+  assert.deepEqual(regressions(summarizePlaybackQualification(wholeRoomSavingsOnly)).map(({ metric, status, observed }) => [metric, status, observed]), [
+    ["matchedOriginBodyBytes", "fail", 0],
+  ]);
+
+  const missingAttribution = receiptWithMatchedMedia(20, 2_000_000);
+  delete missingAttribution.trials.find(({ mode }) => mode === steadyOff).roomHttp.viewers[0].matchedMedia;
+  const incomplete = summarizePlaybackQualification(missingAttribution);
+  assert.equal(incomplete.execution.ok, true);
+  assert.deepEqual(regressions(incomplete).map(({ metric, status, samples }) => [metric, status, samples]), [
+    ["matchedOriginBodyBytes", "incomplete", 19],
+  ]);
+});
 
 test("reports matched accepted work when extra accepted and unfinished media raise raw room HTTP", () => {
   const summary = summarizePlaybackQualification(receiptWithMatchedMedia());
