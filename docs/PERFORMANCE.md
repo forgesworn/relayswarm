@@ -227,6 +227,11 @@ cold and again with every accepted signature remembered.
   the whole peer deadline. With one such relay and one healthy relay, a native
   fetch with a 4 s peer deadline completed over HyperDHT in about 0.2 s;
   before, it exhausted the deadline and the peer attempt failed.
+- In reconnecting pools, a relay that repeatedly opens and drops its
+  WebSocket advances the same capped, jittered backoff as a failed handshake.
+  A connection that stays open for 10 seconds restores the initial retry
+  interval. Each relay advances independently, so the pool continues using a
+  healthy relay during another relay's backoff.
 - The native client starts Nostr discovery while the DHT bootstraps, and waits
   for both before dialling.
 - The native receiver fills one buffer of the trusted size and hashes as bytes
@@ -341,7 +346,5 @@ Ranked by expected effect. None is implemented here.
 
 1. Count only signatures, not joined or cached requests, against the demo's
    commitment budget, which otherwise caps a server near 48 viewers.
-2. Keep a per-relay retry count so a relay that accepts and then drops each
-   connection backs off instead of being redialled every 1–2 s.
-3. Reduce per-reservation CPU at large ledger states: each operation still
+2. Reduce per-reservation CPU at large ledger states: each operation still
    clones and validates the whole state.

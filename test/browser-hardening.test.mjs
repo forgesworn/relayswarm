@@ -439,6 +439,47 @@ test("reconnecting relay pool becomes ready on its first usable socket while lat
   }
 });
 
+test("relay backoff survives a failed dial and short open, then resets after a stable open", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.method(Math, "random", () => 0);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const advance = async ms => { clock += ms; t.mock.timers.tick(ms); await relayTurns(); };
+  const { Socket, sockets } = controlledRelaySockets();
+  const pool = new RelayPool(["wss://healthy.example", "wss://flapping.example"], { WebSocketImpl: Socket, reconnect: true });
+  const connecting = pool.connect();
+  try {
+    const [healthy, first] = sockets;
+    healthy.open(); first.open(); await connecting;
+    const subscription = pool.subscribe({ kinds: [24170] });
+    first.close();
+    await advance(1_000);
+    assert.equal(sockets.length, 3, "the first reconnect uses the existing retry floor");
+
+    sockets[2].dispatchEvent(new Event("error")); await relayTurns();
+    await advance(1_999);
+    assert.equal(sockets.length, 3, "a failed handshake increases the delay");
+    await advance(1);
+    const short = sockets[3];
+    short.open(); await advance(25); short.close();
+    await advance(3_999);
+    assert.equal(sockets.length, 4, "a short successful handshake preserves the next backoff step");
+    await advance(1);
+
+    const stable = sockets[4];
+    stable.open();
+    assert.deepEqual(stable.sent, healthy.sent, "reconnected relay receives the live subscription");
+    await advance(10_000); stable.close();
+    await advance(999);
+    assert.equal(sockets.length, 5);
+    await advance(1);
+    assert.equal(sockets.length, 6, "a stable open restores the normal first retry delay");
+    assert.deepEqual(pool.sockets, [healthy]);
+    assert.deepEqual(healthy.sent, [["REQ", subscription, { kinds: [24170] }]], "the healthy alternate keeps serving its original subscription");
+  } finally { pool.close(); await Promise.allSettled([connecting]); }
+  assert.equal(pool.pendingSockets.size + pool.retryTimers.size, 0);
+});
+
 test("disjoint first relays discover through a late common ephemeral relay without replaying SDP", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { Socket, sockets } = controlledRelaySockets(true);
