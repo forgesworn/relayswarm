@@ -10,6 +10,7 @@ on:
       - test/*qualification*.mjs
       - test/live-*-report*.mjs
       - test/playback-frame-drops.test.mjs
+      - test/qualify-live-ffmpeg-builds.test.mjs
       - test/support/playback-frame-drops.mjs
       - test/support/novage/**
       - test/support/paced-playback-fixture.mjs
@@ -34,3 +35,4 @@ jobs:
       - run: npm ci
       - run: npm run test:playback:qualification:report
       - run: node --test test/playback-frame-drops.test.mjs
+      - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
