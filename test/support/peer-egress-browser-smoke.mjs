@@ -143,7 +143,7 @@ async function closeServer(server) {
 
 async function runSmoke(executablePath) {
   const receipt = { v: 1, kind: "namespace-browser-rtc-smoke", ok: false,
-    network: "direct isolated Linux veth; no STUN, TURN, NAT or default route", seats: {}, failures: [] };
+    network: "direct isolated Linux veth with a 10 Mbit/s donor cap; no STUN, TURN, NAT or default route", seats: {}, failures: [] };
   const stop = new AbortController();
   const interrupt = () => stop.abort(Error("Interrupted"));
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(80_000)]);
@@ -167,8 +167,9 @@ async function runSmoke(executablePath) {
     const base = `http://localhost:${server.address().port}`;
     tracker = await startNovageTracker(() => base);
     phase = "both-native-chrome-and-loopback-controls";
-    room = await launchPeerEgressRoom({ executablePath, signal, shape: false, loopbackUrls: [base, tracker.url],
+    room = await launchPeerEgressRoom({ executablePath, signal, loopbackUrls: [base, tracker.url],
       browserArgs: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
+    receipt.egress = { before: (await room.snapshot()).qdisc };
     const prepared = await Promise.allSettled(Object.keys(addresses).map(async role => {
       const witness = await initPage(room.browsers[role], base, tracker.url, role, fenceComparisonNetwork);
       receipt.seats[role] = { namespaceInode: room.namespaceInodes[role], browserVersion: room.browserVersions[role], controls: witness.control };
@@ -182,7 +183,11 @@ async function runSmoke(executablePath) {
     signal.throwIfAborted();
     phase = "native-datachannel";
     await observe(prepared.map(result => result.value), receipt, room);
-  } catch (error) { receipt.failures.push({ phase, type: error.name }); }
+    const { qdisc: after } = await room.snapshot();
+    receipt.egress.after = after;
+    assert.equal(after.namespaceInode, receipt.egress.before.namespaceInode);
+    assert.ok(after.qdiscs[0].packets > receipt.egress.before.qdiscs[0].packets);
+  } catch (error) { receipt.failures.push({ phase, type: error.name, ...(error.message.startsWith("Peer shaper") && { detail: error.message }) }); }
   finally {
     const fixtureCloses = settleCloses([() => tracker?.close(), () => server && closeServer(server)], 2500);
     receipt.teardown = await room?.close();

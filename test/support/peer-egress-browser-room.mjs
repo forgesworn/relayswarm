@@ -116,7 +116,7 @@ async function namespacePids(name) {
   return pids;
 }
 
-async function createNetwork(names, owned, signal, shape) {
+async function createNetwork(names, owned, signal) {
   for (const namespace of Object.values(names)) {
     signal.throwIfAborted();
     await sudo("ip", "netns", "add", namespace);
@@ -127,7 +127,7 @@ async function createNetwork(names, owned, signal, shape) {
   for (const [role, namespace] of Object.entries(names)) {
     signal.throwIfAborted();
     await sudo("ip", "-n", namespace, "addr", "add", peerAddresses[role] + "/30", "dev", "peer0");
-    if (shape) await sudo("ip", "-n", namespace, "link", "set", "dev", "peer0", "addrgenmode", "none");
+    await sudo("ip", "-n", namespace, "link", "set", "dev", "peer0", "addrgenmode", "none");
     await sudo("ip", "-n", namespace, "link", "set", "dev", "peer0", "up");
     await sudo("ip", "-n", namespace, "link", "set", "dev", "lo", "up");
     for (const family of ["-4", "-6"]) assert.equal((await sudo("ip", family, "-n", namespace, "route", "show", "default")).trim(), "");
@@ -176,18 +176,19 @@ function loopbackPort(value) {
   return Number(url.port);
 }
 
-export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal, shape = true }) {
+export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal }) {
   assert.equal(process.platform, "linux", "Linux network namespaces are required.");
   assert.ok(process.getuid() > 0, "Run the owned browser fixture as the normal runner user.");
   const ports = [...new Set(loopbackUrls.map(loopbackPort))];
-  const names = Object.fromEntries(Object.keys(peerAddresses).map(role => [role, `rs-browser-${randomBytes(5).toString("hex")}-${role[0]}`]));
+  const token = randomBytes(5).toString("hex");
+  const names = Object.fromEntries(Object.keys(peerAddresses).map(role => [role, `rs-browser-${token}-${role[0]}`]));
   const owned = [], hostProxies = [], controlProxies = [], seats = [], browsers = {}, namespaceInodes = {};
   const qdisc = fileURLToPath(new URL("./peer_egress_qdisc.py", import.meta.url));
   const startSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   let root, closing, donorInode;
 
   async function readQdisc(operation) {
-    assert.ok(shape && donorInode);
+    assert.ok(donorInode);
     try {
       return JSON.parse(await sudo("ip", "netns", "exec", names.donor, "python3", "-B", qdisc, operation,
         "--donor", names.donor, "--namespace-inode", donorInode));
@@ -237,13 +238,11 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     startSignal.throwIfAborted();
     root = await scope();
     assert.ok(Buffer.byteLength(join(root, "audience.sock")) < 104, "Unix-socket path exceeds system capacity.");
-    await createNetwork(names, owned, startSignal, shape);
-    if (shape) {
-      donorInode = (await sudo("stat", "-Lc", "%i", `/run/netns/${names.donor}`)).trim();
-      assert.match(donorInode, /^[1-9][0-9]*$/u);
-      const profile = await readQdisc("apply");
-      assert.equal(profile.ok, true, "Could not install the calibrated donor UDP cap.");
-    }
+    await createNetwork(names, owned, startSignal);
+    donorInode = (await sudo("stat", "-Lc", "%i", `/run/netns/${names.donor}`)).trim();
+    assert.match(donorInode, /^[1-9][0-9]*$/u);
+    const profile = await readQdisc("apply");
+    assert.equal(profile.ok, true, "Could not install the calibrated donor link cap.");
     const routes = [];
     for (const [index, port] of ports.entries()) {
       const path = join(root, `${index}.sock`);
@@ -267,7 +266,7 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     if (failed) throw failed.reason;
     const parent = String((await stat("/proc/self/ns/net", { bigint: true })).ino);
     assert.equal(new Set([parent, ...Object.values(namespaceInodes)]).size, 3, "Expected separate Chromium network namespaces.");
-    if (shape) assert.equal(namespaceInodes.donor, donorInode, "The donor browser missed its calibrated interface.");
+    assert.equal(namespaceInodes.donor, donorInode, "The donor browser missed its calibrated interface.");
     const browserVersions = Object.fromEntries(Object.entries(browsers).map(([role, browser]) => [role, browser.version()]));
     assert.equal(new Set(Object.values(browserVersions)).size, 1, "The two seats used different Chrome builds.");
     return { browsers, browserVersions, namespaceInodes, close, packetSnapshot: () => packetSnapshot(names),

@@ -31,7 +31,6 @@ jobs:
       - run: npm ci --ignore-scripts --prefix test/support/novage
       - run: npm run test:playback:qualification:report
       - run: node --test test/support/rtc-path-witness.test.mjs
-      - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
       - name: Calibrate donor egress on this runner
         run: |
@@ -43,10 +42,11 @@ jobs:
           mkdir -p artifacts/matched-live-peer-egress
           sudo -n python3 -B test/support/calibrate-peer-egress.py > artifacts/matched-live-peer-egress/calibration.json
           jq -e '.ok and .assessment.ok' artifacts/matched-live-peer-egress/calibration.json >/dev/null
-      - name: Verify owned Chrome direct UDP and loopback routing
+      - name: Verify capped Chrome direct UDP and loopback routing
         run: |
           node test/support/peer-egress-browser-smoke.mjs --chrome /opt/google/chrome/chrome > artifacts/matched-live-peer-egress/browser-smoke.json
           jq -e '.ok' artifacts/matched-live-peer-egress/browser-smoke.json >/dev/null
+      - run: scripts/ci-install-ffmpeg.sh
       - name: Compare live publication under the calibrated peer cap
         env:
           REPEATS: ${{ inputs.repeats || '1' }}
