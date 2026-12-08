@@ -243,23 +243,37 @@ export function summarizePlaybackQualification({ v, media, plan, trials, failure
     const samples = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, Array.from({ length: plan.repeats }, (_, index) => samplesByKey.get(key(index + 1, regime.id, mode, role)))]));
     return roleCohort(regime, role, samples, plan.repeats, targets);
   }));
-  const rooms = plan.regimes.map(({ id }) => {
-    const samples = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, Array.from({ length: plan.repeats }, (_, index) => roomSamplesByKey.get(key(index + 1, id, mode)))]));
-    const metrics = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, describeByMetric(samples[mode], ROOM_HTTP_FIELDS)]));
-    const againstOrigin = Object.fromEntries([STEADY_OFF, STEADY_ON].map(mode => [mode, describeDeltas(samples[mode], samples[ORIGIN], ROOM_HTTP_FIELDS)]));
-    return { regime: id, metrics, againstOrigin };
-  });
-
   const matchedMedia = { status: "unavailable" };
+  const matchedDeltas = new Map();
   if (v >= 5) {
     const sizes = matchedMediaCatalogue(media);
     const comparisons = plan.regimes.flatMap(({ id: regime, roles }) => Array.from({ length: plan.repeats }, (_, index) => {
       const trial = index + 1, reference = matchedRooms.get(key(trial, regime, ORIGIN));
-      return [STEADY_OFF, STEADY_ON].map(mode => ({ trial, regime, mode, ...compareMatchedMedia(
-        reference, matchedRooms.get(key(trial, regime, mode)), roles, sizes) }));
+      return [STEADY_OFF, STEADY_ON].map(mode => {
+        const id = key(trial, regime, mode);
+        const comparison = compareMatchedMedia(reference, matchedRooms.get(id), roles, sizes);
+        if (comparison.status === "complete") matchedDeltas.set(id, comparison.matchedDeltaBytes);
+        return { trial, regime, mode, ...comparison };
+      });
     }).flat());
     Object.assign(matchedMedia, { status: comparisons.every(row => row.status === "complete") ? "complete" : "incomplete", comparisons });
   }
+
+  const rooms = plan.regimes.map(({ id, sharingRoles }) => {
+    const peerModes = [STEADY_OFF, STEADY_ON];
+    const samples = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, Array.from({ length: plan.repeats }, (_, index) => roomSamplesByKey.get(key(index + 1, id, mode)))]));
+    const metrics = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode, describeByMetric(samples[mode], ROOM_HTTP_FIELDS)]));
+    const againstOrigin = Object.fromEntries(peerModes.map(mode => [mode, describeDeltas(samples[mode], samples[ORIGIN], ROOM_HTTP_FIELDS)]));
+    const applicable = sharingRoles.length > 0;
+    const originDisplacement = Object.fromEntries(peerModes.map(mode => {
+      const matched = describe(Array.from({ length: plan.repeats }, (_, index) => matchedDeltas.get(key(index + 1, id, mode))));
+      return [mode, {
+        originBodyBytes: bound(againstOrigin[mode].originBodyBytes, plan.repeats, -1, { applicable }),
+        matchedOriginBodyBytes: bound(matched, plan.repeats, -1, { applicable }),
+      }];
+    }));
+    return { regime: id, metrics, againstOrigin, originDisplacement };
+  });
 
   return {
     profile: plan.profile,
@@ -290,6 +304,13 @@ export function evaluatePairedPlaybackGates(summary, candidate) {
         if (gate.status !== "pass" && gate.status !== "not-applicable") {
           failedGates.push({ regime, role, mode, group, metric, ...gate });
         }
+      }
+    }
+  }
+  for (const { regime, originDisplacement } of summary.rooms) {
+    for (const [metric, gate] of Object.entries(originDisplacement[candidate])) {
+      if (gate.status !== "pass" && gate.status !== "not-applicable") {
+        failedGates.push({ regime, mode: candidate, group: "originDisplacement", metric, ...gate });
       }
     }
   }

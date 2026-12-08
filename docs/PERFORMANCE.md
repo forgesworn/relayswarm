@@ -95,10 +95,8 @@ can differ.
 
 An ambiguous callback, missing room, empty intersection or unmatched HTTP
 counter leaves that comparison incomplete. Older versions show the diagnostic
-as unavailable. This comparison leaves the whole-room counters and acceptance
-checks as recorded. It describes HTTP response bodies on the shared synthetic
-fixture. The matched-object difference alone establishes neither lower room
-traffic nor provider savings.
+as unavailable. It describes HTTP response bodies on the shared synthetic
+fixture. Whole-room traffic and provider savings require separate measurements.
 
 Peer-first viewer samples include `peerTimeline` with transport, eligibility
 and request diagnostics from the active swarm. Their `atMs` values share the
@@ -142,10 +140,15 @@ npm run test:playback:qualification -- --repeats 20 --warm-ahead off --origin-me
 ```
 
 Use `peer-first-steady-on` to check that mode instead. Each selected profile must
-complete execution and pass its applicable startup, quality and sharing targets
-for the chosen mode against origin-only playback. The receipt records failed or
-incomplete targets under `summary.pairedGates`. A loopback result applies to its
-recorded fixture and host.
+complete execution and pass its applicable startup, quality, sharing and origin
+HTTP targets for the chosen mode against origin-only playback. In each sharing
+regime, both whole-room and matched-object HTTP body bytes must be lower at the
+p95 of the paired differences. Both measurements require all planned pairs.
+Every observed whole-room media body remains in that comparison, including
+partial downloads and retries. The matched comparison requires valid attribution
+for the accepted objects recorded by each viewer. Failed or incomplete targets
+appear under `summary.pairedGates`. A loopback result applies to its recorded
+fixture and host.
 
 The runtime command writes to `artifacts/playback-runtime-qualification/`. It
 runs the real-clock six-MiB cases with committed WASM serially and requires each
