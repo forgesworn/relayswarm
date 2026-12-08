@@ -188,8 +188,15 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
 
   async function readQdisc(operation) {
     assert.ok(shape && donorInode);
-    return JSON.parse(await sudo("ip", "netns", "exec", names.donor, "python3", "-B", qdisc, operation,
-      "--donor", names.donor, "--namespace-inode", donorInode));
+    try {
+      return JSON.parse(await sudo("ip", "netns", "exec", names.donor, "python3", "-B", qdisc, operation,
+        "--donor", names.donor, "--namespace-inode", donorInode));
+    } catch (error) {
+      let failure;
+      try { ({ failure } = JSON.parse(error.stdout)); } catch {}
+      if (!failure) throw error;
+      throw new Error(`Peer shaper ${operation} failed (${failure})`, { cause: error });
+    }
   }
 
   async function teardown() {
@@ -263,9 +270,8 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     if (shape) assert.equal(namespaceInodes.donor, donorInode, "The donor browser missed its calibrated interface.");
     const browserVersions = Object.fromEntries(Object.entries(browsers).map(([role, browser]) => [role, browser.version()]));
     assert.equal(new Set(Object.values(browserVersions)).size, 1, "The two seats used different Chrome builds.");
-    return { browsers, browserVersions, namespaceInodes, close, packetSnapshot: () => packetSnapshot(names), snapshot: async () => ({
-      epochMs: Date.now(), qdisc: await readQdisc("readback"), links: await packetSnapshot(names),
-    }) };
+    return { browsers, browserVersions, namespaceInodes, close, packetSnapshot: () => packetSnapshot(names),
+      snapshot: async () => ({ qdisc: await readQdisc("readback") }) };
   } catch (error) {
     const result = await close();
     if (!result.ok) throw new Error(`${error.message} Owned Chrome fixture cleanup failed.`, { cause: error });

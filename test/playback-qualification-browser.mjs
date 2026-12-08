@@ -703,12 +703,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
         for (let remaining = row.cutoffEpochMs - Date.now(); remaining > 0; remaining = row.cutoffEpochMs - Date.now()) {
           await delay(remaining, undefined, { signal });
         }
-        const captureEgress = peerRoom && Promise.all([
-          peerRoom.snapshot(),
-          Promise.all(viewers.map(async ({ role, page }) => [role, await comparison.peerEgress.readPeerPath(page, row.cutoffEpochMs)])),
-        ]).then(([after, paths]) => Object.assign(row.egress, { after, paths: Object.fromEntries(paths) }))
-          .catch(error => row.failures.push("Peer egress capture: " + error.message));
-        await Promise.all(viewers.map(async viewer => {
+        const captures = viewers.map(viewer => async () => {
           try {
             viewer.result = await captureViewer(viewer);
             validateViewer(viewer.result, mode, false, viewer.live, comparison?.engine);
@@ -721,8 +716,22 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
           } catch (error) {
             row.failures.push(viewer.role + ": " + error.message);
           }
-        }));
-        await captureEgress;
+        });
+        if (peerRoom) {
+          captures.push(async () => {
+            const [after, paths] = await Promise.all([
+              peerRoom.snapshot(),
+              Promise.all(viewers.map(async ({ role, page }) => [role, await comparison.peerEgress.readPeerPath(page, row.cutoffEpochMs)])),
+            ]);
+            Object.assign(row.egress, { after, paths: Object.fromEntries(paths) });
+          });
+          const results = await comparison.peerEgress.settle(captures, 4000);
+          for (const [index, result] of results.entries()) {
+            if (result.status === "rejected") {
+              row.failures.push(`${viewers[index]?.role ?? "Peer egress"} capture: ${result.reason.message}`);
+            }
+          }
+        } else await Promise.all(captures.map(capture => capture()));
         if (viewers.every(viewer => Number.isFinite(viewer.result?.startEpochMs))) {
           row.startSpreadMs = Math.abs(viewers[0].result.startEpochMs - viewers[1].result.startEpochMs);
           assert.ok(row.startSpreadMs <= SIMULTANEOUS_START_MS, "Viewer clicks were more than 250 ms apart.");
@@ -771,7 +780,7 @@ const liveRun = liveEngineComparison ? {
   name: "live-engine-comparison", directory: runDirectory, output: join(runDirectory, "live-engine-comparison.json"),
   receipt: { ...receiptBase, v: 1, kind: "relayswarm-live-engine-comparison",
     environment: { ...receiptBase.environment,
-      topology: equalPeerEgress ? "separate owned Linux network namespaces, shaped direct donor UDP, loopback HTTP and signalling"
+      topology: equalPeerEgress ? "separate owned Linux network namespaces, all outbound donor peer-link packets shaped at 10 Mbit/s, loopback HTTP and signalling"
         : "same host, loopback HTTP and signalling, no configured STUN or TURN",
       isolation: equalPeerEgress ? "two new Chrome processes, interfaces and a publisher per arm with a shared immutable encode"
         : "fresh publisher and browser contexts per arm with a shared immutable encode and browser",

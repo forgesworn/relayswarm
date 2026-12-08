@@ -88,10 +88,11 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   capped.plan.profile = "equal-peer-egress";
   for (const row of capped.trials) {
     const peerRoom = row.engine !== "origin";
-    const capture = (epochMs, traffic) => ({ epochMs, qdisc: { ok: true, operation: "readback", namespaceInode: "101",
-      profile: { id: "fixture-donor-ipv4-udp-10mbit", capBitsPerSecond: 10_000_000 },
-      qdiscs: [{ handle: "10:", bytes: traffic * 1000, packets: traffic, drops: 0, overlimits: traffic },
-        { handle: "20:", bytes: 0, packets: 0, drops: 0, overlimits: 0 }] } });
+    const capture = (epochMs, traffic) => ({ qdisc: { ok: true, operation: "readback", namespaceInode: "101", interfaces: ["lo", "peer0"],
+      qdiscReadStartedEpochMs: epochMs, qdiscReadFinishedEpochMs: epochMs + 10,
+      profile: { id: "fixture-donor-peer-link-10mbit", capBitsPerSecond: 10_000_000, device: "peer0",
+        selector: { direction: "egress", traffic: "all" } },
+      qdiscs: [{ root: true, handle: "10:", kind: "tbf", bytes: traffic * 1000, packets: traffic, drops: 0, overlimits: traffic }] } });
     const path = expected => ({ supported: true, dropped: 0, status: peerRoom ? "expected" : "no-connection", observations: [],
       beforeCutoff: { expected }, terminalRead: { sampled: true, cutoffEpochMs: row.cutoffEpochMs } });
     row.egress = { before: capture(row.cutoffEpochMs - 500, 0), after: capture(row.cutoffEpochMs + 5, peerRoom ? 50 : 0),
@@ -106,6 +107,13 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   candidateEgress.paths.audience.beforeCutoff.expected.received = 0;
   assert.equal(scoreCap().peerNetworkCapVerified, false);
   candidateEgress.paths.audience.beforeCutoff.expected.received = 900;
+  candidateEgress.paths.audience.status = "unassessed";
+  assert.equal(scoreCap().peerNetworkCapVerified, true);
+  assert.equal(scoreCap().comparisons[0].egress.relayswarm.fullyAttributed, false);
+  const { qdisc } = candidateEgress.after;
+  qdisc.qdiscReadFinishedEpochMs += 500;
+  assert.equal(scoreCap().peerNetworkCapVerified, false);
+  qdisc.qdiscReadFinishedEpochMs -= 500;
   candidateEgress.after.qdisc.namespaceInode = "102";
   assert.equal(scoreCap().peerNetworkCapVerified, false);
 

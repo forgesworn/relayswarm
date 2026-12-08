@@ -21,7 +21,7 @@ import sys
 import time
 
 from peer_egress_qdisc import (
-    AUDIENCE_IP, BURST_BYTES, BYPASS_HANDLE, DEVICE, DONOR_IP, PREFIX_LENGTH, PROFILE,
+    AUDIENCE_IP, BURST_BYTES, DEVICE, DONOR_IP, PREFIX_LENGTH, PROFILE,
     QUEUE_BYTES, RATE_BITS, SHAPED_HANDLE, command,
 )
 
@@ -29,12 +29,13 @@ from peer_egress_qdisc import (
 QDISC_HELPER = Path(__file__).resolve().with_name("peer_egress_qdisc.py")
 SECONDS = 6
 UDP_PAYLOAD_BYTES = 1200
+PROBE_IPS = {"donor": DONOR_IP, "audience": AUDIENCE_IP, "donor-loopback": "127.0.0.1"}
 # Each probe has its own one-off iperf3 listener. Reverse means reversing the
 # client and server namespaces, preserving unambiguous receiver-side JSON.
 PROBES = {
     "cappedUdp": ("donor", "audience", 46001, "UDP", "16M"),
     "reverseUdp": ("audience", "donor", 46002, "UDP", "16M"),
-    "bypassTcp": ("donor", "audience", 46003, "TCP", "32M"),
+    "loopbackTcp": ("donor-loopback", "donor-loopback", 46003, "TCP", "32M"),
 }
 
 
@@ -42,13 +43,13 @@ class Network:
     def __init__(self):
         token = secrets.token_hex(6)
         self.names = {"donor": f"rs-cap-{token}-d", "audience": f"rs-cap-{token}-a"}
-        self.ips = {"donor": DONOR_IP, "audience": AUDIENCE_IP}
         self.owned = []
         self.jobs = {}
         self.donor_inode = None
 
     def prefix(self, seat):
-        return ("ip", "netns", "exec", self.names[seat])
+        namespace = "donor" if seat == "donor-loopback" else seat
+        return ("ip", "netns", "exec", self.names[namespace])
 
     def create(self):
         # Defer Ctrl-C/termination until each new resource has an owner entry.
@@ -64,7 +65,8 @@ class Network:
         command("ip", "-n", donor, "link", "add", DEVICE, "type", "veth", "peer", "name", "peer1", "netns", audience)
         command("ip", "-n", audience, "link", "set", "peer1", "name", DEVICE)
         for seat, name in self.names.items():
-            command("ip", "-n", name, "addr", "add", f"{self.ips[seat]}/{PREFIX_LENGTH}", "dev", DEVICE)
+            command("ip", "-n", name, "addr", "add", f"{PROBE_IPS[seat]}/{PREFIX_LENGTH}", "dev", DEVICE)
+            command("ip", "-n", name, "link", "set", "dev", DEVICE, "addrgenmode", "none")
             command("ip", "-n", name, "link", "set", "dev", DEVICE, "up")
             command("ip", "-n", name, "link", "set", "dev", "lo", "up")
 
@@ -88,7 +90,7 @@ class Network:
         try:
             self.jobs[label] = subprocess.Popen(
                 (*self.prefix(seat), "setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--no-new-privs",
-                 "iperf3", "--json", "--bind", self.ips[seat], *args),
+                 "iperf3", "--json", "--bind", PROBE_IPS[seat], *args),
                 cwd="/", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
         finally:
@@ -114,7 +116,7 @@ class Network:
         for name, (client, server, port, protocol, offered_rate) in PROBES.items():
             starts.append(time.monotonic())
             udp = ("--udp", "--length", str(UDP_PAYLOAD_BYTES)) if protocol == "UDP" else ()
-            self.start(f"{name}:sender", client, "--client", self.ips[server], "--port", str(port), *udp,
+            self.start(f"{name}:sender", client, "--client", PROBE_IPS[server], "--port", str(port), *udp,
                        "--bitrate", offered_rate, "--omit", "1", "--interval", "1", "--time", str(SECONDS))
         receipt["clientLaunchSpreadMs"] = (max(starts) - min(starts)) * 1000
         deadline = time.monotonic() + SECONDS + 8
@@ -150,13 +152,16 @@ class Network:
                               "processesStarted": len(self.jobs), "processesStoppedInCleanup": stopped}
 
 
-def settled_rates(probe, expected_protocol, sender):
+def settled_rates(probe, expected_protocol, sender, local, remote):
     result = probe["result"]
     if probe["exit"] or "error" in result or "start" not in result:
         raise ValueError(f"Invalid iperf3 result for {expected_protocol} {'sender' if sender else 'receiver'}")
     test = result["start"]["test_start"]
     if (test["protocol"], test["num_streams"], test["omit"], test["duration"], test["reverse"]) != (expected_protocol, 1, 1, SECONDS, 0):
         raise ValueError("Unexpected iperf3 test settings")
+    [connection] = result["start"]["connected"]
+    if (connection["local_host"], connection["remote_host"]) != (PROBE_IPS[local], PROBE_IPS[remote]):
+        raise ValueError("iperf3 reported unexpected connected endpoints")
     intervals = [interval["sum"] for interval in result["intervals"]]
     settled = [row for row in intervals if row["omitted"] is False and 0.9 <= row["seconds"] <= 1.1]
     if len(settled) < SECONDS - 1:
@@ -181,26 +186,25 @@ def delta_counters(before, after, handle):
 
 def assess(receipt):
     flows = {}
-    for name, (_, _, _, protocol, _) in PROBES.items():
-        sent = settled_rates(receipt["probes"][f"{name}:sender"], protocol, True)
-        received = settled_rates(receipt["probes"][f"{name}:receiver"], protocol, False)
-        flows[name] = {"sendMedianBitsPerSecond": statistics.median(sent),
+    for name, (client, server, _, protocol, _) in PROBES.items():
+        sent = settled_rates(receipt["probes"][f"{name}:sender"], protocol, True, client, server)
+        received = settled_rates(receipt["probes"][f"{name}:receiver"], protocol, False, server, client)
+        flows[name] = {"path": f"{client} to {server}", "protocol": protocol,
+                       "sendMedianBitsPerSecond": statistics.median(sent),
                        "receiveMedianBitsPerSecond": statistics.median(received),
                        "receiveMaxBitsPerSecond": max(received), "receivedIntervals": len(received)}
     shaped = delta_counters(receipt["before"], receipt["after"], SHAPED_HANDLE)
-    bypass = delta_counters(receipt["before"], receipt["after"], BYPASS_HANDLE)
     checks = {
         "concurrentClients": math.isfinite(receipt["clientLaunchSpreadMs"]) and receipt["clientLaunchSpreadMs"] <= 250,
         "cappedUdpOfferedAboveCap": flows["cappedUdp"]["sendMedianBitsPerSecond"] >= 14_000_000,
         # iperf3 counts UDP payload, while the qdisc charges packet bytes.
         "cappedUdpReceiveRate": 9_000_000 <= flows["cappedUdp"]["receiveMedianBitsPerSecond"] <= RATE_BITS
         and flows["cappedUdp"]["receiveMaxBitsPerSecond"] <= 10_200_000,
-        "reverseUdpBypassesCap": flows["reverseUdp"]["receiveMedianBitsPerSecond"] >= 14_000_000,
-        "tcpBypassesCap": flows["bypassTcp"]["receiveMedianBitsPerSecond"] >= 24_000_000,
+        "reverseUdpOutsideDonorCap": flows["reverseUdp"]["receiveMedianBitsPerSecond"] >= 14_000_000,
+        "donorLoopbackTcpOutsidePeerLinkCap": flows["loopbackTcp"]["receiveMedianBitsPerSecond"] >= 24_000_000,
         "qdiscShowsShaping": shaped["overlimits"] > 0 and shaped["bytes"] >= 5_000_000 and shaped["packets"] > 0,
-        "qdiscShowsBypass": bypass["bytes"] >= 15_000_000 and bypass["packets"] > 0,
     }
-    return {"ok": all(checks.values()), "checks": checks, "flows": flows, "qdiscDelta": {"shaped": shaped, "bypass": bypass}}
+    return {"ok": all(checks.values()), "checks": checks, "flows": flows, "qdiscDelta": {"shaped": shaped}}
 
 
 def interrupted(signum, _frame):
@@ -209,7 +213,7 @@ def interrupted(signum, _frame):
 
 def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
-    receipt = {"version": 1, "scope": "synthetic-ipv4-udp-veth-calibration", "ok": False, "probes": {}, "failures": [],
+    receipt = {"version": 1, "scope": "synthetic-donor-veth-egress-calibration", "ok": False, "probes": {}, "failures": [],
                "profile": {"capBitsPerSecond": RATE_BITS, "burstBytes": BURST_BYTES, "queueBytes": QUEUE_BYTES,
                            "probeSeconds": SECONDS, "udpPayloadBytes": UDP_PAYLOAD_BYTES, "qdisc": PROFILE}}
     network = Network()

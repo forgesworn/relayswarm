@@ -9,33 +9,36 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 function readPeerEgress(row) {
   const { before, after, paths, browserVersions, teardown } = row.egress ?? {};
   const start = before?.qdisc, end = after?.qdisc;
+  const timed = capture => Number.isFinite(capture.qdiscReadStartedEpochMs) && Number.isFinite(capture.qdiscReadFinishedEpochMs) &&
+    capture.qdiscReadStartedEpochMs <= capture.qdiscReadFinishedEpochMs;
   if (!start?.ok || !end?.ok || start.operation !== "readback" || end.operation !== "readback" ||
       !start.namespaceInode || start.namespaceInode !== end.namespaceInode ||
-      start.profile?.id !== "fixture-donor-ipv4-udp-10mbit" || start.profile.capBitsPerSecond !== 10_000_000 ||
+      [start, end].some(capture => !Array.isArray(capture.interfaces) || capture.interfaces.join(",") !== "lo,peer0" ||
+        !Array.isArray(capture.qdiscs) || capture.qdiscs.length !== 1) ||
+      start.profile?.id !== "fixture-donor-peer-link-10mbit" || start.profile.capBitsPerSecond !== 10_000_000 ||
+      start.profile.device !== "peer0" || start.profile.selector?.direction !== "egress" || start.profile.selector.traffic !== "all" ||
       JSON.stringify(start.profile) !== JSON.stringify(end.profile) ||
-      !Number.isFinite(before.epochMs) || before.epochMs >= row.cutoffEpochMs || !Number.isFinite(after.epochMs) ||
-      after.epochMs < row.cutoffEpochMs - 10 || after.epochMs > row.cutoffEpochMs + 500 ||
+      !timed(start) || start.qdiscReadFinishedEpochMs >= row.cutoffEpochMs || !timed(end) ||
+      end.qdiscReadStartedEpochMs < row.cutoffEpochMs - 10 || end.qdiscReadFinishedEpochMs > row.cutoffEpochMs + 500 ||
       !browserVersions?.donor || browserVersions.donor !== browserVersions.audience || !teardown?.ok || teardown.namespacesRemoved !== 2) return null;
-  function counterDelta(handle) {
-    const initial = start.qdiscs?.find(qdisc => qdisc.handle === handle);
-    const final = end.qdiscs?.find(qdisc => qdisc.handle === handle);
-    const names = ["bytes", "packets", "drops", "overlimits"];
-    if (!initial || !final || names.some(name => !count(initial[name]) || !count(final[name]) || final[name] < initial[name])) return null;
-    return Object.fromEntries(names.map(name => [name, final[name] - initial[name]]));
-  }
-  const shaped = counterDelta("10:"), bypass = counterDelta("20:");
-  if (!shaped || !bypass) return null;
+  const [initial] = start.qdiscs, [final] = end.qdiscs;
+  const names = ["bytes", "packets", "drops", "overlimits"];
+  if (![initial, final].every(qdisc => qdisc?.root === true && qdisc.handle === "10:" && qdisc.kind === "tbf") ||
+      names.some(name => !count(initial[name]) || !count(final[name]) || final[name] < initial[name])) return null;
+  const shaped = Object.fromEntries(names.map(name => [name, final[name] - initial[name]]));
   const validPaths = ROLES.every(role => {
     const path = paths?.[role], read = path?.terminalRead;
     return path?.supported && read?.sampled && read.cutoffEpochMs === row.cutoffEpochMs && path.dropped === 0 &&
       !path.alternateWithData && Array.isArray(path.observations) && !path.observations.some(sample => sample.selection === "alternate");
   });
   if (!validPaths) return null;
-  if (row.engine === "origin" && (shaped.packets || !ROLES.every(role => paths[role].status === "no-connection"))) return null;
+  if (row.engine === "origin" && !ROLES.every(role => paths[role].status === "no-connection")) return null;
   const appPeerBytes = row.viewers.reduce((sum, viewer) => sum + (row.engine === "novage" ? viewer.novage.downloadedBytes : viewer.verifiedPeerBytes), 0);
   const scopedTraffic = paths.donor.beforeCutoff?.expected?.sent > 0 && paths.audience.beforeCutoff?.expected?.received > 0;
   if (!count(appPeerBytes) || (appPeerBytes > 0 && (!scopedTraffic || shaped.packets === 0))) return null;
-  return { shaped, bypass, scopedTraffic, chrome: browserVersions.donor,
+  return { shaped, scopedTraffic, chrome: browserVersions.donor,
+    // The root shaper caps all packets on the only peer interface even when
+    // the browser could not attribute every data-channel interval.
     fullyAttributed: ROLES.every(role => paths[role].status !== "unassessed"), profile: start.profile.id };
 }
 
