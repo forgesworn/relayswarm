@@ -41,9 +41,11 @@ const sessions = [], snapshots = [];
 const fieldOptions = (() => {
   const query = new URLSearchParams(location.search ?? ""), trace = Number(query.get("trace") ?? 0);
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
+    const liveSync = query.get("qualificationLiveSync");
     return { multiHolder: true, abrIgnorePeers: true, traceRequests: 0, zeroBudgetPeerRace: true, lateHaveRace: true,
       sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
-      steadyPeerWindow: query.get("steadyPeerWindow") === "1" };
+      steadyPeerWindow: query.get("steadyPeerWindow") === "1",
+      liveSyncDuration: liveSync === "8" || liveSync === "11" ? Number(liveSync) : undefined };
   }
   return { multiHolder: query.get("multiHolder") === "1", abrIgnorePeers: query.get("abrIgnorePeers") === "1", traceRequests: Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0 };
 })();
@@ -293,7 +295,9 @@ function mountPlayer({ reloadNative = false } = {}) {
       const playlistRetry = createLivePlaylistRetry({ loadPolicy: Hls.DefaultConfig.playlistLoadPolicy, Loader: Hls.DefaultConfig.pLoader ?? Hls.DefaultConfig.loader,
         ErrorController: Hls.DefaultConfig.errorController, errorEvent: Hls.Events.ERROR,
         current: () => hls === mountedHls && document.visibilityState === "visible", live: () => mountedHls?.latestLevelDetails?.live === true });
-      hls = mountedHls = new Hls({ ...(session.mediaCapabilities?.parts === true ? {} : { liveSyncDurationCount: 4 }), maxBufferLength: 20, maxMaxBufferLength: 30,
+      const liveSync = session.mediaCapabilities?.parts === true ? {} : fieldOptions.liveSyncDuration === undefined
+        ? { liveSyncDurationCount: 4 } : { liveSyncDuration: fieldOptions.liveSyncDuration };
+      hls = mountedHls = new Hls({ ...liveSync, maxBufferLength: 20, maxMaxBufferLength: 30,
         workerPath: `/hls-transmuxer-${Hls.version}.js`,
         playlistLoadPolicy: playlistRetry.loadPolicy, pLoader: playlistRetry.Loader, errorController: playlistRetry.ErrorController });
       initialLoader = hls.config.fLoader;
@@ -538,6 +542,10 @@ window.addEventListener("pagehide", () => { suspendPeerAuthority(); mediaRecover
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { suspendPeerAuthority(); mediaRecovery.cancel("page-hidden"); } else policyRenewal.resume(); });
 window.addEventListener("pageshow", () => { policyRenewal.resume(); if (startRequestedAt !== null && !swarm) { byId("kill").disabled = true; status("Peer delivery stopped while this page was inactive. Apply settings to rejoin."); setResumeStatus("If playback stopped, use Resume playback to reload the stream from origin. Uploading remains off."); } });
 window.relaySwarmDemo = { report, stop: () => { cancelSettingsApply(); mediaRecovery.cancel(); stopSwarm(); render(); }, ready: () => Boolean(session), turnLeaseObservation: () => turnCredentials.leaseObservation(), media: video };
+if (fieldOptions.liveSyncDuration !== undefined) {
+  window.relaySwarmDemo.liveQualificationTiming = () => ({ isLive: hls?.latestLevelDetails?.live === true, paused: video.paused,
+    latencySeconds: hls?.latency ?? null, targetSeconds: hls?.targetLatency ?? null });
+}
 function reportingAvailability(available, message, switchedOff = false) {
   byId("telemetry").disabled = !available;
   if (!available) byId("telemetry").checked = false;

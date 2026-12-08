@@ -9,11 +9,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
+import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
 import { projectAcceptedMedia } from "./playback-qualification-media.mjs";
 import {
   evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
 } from "./playback-qualification-report.mjs";
+import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
 
 const REGIMES = [
   { id: "cold", roles: ["viewer"], healthyStart: true, sharingRoles: [] },
@@ -38,6 +40,7 @@ const { values } = parseArgs({ options: {
   "require-paired-gates": { type: "string" },
   "min-4k-share": { type: "string" },
   "observation-ms": { type: "string", default: "10000" },
+  "live-audience-delay": { type: "boolean", default: false },
   "first-read-delay-ms": { type: "string", default: "6000" },
   "seeder-lead-ms": { type: "string", default: "3500" },
   "startup-timeout-ms": { type: "string", default: "25000" },
@@ -61,6 +64,13 @@ if (min4kShare !== undefined) {
   assert.ok(Number.isFinite(min4kShare) && min4kShare > 0 && min4kShare <= 1, "--min-4k-share must be greater than 0 and at most 1.");
 }
 const observationMs = integer("observation-ms", 4000, 30000);
+const liveAudienceDelay = values["live-audience-delay"];
+const liveBaselineSeconds = 8;
+if (liveAudienceDelay) {
+  assert.ok(repeats >= 2 && observationMs === 30000 && values["warm-ahead"] === "off" &&
+    values["origin-media"] === "unpaced" && !values.headed && !values.regime && pairedCandidate === undefined,
+    "Live audience delay requires two or more repetitions, a 30-second window, headless Chrome, warm-ahead off and unpaced origin.");
+}
 const firstReadDelayMs = integer("first-read-delay-ms", 1, 9000);
 const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
 const startupTimeoutMs = integer("startup-timeout-ms", 5000, 90000);
@@ -94,7 +104,7 @@ const receiptBase = {
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
-function installFrameProbe({ sustained4kMs, observationMs }) {
+function installFrameProbe({ sustained4kMs, observationMs, live }) {
   // Record when the real Start control becomes actionable, before the harness
   // sets playback options or asks Chromium to expose loopback ICE candidates.
   const readyObserver = new MutationObserver(() => {
@@ -127,6 +137,15 @@ function installFrameProbe({ sustained4kMs, observationMs }) {
     const start = performance.now();
     const startEpochMs = performance.timeOrigin + start;
     const visibilityAtClick = sampleVisibility(video, startControl);
+    const bounds = live ? window.playbackQualificationBounds : null;
+    const liveLagSamples = [];
+    let visibleThroughout = document.visibilityState === "visible";
+    let previousFrameEpochMs = null, liveFourKMs = 0, lastLagEpochMs = -Infinity, targetLatencyMs = null;
+    if (bounds) document.addEventListener("visibilitychange", () => {
+      if (performance.timeOrigin + performance.now() <= bounds.cutoffEpochMs && document.visibilityState !== "visible") {
+        visibleThroughout = false;
+      }
+    });
     let firstFrame = null, timeTo4kMs = null, timeToSustained4kMs = null;
     let previousMediaTime = null, previous4k = false, fourKRunMs = 0, fourKMediaMs = 0, elapsedMediaMs = 0;
     // Score in whole microseconds so the same media interval has the same weight in every arm.
@@ -151,7 +170,11 @@ function installFrameProbe({ sustained4kMs, observationMs }) {
           fourKMediaMs, elapsedMediaMs, liveLatencyMs: null, supportsFrameCallback: typeof video.requestVideoFrameCallback === "function" };
       },
       visibility: () => ({ atClick: visibilityAtClick, atCapture: sampleVisibility(video) }),
-      fourKWindow: () => ({ horizonMs: observationMs, coveredMs: observedUs / 1000, fourKMs: observed4kUs / 1000 }),
+      fourKWindow: () => bounds
+        ? { horizonMs: observationMs, coveredMs: observationMs, fourKMs: liveFourKMs }
+        : { horizonMs: observationMs, coveredMs: observedUs / 1000, fourKMs: observed4kUs / 1000 },
+      liveReport: () => ({ firstFrameEpochMs: firstFrame ? startEpochMs + firstFrame.atMs : null,
+        captureEpochMs: performance.timeOrigin + performance.now(), liveLagSamples, targetLatencyMs, visibleThroughout }),
     };
     const frame = (now, metadata) => {
       const { width, height, mediaTime } = metadata;
@@ -162,6 +185,23 @@ function installFrameProbe({ sustained4kMs, observationMs }) {
       }
       presentedFrames = metadata.presentedFrames;
       const is4k = width >= 3840 && height >= 2160;
+      if (bounds) {
+        const atEpochMs = performance.timeOrigin + now;
+        const visible = document.visibilityState === "visible";
+        // Startup and visible frame gaps longer than 150 ms earn no UHD credit.
+        if (visible && previousFrameEpochMs !== null && atEpochMs - previousFrameEpochMs <= 150 && is4k && previous4k) {
+          liveFourKMs += Math.max(0, Math.min(atEpochMs, bounds.cutoffEpochMs) - Math.max(previousFrameEpochMs, bounds.publicationEpochMs));
+        }
+        previousFrameEpochMs = visible ? atEpochMs : null;
+        if (visible && atEpochMs <= bounds.cutoffEpochMs && atEpochMs - lastLagEpochMs >= 950) {
+          const timing = window.relaySwarmDemo.liveQualificationTiming();
+          if (timing.isLive && !timing.paused && Number.isFinite(timing.latencySeconds) && timing.latencySeconds > 0) {
+            liveLagSamples.push({ atEpochMs, latencyMs: timing.latencySeconds * 1000 });
+            targetLatencyMs = timing.targetSeconds === null ? null : timing.targetSeconds * 1000;
+            lastLagEpochMs = atEpochMs;
+          }
+        }
+      }
       const intervalMs = previousMediaTime === null ? 0 : Math.max(0, (mediaTime - previousMediaTime) * 1000);
       if (previousMediaTime !== null && observedUs < observationUs) {
         const intervalUs = Math.max(0, Math.round(mediaTime * 1_000_000) - Math.round(previousMediaTime * 1_000_000));
@@ -186,17 +226,18 @@ function installFrameProbe({ sustained4kMs, observationMs }) {
   }, { capture: true });
 }
 
-async function measureHttp(context, page, origin, pacing, getHeldPath, objectIdsByPath) {
+async function measureHttp(context, page, origin, pacing, getHeldPath, objectIdsByPath, windowEnd) {
   const client = await context.newCDPSession(page);
   const loads = new Map();
   const appliedRules = new Map();
   let pacingRule, attributable = true;
+  const afterWindow = (load, timestamp) => windowEnd && load.requestEpochMs + (timestamp - load.timestamp) * 1000 > windowEnd();
   if (pacing) client.on("Network.requestWillBeSentExtraInfo", ({ requestId, appliedNetworkConditionsId }) => {
     if (appliedNetworkConditionsId) appliedRules.set(requestId, appliedNetworkConditionsId);
   });
   client.on("Network.requestWillBeSent", ({ requestId, request, timestamp, wallTime, redirectResponse }) => {
     if (loads.has(requestId)) attributable = false;
-    if (isOriginMediaBody(request.url, origin)) {
+    if (isOriginMediaBody(request.url, origin) && !(windowEnd && wallTime * 1000 > windowEnd())) {
       const url = new URL(request.url), id = objectIdsByPath.get(url.pathname);
       if (redirectResponse || request.method !== "GET" || id === undefined || url.search || url.hash) attributable = false;
       loads.set(requestId, { path: url.pathname, id, timestamp, requestEpochMs: wallTime * 1000,
@@ -208,7 +249,7 @@ async function measureHttp(context, page, origin, pacing, getHeldPath, objectIds
   });
   client.on("Network.responseReceived", ({ requestId, response, timestamp }) => {
     const load = loads.get(requestId);
-    if (!load) return;
+    if (!load || afterWindow(load, timestamp)) return;
     if (response.fromDiskCache || response.fromServiceWorker || response.fromPrefetchCache) attributable = false;
     const responseMs = (timestamp - load.timestamp) * 1000;
     load.responseEpochMs = load.requestEpochMs + responseMs;
@@ -222,7 +263,7 @@ async function measureHttp(context, page, origin, pacing, getHeldPath, objectIds
   });
   client.on("Network.dataReceived", ({ requestId, dataLength, timestamp }) => {
     const load = loads.get(requestId);
-    if (!load) return;
+    if (!load || afterWindow(load, timestamp)) return;
     load.bodyBytes += dataLength;
     if (pacing && dataLength > 0 && load.firstDataMs === undefined) {
       load.firstDataMs = (timestamp - load.timestamp) * 1000;
@@ -231,13 +272,13 @@ async function measureHttp(context, page, origin, pacing, getHeldPath, objectIds
   });
   client.on("Network.loadingFinished", ({ requestId, timestamp }) => {
     const load = loads.get(requestId);
-    if (!load) return;
+    if (!load || afterWindow(load, timestamp)) return;
     load.complete = true;
     if (pacing) load.completeMs = (timestamp - load.timestamp) * 1000;
   });
-  client.on("Network.loadingFailed", ({ requestId }) => {
+  client.on("Network.loadingFailed", ({ requestId, timestamp }) => {
     const load = loads.get(requestId);
-    if (load) load.failed = true;
+    if (load && !afterWindow(load, timestamp)) load.failed = true;
   });
   await client.send("Network.enable");
   await client.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -324,7 +365,7 @@ function hasPacingWitness({ bodyBytes, firstChunkBytes, responseMs, firstDataMs,
 }
 
 async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, { warmAhead, originMediaPacing }, fixture) {
-  const { role } = viewer;
+  const { role, live } = viewer;
   viewer.context = await browser.newContext({ viewport: VIEWPORT });
   viewer.page = await viewer.context.newPage();
   const { context, page } = viewer;
@@ -335,7 +376,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   });
   const origin = new URL(base).origin;
   let heldMediaPath = null;
-  viewer.http = await measureHttp(context, page, origin, originMediaPacing, () => heldMediaPath, fixture.objectIdsByPath);
+  viewer.http = await measureHttp(context, page, origin, originMediaPacing, () => heldMediaPath, fixture.objectIdsByPath, live?.windowEnd);
   if (injectDelay) {
     viewer.injection = { requestedMs: firstReadDelayMs, appliedMs: null, forwarded: false };
     await page.route(url => isOriginMediaBody(url.href, origin), async route => {
@@ -357,10 +398,11 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
       }
     }, { times: 1 });
   }
-  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs });
+  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live) });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
+  if (live) url.searchParams.set("qualificationLiveSync", String(live.targetSeconds));
   await page.goto(url.href);
   const ready = await page.waitForFunction(() => window.playbackQualificationNavigation);
   await ready.dispose();
@@ -371,7 +413,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   });
   assert.equal(await page.locator("#upload").isChecked(), false, role + " began with upload consent");
   await page.locator("#mode").selectOption(mode === "origin-only" ? "off" : "peer-first");
-  if (mode !== "origin-only") {
+  if (mode !== "origin-only" && (live?.upload ?? true)) {
     await page.locator("#allowance").selectOption("1000000000");
     await page.locator("#limit").selectOption("1250000");
     await page.locator("#upload").check();
@@ -379,7 +421,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
 }
 
 async function captureViewer(viewer) {
-  const playback = await viewer.page.evaluate(() => {
+  const playback = await viewer.page.evaluate(live => {
     const report = window.relaySwarmDemo?.report();
     if (!report) return null;
     const { player, current, totals } = report;
@@ -393,6 +435,7 @@ async function captureViewer(viewer) {
       ...(window.playbackQualification?.snapshot() ?? {}), visibility: window.playbackQualification?.visibility(),
       navigation: window.playbackQualificationNavigation,
       fourKWindow: window.playbackQualification?.fourKWindow(),
+      ...(live ? window.playbackQualification?.liveReport() : {}),
       engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
       consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
@@ -408,12 +451,12 @@ async function captureViewer(viewer) {
       } : null,
       warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
     };
-  });
+  }, Boolean(viewer.live));
   return { role: viewer.role, ...playback, ...viewer.http?.(playback?.startEpochMs), ...(viewer.injection ? { firstReadInjection: { ...viewer.injection } } : {}),
     pageErrors: viewer.pageErrors ?? [] };
 }
 
-function validateViewer(result, mode, warmAhead) {
+function validateViewer(result, mode, warmAhead, live) {
   const peer = mode !== "origin-only";
   assert.ok(result.supportsFrameCallback && result.firstFrame, result.role + " did not produce a rendered frame");
   if (values.headed) assert.ok(hasUsableVideoVisibility(result.visibility), result.role + " did not keep the video fully in the viewport at both visibility samples");
@@ -427,7 +470,7 @@ function validateViewer(result, mode, warmAhead) {
     assert.equal(result.verifiedPeerBytes, 0, result.role + " origin-only control accepted peer media");
   }
   if (peer) {
-    assert.equal(result.serving, true, result.role + " never retained serving permission");
+    assert.equal(result.serving, live?.upload ?? true, result.role + " serving permission did not match");
     assert.equal(result.core, "ready", result.role + " WASM was not ready");
   }
   if (result.firstReadInjection) {
@@ -435,7 +478,7 @@ function validateViewer(result, mode, warmAhead) {
     assert.ok(forwarded && appliedMs >= requestedMs - 1, result.role + " did not complete the requested first-read hold");
   }
   assert.equal(result.pageErrors.length, 0, result.role + " had uncaught page errors");
-  assert.equal(result.fatalErrors, 0, result.role + " had fatal playback errors");
+  if (!live) assert.equal(result.fatalErrors, 0, result.role + " had fatal playback errors");
   assert.equal(result.nativeErrors.length, 0, result.role + " had native media errors");
 }
 
@@ -575,9 +618,91 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, profile) 
   return row;
 }
 
+async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signal) {
+  const row = { trial, delaySeconds, viewers: [], failures: [] };
+  const mode = "peer-first-steady-off", profile = { warmAhead: false, originMediaPacing: null };
+  const viewers = ["donor", "audience"].map(role => ({
+    role,
+    live: { targetSeconds: liveBaselineSeconds + (role === "audience" ? delaySeconds : 0),
+      upload: role === "donor", windowEnd: () => row.cutoffEpochMs },
+  }));
+  let fixture, server;
+  try {
+    fixture = await createPacedPlaybackFixture(encoded, { signal });
+    server = await startDemoServer({ mediaDir: fixture.directory, manifest: fixture.manifest, playbackQualification: true,
+      iceServers: [], pieceCommitments: true });
+    const prepare = await Promise.allSettled(viewers.map(viewer =>
+      prepareViewer(browser, viewer, mode, server.base, false, signal, profile, fixture)));
+    for (const [index, result] of prepare.entries()) {
+      if (result.status === "rejected") row.failures.push(viewers[index].role + " setup: " + result.reason.message);
+    }
+    if (!row.failures.length) {
+      const { publicationEpochMs } = fixture.start();
+      row.cutoffEpochMs = publicationEpochMs + observationMs;
+      const bounds = { publicationEpochMs, cutoffEpochMs: row.cutoffEpochMs };
+      const started = await Promise.allSettled(viewers.map(async ({ page }) => {
+        await page.evaluate(windowBounds => { window.playbackQualificationBounds = windowBounds; }, bounds);
+        await page.locator("#start").click();
+      }));
+      for (const [index, result] of started.entries()) {
+        if (result.status === "rejected") row.failures.push(viewers[index].role + " start: " + result.reason.message);
+      }
+      if (!row.failures.length) {
+        for (let remaining = row.cutoffEpochMs - Date.now(); remaining > 0; remaining = row.cutoffEpochMs - Date.now()) {
+          await delay(remaining, undefined, { signal });
+        }
+        await Promise.all(viewers.map(async viewer => {
+          try {
+            viewer.result = await captureViewer(viewer);
+            validateViewer(viewer.result, mode, false, viewer.live);
+            const captureOffsetMs = viewer.result.captureEpochMs - row.cutoffEpochMs;
+            assert.ok(captureOffsetMs >= -10 && captureOffsetMs <= 500, "Chrome missed the common capture boundary");
+          } catch (error) {
+            row.failures.push(viewer.role + ": " + error.message);
+          }
+        }));
+        if (viewers.every(viewer => Number.isFinite(viewer.result?.startEpochMs))) {
+          row.startSpreadMs = Math.abs(viewers[0].result.startEpochMs - viewers[1].result.startEpochMs);
+          assert.ok(row.startSpreadMs <= SIMULTANEOUS_START_MS, "Viewer clicks were more than 250 ms apart.");
+        }
+      }
+    }
+  } catch (error) {
+    row.failures.push(error.message);
+  } finally {
+    if (fixture) {
+      row.publication = fixture.snapshot();
+      if (Number.isFinite(row.cutoffEpochMs)) {
+        row.publication.timeline = row.publication.timeline.filter(tick => tick.atEpochMs <= row.cutoffEpochMs);
+        row.publication.publishedSegments = row.publication.timeline.at(-1)?.publishedSegments ?? 0;
+      }
+    }
+    if (viewers.every(viewer => viewer.http)) {
+      row.roomHttp = { viewers: viewers.map(({ role, http }) => ({ role, ...http() })) };
+    }
+    await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
+    row.viewers = viewers.map(({ role, result }) => result ?? { role });
+    await server?.close().catch(error => row.failures.push("Server close: " + error.message));
+    await fixture?.close().catch(error => row.failures.push("Live fixture close: " + error.message));
+  }
+  return row;
+}
+
 const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualification",
   receiptBase.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
-const runs = warmAheadProfiles.flatMap(warmAhead => originMediaProfiles.map(originMedia => {
+const liveRun = liveAudienceDelay ? {
+  name: "live-audience-delay", directory: runDirectory, output: join(runDirectory, "live-audience-delay.json"),
+  receipt: { ...receiptBase, v: 1, kind: "relayswarm-live-audience-delay",
+    environment: { ...receiptBase.environment,
+      isolation: "new loopback demo server, paced publisher and two browser contexts per arm; shared immutable encode and browser",
+      accounting: "CDP origin media response bodies observed by the common cutoff (including unfinished bodies). Verified peer playback payload and SDK upload reservations are sampled at browser capture, up to 500 ms later. Excludes wire overhead, signalling and provider billing.",
+      mediaTiming: "Common publication-started wall-time window. Only consecutive visible UHD frame callbacks earn UHD time. Lag samples use hls.js live-edge estimates during rendering.",
+      videoVisibility: "Document visibility through the window, viewport intersection at Start and capture.",
+      playback: "Automatic rendition selection on a synthetic live HLS ladder with 2-second segments" },
+    plan: { profile: "loopback", repeats, observationMs, targetLatencySeconds: { donor: liveBaselineSeconds, audience: [liveBaselineSeconds, liveBaselineSeconds + 3] },
+      warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 }, trials: [], failures: [] },
+} : null;
+const runs = liveRun ? [liveRun] : warmAheadProfiles.flatMap(warmAhead => originMediaProfiles.map(originMedia => {
   const warmName = warmAhead ? "warm-ahead-on" : "warm-ahead-off";
   const name = originMedia === "unpaced" && originMediaProfiles.length === 1 ? warmName : `${warmName}-origin-${originMedia}`;
   const directory = warmAheadProfiles.length * originMediaProfiles.length > 1 ? join(runDirectory, name) : runDirectory;
@@ -605,8 +730,8 @@ for (const { directory, output, receipt } of runs) {
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
 try {
-  fixture = await createPlaybackQualificationFixture({ durationSeconds: 48, signal: abort.signal });
-  for (const { receipt } of runs) receipt.media = fixture.media;
+  fixture = await createPlaybackQualificationFixture({ durationSeconds: liveRun ? 64 : 48, signal: abort.signal });
+  for (const { receipt } of runs) receipt.media = liveRun ? { ...fixture.media, kind: "live", encodeKind: "vod" } : fixture.media;
   abort.signal.throwIfAborted();
   browser = await chromium.launch({ executablePath: values.chrome, headless: !values.headed, args: [
     "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns",
@@ -616,6 +741,16 @@ try {
   ] });
   for (const { receipt } of runs) receipt.environment.browserVersion = browser.version();
   for (let trial = 1; trial <= repeats; trial++) {
+    if (liveRun) {
+      for (const delaySeconds of (trial % 2 ? [0, 3] : [3, 0])) {
+        abort.signal.throwIfAborted();
+        const row = await runLiveAudienceTrial(browser, fixture, trial, delaySeconds, abort.signal);
+        liveRun.receipt.trials.push(row);
+        await save(liveRun);
+        console.error("[live-audience-delay]", trial, delaySeconds, row.failures.join(" | ") || "measured");
+      }
+      continue;
+    }
     for (const [index, regime] of regimes.entries()) {
       // Balance order across repetitions and regimes to reduce warm-host bias.
       const offset = (trial - 1 + index) % MODES.length;
@@ -631,7 +766,7 @@ try {
       }
     }
   }
-  const healthyRegimes = new Set(regimes.filter(regime => regime.healthyStart).map(regime => regime.id));
+  const healthyRegimes = new Set(liveRun ? [] : regimes.filter(regime => regime.healthyStart).map(regime => regime.id));
   for (const { receipt } of runs) {
     if (healthyRegimes.size && !receipt.trials.some(row => row.mode === "origin-only" && !row.failures.length &&
         healthyRegimes.has(row.regime) && row.viewers.some(viewer => Number.isFinite(viewer.timeTo4kMs)))) {
@@ -651,7 +786,7 @@ try {
   const finishedAt = new Date().toISOString();
   for (const run of runs) {
     run.receipt.finishedAt = finishedAt;
-    run.receipt.summary = summarizePlaybackQualification(run.receipt);
+    run.receipt.summary = liveRun ? summarizeLiveAudienceDelay(run.receipt) : summarizePlaybackQualification(run.receipt);
     if (pairedCandidate !== undefined) {
       run.receipt.summary.pairedGates = evaluatePairedPlaybackGates(run.receipt.summary, pairedCandidate);
     }
@@ -659,7 +794,7 @@ try {
   }
 }
 for (const { output, receipt } of runs) {
-  const { execution, pairedGates } = receipt.summary;
-  console.log(JSON.stringify({ receipt: output, execution, pairedGates }, null, 2));
+  const { execution, pairedGates, comparison } = receipt.summary;
+  console.log(JSON.stringify({ receipt: output, execution, pairedGates, comparison }, null, 2));
 }
 process.exitCode = runs.every(({ receipt: { summary } }) => summary.pairedGates?.ok ?? summary.execution.ok) ? 0 : 1;
