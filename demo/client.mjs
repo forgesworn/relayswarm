@@ -42,7 +42,7 @@ const fieldOptions = (() => {
   const query = new URLSearchParams(location.search ?? ""), trace = Number(query.get("trace") ?? 0);
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
     const liveSync = query.get("qualificationLiveSync");
-    return { multiHolder: true, abrIgnorePeers: true, traceRequests: 0, zeroBudgetPeerRace: true, lateHaveRace: true,
+    return { multiHolder: true, abrIgnorePeers: true, traceRequests: liveSync === "11" ? 4096 : 0, zeroBudgetPeerRace: true, lateHaveRace: true,
       sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
       steadyPeerWindow: query.get("steadyPeerWindow") === "1",
       liveSyncDuration: liveSync === "8" || liveSync === "11" ? Number(liveSync) : undefined };

@@ -520,6 +520,7 @@ async function captureViewer(viewer) {
       ...(window.playbackQualificationStartupTiming && { startupTiming: window.playbackQualificationStartupTiming() }),
       ...(window.playbackQualificationAudienceHorizon && {
         acquisitionHorizon: window.playbackQualificationAudienceHorizon(), uploadLimit: current?.uploadLimit ?? null,
+        ...(current?.trace && { trace: current.trace }),
       }),
       engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
