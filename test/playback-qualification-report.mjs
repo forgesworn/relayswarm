@@ -45,7 +45,12 @@ function validatePlan(plan) {
       throw new TypeError(`Invalid startup target ${name}`);
     }
   }
-  return { firstFrameP95Ms: targets.firstFrameP95Ms, maxAddedFirstFrameP95Ms: targets.maxAddedFirstFrameP95Ms };
+  const { min4kShare } = plan;
+  if (min4kShare !== undefined && (!Number.isFinite(min4kShare) || min4kShare <= 0 || min4kShare > 1)) {
+    throw new TypeError("Invalid minimum 4K share");
+  }
+  return { firstFrameP95Ms: targets.firstFrameP95Ms, maxAddedFirstFrameP95Ms: targets.maxAddedFirstFrameP95Ms,
+    ...(min4kShare === undefined ? {} : { min4kShare }) };
 }
 
 export function hasUsableVideoVisibility(visibility) {
@@ -68,6 +73,7 @@ function valuesOf(viewer, observationMs) {
   const { horizonMs, coveredMs, fourKMs } = viewer.fourKWindow ?? {};
   const fourKShare = horizonMs === observationMs && coveredMs === observationMs && nonnegative(fourKMs) && fourKMs <= observationMs
     ? fourKMs / observationMs : null;
+  const videoVisible = hasUsableVideoVisibility(viewer.visibility);
   const rawDroppedFrameShare = droppedFrames !== null && totalVideoFrames > 0 && droppedFrames <= totalVideoFrames ? droppedFrames / totalVideoFrames : null;
   const afterFirstFrame = time => firstFrameMs !== null && time !== null && time >= firstFrameMs ? time - firstFrameMs : null;
   return {
@@ -75,10 +81,11 @@ function valuesOf(viewer, observationMs) {
     ...navigationValues(viewer.navigation),
     rawFourKShare: fourKMediaMs !== null && elapsedMediaMs > 0 && fourKMediaMs <= elapsedMediaMs ? fourKMediaMs / elapsedMediaMs : null,
     fourKShare,
+    visibleFourKShare: videoVisible ? fourKShare : null,
     firstFrameTo4kMs: afterFirstFrame(timeTo4kMs),
     firstFrameToSustained4kMs: afterFirstFrame(timeToSustained4kMs),
     rawDroppedFrameShare,
-    droppedFrameShare: hasUsableVideoVisibility(viewer.visibility) ? rawDroppedFrameShare : null,
+    droppedFrameShare: videoVisible ? rawDroppedFrameShare : null,
     verifiedPeerShare: verifiedPeerBytes !== null && consumedMediaBytes > 0 && verifiedPeerBytes <= consumedMediaBytes ? verifiedPeerBytes / consumedMediaBytes : null,
   };
 }
@@ -150,7 +157,13 @@ function roleCohort({ id, healthyStart, sharingRoles }, role, samples, expected,
     const belowTargetTrials = applicable ? samples[mode].flatMap((row, index) => Number.isFinite(row?.verifiedPeerShare) && row.verifiedPeerShare < MIN_PEER_SHARE ? [index + 1] : []) : [];
     return [mode, { ...target, status: belowTargetTrials.length ? "fail" : target.status, belowTargetTrials }];
   }));
-  return { regime: id, role, metrics, againstOrigin, steadyOnMinusOff: describeDeltas(samples[STEADY_ON], samples[STEADY_OFF]), startup, quality, sharing };
+  const cohort = { regime: id, role, metrics, againstOrigin, steadyOnMinusOff: describeDeltas(samples[STEADY_ON], samples[STEADY_OFF]), startup, quality, sharing };
+  if (targets.min4kShare !== undefined) {
+    cohort.absoluteFourKShare = Object.fromEntries(PLAYBACK_MODES.map(mode => [mode,
+      bound(describe(samples[mode].map(row => row?.visibleFourKShare)), expected, targets.min4kShare, { lower: true }),
+    ]));
+  }
+  return cohort;
 }
 
 // A loopback manifest defines every expected attempt and role before playback.
@@ -292,13 +305,19 @@ export function evaluatePairedPlaybackGates(summary, candidate) {
     throw new TypeError("Expected a peer-first candidate mode");
   }
   const failedGates = [];
-  for (const { regime, role, startup, quality, sharing } of summary.cohorts) {
+  for (const { regime, role, startup, quality, sharing, absoluteFourKShare } of summary.cohorts) {
     const groups = [
       [ORIGIN, "startup", startup[ORIGIN]],
       [candidate, "startup", startup[candidate]],
       [candidate, "quality", quality[candidate]],
       [candidate, "sharing", { verifiedPeerShare: sharing[candidate] }],
     ];
+    if (summary.thresholds?.min4kShare !== undefined) {
+      groups.push(
+        [ORIGIN, "quality", { absoluteFourKShare: absoluteFourKShare[ORIGIN] }],
+        [candidate, "quality", { absoluteFourKShare: absoluteFourKShare[candidate] }],
+      );
+    }
     for (const [mode, group, gates] of groups) {
       for (const [metric, gate] of Object.entries(gates)) {
         if (gate.status !== "pass" && gate.status !== "not-applicable") {
