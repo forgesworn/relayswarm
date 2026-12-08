@@ -1,0 +1,49 @@
+name: Durable reporting
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/durable-reporting.yml'
+      - 'demo/**'
+      - 'src/exclusive-state-lease.mjs'
+      - 'src/private-json-state.mjs'
+      - 'src/private-state-filesystem.mjs'
+      - 'test/durable-reporting-browser.mjs'
+      - 'scripts/ci-install-ffmpeg.sh'
+      - 'scripts/ci-fallback-apt-mirrors.sh'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  durable-reporting:
+    name: Real Chrome consent and durable reporting
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: scripts/ci-install-ffmpeg.sh
+      - run: npx playwright-core install --with-deps chrome
+      - name: Verify consent, collector restart and normal five-minute retention
+        timeout-minutes: 9
+        run: >-
+          node test/durable-reporting-browser.mjs --chrome /opt/google/chrome/chrome
+          --resultsDir artifacts/durable-reporting
+      - name: Retain the synthetic qualification receipt
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: durable-reporting-receipt
+          path: artifacts/durable-reporting/durable-reporting-browser.json
+          if-no-files-found: error
+          retention-days: 14
