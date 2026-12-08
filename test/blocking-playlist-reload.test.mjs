@@ -197,6 +197,32 @@ test("initial target duration fixes monotonic timeout; final fresh read may sati
   assert.match((await atBoundary).toString(), /seg5.ts/u); assert.equal(ready.reload.snapshot().timedOut, 0);
 });
 
+test("settled playlist wakes do not consume the next wake's revalidation budget", async t => {
+  let repeatNotification = false;
+  const state = fake(t, { beforeRead(_reads, notify) {
+    if (!repeatNotification) return;
+    repeatNotification = false;
+    notify();
+  } });
+  const pending = state.reload.read("/media/index.m3u8", params(5));
+  await Promise.race([pending, until(() => state.timers.size === 1)]);
+  for (let wake = 0; wake < 3; wake++) {
+    state.advance(100);
+    const before = state.reads;
+    // A second playlist notification lands during the fresh read, then settles.
+    repeatNotification = true;
+    state.set(playlist(4));
+    await Promise.race([pending, until(() => state.reads === before + 2 && state.timers.size === 1)]);
+    assert.equal(state.reload.snapshot().activeBlocked, 1);
+    assert.equal([...state.timers.values()][0].due, 6000);
+  }
+  state.set(playlist(5));
+  assert.match((await pending).toString(), /seg5.ts/u);
+  assert.equal(state.reload.snapshot().released, 1);
+  assert.equal(state.reload.snapshot().watchers, 0);
+  assert.equal(state.timers.size, 0);
+});
+
 test("watch failures and lost catalogue authorisation fail closed without old snapshot fallback", async t => {
   const state = fake(t), pending = state.reload.read("/media/index.m3u8", params(5));
   const rejected = assert.rejects(pending, { status: 503 });

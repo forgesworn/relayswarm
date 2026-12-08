@@ -238,6 +238,9 @@ export function createBlockingPlaylistReload({ publisher, enabled = true, platfo
         }
         // This snapshot is also the final fresh read after the deadline wake.
         if (now() >= deadline) { counts.timedOut++; throw unavailable(); }
+        // A stable, authorised snapshot ends this revalidation chain. A later
+        // publication gets its own bounded checks under the original deadline.
+        changes = 0;
         await pause(version, deadline, signal);
         check(signal);
         readRevision = revision;
