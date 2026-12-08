@@ -29,6 +29,10 @@ options consistently and uses the committed WASM on the browser thread.
 
 With the repository dependencies, Chrome and FFmpeg with `libx264` installed,
 run the smoke used in CI or collect more samples on one reference machine.
+For qualification, run each media case with both FFmpeg builds. Pass each
+exact executable with `--ffmpeg` and give it a separate `--resultsDir`. See
+[the paired launcher](#run-comparisons-with-both-ffmpeg-builds) for the standard
+smoke and live profiles.
 
 ```sh
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
@@ -189,21 +193,39 @@ Local media counters provide diagnostics for that comparison. See the
 [production delivery checklist](PRODUCTION-READINESS.md#delivery-checklist)
 and [field test guide](FIELD-TEST.md#collect-comparable-receipts).
 
-### Live audience-delay comparison
+### Run comparisons with both FFmpeg builds
 
-Run the paired loopback experiment with two-second live HLS segments, a
-consenting donor and a receive-only audience viewer. Both arms use the same
-synthetic 720p and 2160p encode and automatic rendition selection. The donor
-targets eight seconds behind the live edge in each arm. The audience targets
-eight seconds in the control and eleven seconds in the candidate. The two
-viewers start together and the arm order reverses in the second repetition.
+Use a clean source checkout on a trusted Linux host with `jq` and install
+dependencies with `npm ci`. The three-engine profiles also need
+`npm ci --ignore-scripts --prefix test/support/novage`. For capped runs, install
+`iperf3` and the Linux `ip` and `tc` tools and make `sudo` available to the
+calibration and routing checks.
+
+Use the in-house executable's SHA-256 from its build record. Pass both FFmpeg
+executables, one Chrome executable and a new results directory.
 
 ```sh
-npm run test:playback:qualification -- --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
+scripts/qualify-live-ffmpeg-builds.sh --audience-delay \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /path/to/chrome \
+  artifacts/playback-qualification/encoder-pair
 ```
 
-Use `--audience-delay` with the [two-build qualification command](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
-to run this same loopback comparison with stock and verified in-house FFmpeg.
+The launcher checks that the in-house digest matches the build record and
+differs from the stock digest before starting playback. Each encoder gets all
+arms of the same profile in its own `stock/` or `in-house/` directory. Read
+both receipts. They include the exact executable and encoded media digests.
+Pull-request checks cover the report code, Linux routing and a short stock
+4K playback smoke. Use `--4k-smoke` to run that smoke with both builds.
+
+### Live audience-delay comparison
+
+Use `--audience-delay` for the loopback experiment with two-second live HLS
+segments, a consenting donor and a receive-only audience viewer. Both arms
+use the same synthetic 720p and 2160p encode and automatic rendition selection.
+The donor targets eight seconds behind the live edge in each arm. The
+audience targets eight seconds in the control and eleven in the candidate.
+The viewers start together and the arm order reverses in the second repetition.
 
 Read `live-audience-delay.json` in the run directory. `summary.execution`
 reports whether the harness captured the planned arms. `summary.comparison`
@@ -224,21 +246,18 @@ media. Version 1 receipts carry only the whole-room comparison.
 
 ### Live audience acquisition horizon
 
-In the **Matched live peer egress** workflow, select **audienceHorizon** and
-three repetitions. Each pair uses the same encode, consenting donor,
-receive-only audience and 10 Mbit/s donor peer-link cap. Both arms target eight
-seconds at the donor and eleven at the audience. The control keeps the
-player's configured 20/30-second forward buffer limits. The treatment sets
-both limits to six seconds at the audience only. Playback uses automatic
-rendition selection in each arm.
+Use `--audience-horizon` for 30-second pairs, with three repetitions by default.
+Each pair uses the same encode, a consenting donor, a receive-only audience
+and a 10 Mbit/s donor peer-link cap. Both arms target eight seconds at the
+donor and eleven at the audience. The control keeps the player's 20/30-second
+forward buffer limits. The treatment sets both limits to six seconds at the audience
+only. Playback uses automatic rendition selection in each arm.
 
-Use `--audience-horizon` with the
-[two-build launcher](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds) to
-run two five-minute pairs in reversed order on each FFmpeg build. The
-longer run keeps up to 384 HLS demand events per viewer, requires a single
-peer-first session per viewer, and uses the SDK's cumulative HAVE counts
-across the full observation. The individual eligibility records retain the
-latest 64 decisions.
+Use `--sustained-audience-horizon` for two five-minute pairs in reversed order
+on each FFmpeg build. The longer profile retains up to 384 HLS demand events
+per viewer, requires a single peer-first session per viewer, and reads the
+SDK's cumulative HAVE counters at browser capture. The individual eligibility
+records retain the latest 64 decisions.
 
 Read `live-audience-horizon.json`. Harness execution and the comparison
 verdict are independent. A positive comparison needs more exact HAVEs at the
@@ -257,16 +276,16 @@ covers two viewers on direct links with loopback origin and signalling.
 
 ### Five-minute capped live comparison
 
-In the **Matched live peer egress** workflow, select **sustainedComparison**
-and one or two repetitions. The first pair plays plain hls.js HLS first and
-RelaySwarm second. A second pair reverses the order on the same host and
-reuses the same encode and Chrome build. Each room uses synthetic 720p and
-2160p media, two-second segments, automatic rendition selection, eight-second donor and eleven-second
-audience targets, and a calibrated 10 Mbit/s cap on donor peer-link traffic.
+Use `--sustained` with one or two repetitions. The first pair plays plain
+hls.js HLS first and RelaySwarm second. A second pair reverses the order on
+the same host and reuses the same encode and Chrome build. Each room uses
+synthetic 720p and 2160p media, two-second segments, automatic rendition
+selection, eight-second donor and eleven-second audience targets, and a
+calibrated 10 Mbit/s cap on donor peer-link traffic.
 RelaySwarm shares from one consenting donor to a receive-only audience.
 
-Open `sustained-comparison/live-engine-comparison.json`. The 300-second window
-starts at publication, so startup time earns no UHD credit.
+Open `live-engine-comparison.json` in each encoder's directory. The 300-second
+window starts at publication, so startup time earns no UHD credit.
 `summary.execution` reports whether every arm produced the required evidence.
 Each pair records its own `sustainedOutcome`. The summary passes when every
 pair passes. A pair passes when publication and measured lag match,
@@ -276,15 +295,14 @@ both matched and whole-room origin body bytes fall. Match lag within one second
 at both p50 and p95 for each seat. Whole-room bytes include incomplete
 responses. The receipt separately shows the shaper's packet drops. The pairs
 measure a synthetic direct path with loopback origin and signalling.
-Select **frameDropDiagnostics** to add per-frame timing brackets around any
+Add `--frame-drop-diagnostics` to include per-frame timing brackets around any
 increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
 per viewer and reports omitted brackets and changes after its last sample.
 
-Use the [two-build qualification command](FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
-to run both stock FFmpeg and the verified in-house build. Each build gets a
-full plain HLS and RelaySwarm comparison on its own output. The receipt records
-the encoder's version line, executable SHA-256 and encoded media SHA-256.
-The public workflow provides the stock control with Ubuntu's packaged FFmpeg.
+Use `--live-engine-comparison` or `--capped-live-engine-comparison` for the
+30-second comparison with plain hls.js, RelaySwarm and Novage. Add
+`--startup-diagnostics` to the capped profile to capture the timing from
+publication through visible playback.
 
 ## Changes and measurements
 
