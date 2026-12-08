@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fixturePlaylistSegments } from "./playback-qualification-fixture.mjs";
+import { projectAcceptedMedia } from "./playback-qualification-media.mjs";
 import { evaluatePairedPlaybackGates, PLAYBACK_MODES, summarizePlaybackQualification } from "./playback-qualification-report.mjs";
 
 const [origin, steadyOff, steadyOn] = PLAYBACK_MODES;
@@ -320,4 +322,115 @@ test("a plan can tighten timing but cannot elevate the topology or loosen the in
   assert.throws(() => summarizePlaybackQualification(record), /Invalid startup target/u);
   record.plan.profile = "field";
   assert.throws(() => summarizePlaybackQualification(record), /Expected a loopback plan/u);
+});
+
+function receiptWithMatchedMedia() {
+  const record = receiptWithNavigation();
+  const target = 6_441_068, extra = 6_537_700;
+  record.v = 5;
+  record.media = { sha256: "a".repeat(64), objects: [[1, 6, target], [1, 7, extra], [0, 6, 901_000]] };
+  for (const { mode, roomHttp } of record.trials) {
+    for (const viewer of roomHttp.viewers) {
+      const leader = viewer.role === "leader";
+      const candidate = mode !== origin;
+      const total = candidate ? (leader ? 86_778_775 : 86_958_627) : (leader ? 85_482_244 : 85_639_744);
+      const matched = target - (candidate ? (leader ? 477_292 : 573_440) : 0);
+      viewer.originBodyBytes = total;
+      viewer.matchedMedia = candidate
+        ? { acceptedBefore: 2, acceptedAfter: 2, accepted: [[0, target], [1, extra]],
+          http: [[0, matched, 2], [1, extra, 1], [2, total - matched - extra, leader ? 2 : 1]] }
+        : { acceptedBefore: 1, acceptedAfter: 1, accepted: [[0, target]], http: [[0, matched, 1], [2, total - matched, leader ? 4 : 3]] };
+    }
+  }
+  return record;
+}
+
+test("reports matched accepted work when extra accepted and unfinished media raise raw room HTTP", () => {
+  const summary = summarizePlaybackQualification(receiptWithMatchedMedia());
+  const { matchedMedia, rooms: [room] } = summary;
+  assert.equal(summary.execution.ok, true);
+  assert.equal(matchedMedia.status, "complete");
+  assert.equal(matchedMedia.comparisons.length, 4);
+  const pair = matchedMedia.comparisons.find(row => row.trial === 1 && row.mode === steadyOff);
+  assert.equal(pair.commonObjects, 2);
+  assert.equal(pair.commonAcceptedBytes, 12_882_136);
+  assert.equal(pair.candidateMatchedBytes, 11_831_404);
+  assert.equal(pair.matchedDeltaBytes, -1_050_732);
+  assert.equal(pair.residualDeltaBytes, 3_666_146);
+  assert.deepEqual(pair.viewers.map(({ role, matchedDeltaBytes }) => [role, matchedDeltaBytes]),
+    [["leader", -477_292], ["joiner", -573_440]]);
+  assert.equal(pair.originOnlyMatchedBytes + pair.originOnlyResidualBytes, 171_121_988);
+  assert.equal(pair.candidateMatchedBytes + pair.candidateResidualBytes, 173_737_402);
+  assert.equal(room.againstOrigin[steadyOff].originBodyBytes.p95, 2_615_414);
+});
+
+test("keeps fixed-work evidence unavailable for historical receipts and incomplete for bad provenance", () => {
+  assert.deepEqual(summarizePlaybackQualification(receiptWithNavigation()).matchedMedia, { status: "unavailable" });
+  const record = receiptWithMatchedMedia();
+  const candidate = record.trials.find(({ trial, mode }) => trial === 1 && mode === steadyOff);
+  const media = candidate.roomHttp.viewers.find(viewer => viewer.role === "joiner").matchedMedia;
+  const check = (change, expected) => {
+    const original = structuredClone(media);
+    change(media);
+    const summary = summarizePlaybackQualification(record);
+    assert.equal(summary.execution.ok, true, "fixed-work attribution is independent of the existing gates");
+    assert.equal(summary.matchedMedia.status, "incomplete");
+    const result = summary.matchedMedia.comparisons.find(row => row.trial === 1 && row.mode === steadyOff);
+    assert.equal(result.status, "incomplete");
+    assert.equal(result.matchedDeltaBytes, undefined);
+    assert.equal(result.viewers.find(viewer => viewer.role === "joiner").candidateReason, expected);
+    Object.assign(media, original);
+  };
+  check(sample => { sample.accepted[1] = sample.accepted[0]; }, "invalid-acceptance");
+  check(sample => { sample.accepted[0][1]++; }, "invalid-acceptance");
+  check(sample => { sample.acceptedBefore++; }, "invalid-acceptance");
+  check(sample => { sample.acceptedAfter++; }, "invalid-acceptance");
+  check(sample => { sample.http[1][0] = sample.http[0][0]; }, "invalid-attribution");
+  check(sample => { sample.http[0][0] = 3; }, "invalid-attribution");
+  check(sample => { sample.http[0][1]--; }, "invalid-attribution");
+  check(sample => { sample.http[0][2]--; }, "invalid-attribution");
+  const control = record.trials.find(({ trial, mode }) => trial === 1 && mode === origin).roomHttp.viewers[0].matchedMedia;
+  control.http[0][1]--; control.http[1][1]++;
+  const comparison = summarizePlaybackQualification(record).matchedMedia.comparisons
+    .find(row => row.trial === 1 && row.mode === steadyOff);
+  assert.equal(comparison.viewers.find(viewer => viewer.role === "joiner").originReason, "invalid-attribution");
+  record.media.objects.push(record.media.objects[0]);
+  assert.equal(summarizePlaybackQualification(record).matchedMedia.comparisons[0].reason, "invalid-fixture");
+});
+
+test("does not match across roles or score a failed room", () => {
+  const record = receiptWithMatchedMedia();
+  const row = record.trials.find(({ trial, mode }) => trial === 1 && mode === steadyOff);
+  const { matchedMedia } = row.roomHttp.viewers.find(viewer => viewer.role === "joiner");
+  matchedMedia.acceptedBefore = matchedMedia.acceptedAfter = 1;
+  matchedMedia.accepted = [[1, record.media.objects[1][2]]];
+  const comparison = () => summarizePlaybackQualification(record).matchedMedia.comparisons
+    .find(pair => pair.trial === 1 && pair.mode === steadyOff);
+  assert.equal(comparison().viewers.find(viewer => viewer.role === "joiner").reason, "no-common-accepted-objects");
+  row.failures.push("viewer closed early");
+  assert.equal(comparison().reason, "missing-room");
+});
+
+test("indexes the fixture from its HLS sequence and requires exact unambiguous full callbacks", () => {
+  assert.deepEqual(fixturePlaylistSegments("#EXTM3U\r\n#EXT-X-MEDIA-SEQUENCE:26\r\n#EXTINF:2,\r\nsegment-00001.ts\r\n#EXTINF:2,\r\nsegment-00007.ts\r\n"), [
+    { path: "segment-00001.ts", sequence: 26 }, { path: "segment-00007.ts", sequence: 27 },
+  ]);
+  assert.throws(() => fixturePlaylistSegments("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:bad\nsegment-00001.ts\n"), /Invalid synthetic/);
+  assert.throws(() => fixturePlaylistSegments("#EXTM3U\nsegment-00001.ts\nsegment-00001.ts\n"), /Invalid synthetic/);
+  const fragment = { playlist: "/media/uhd/index.m3u8", mediaType: "main", level: 1, sequence: 26, discontinuity: 0,
+    size: 1000, part: null, rangeStart: null, rangeEnd: null };
+  const fixture = { media: { objects: [[1, 26, 1000]] },
+    objectIdsByFragment: new Map([[JSON.stringify([fragment.playlist, 1, 26]), 0]]) };
+  const project = (row, count = 1, after = { count, timeOrigin: 1 }) =>
+    projectAcceptedMedia({ count, timeOrigin: 1, fragments: [row] }, after, fixture);
+  assert.deepEqual(project(fragment), [[0, 1000]]);
+  assert.equal(project(fragment, 2), null);
+  assert.equal(project(fragment, 1, { count: 2, timeOrigin: 1 }), null);
+  assert.equal(project(fragment, 1, { count: 1, timeOrigin: 2 }), null);
+  for (const change of [{ playlist: "/media/hd/index.m3u8" }, { size: 997 }, { level: 0 },
+    { sequence: 1 }, { discontinuity: 1 }, { part: 0 }, { rangeEnd: 1000 }]) {
+    assert.equal(project({ ...fragment, ...change }), null);
+  }
+  assert.equal(projectAcceptedMedia({ count: 2, timeOrigin: 1, fragments: [fragment, fragment] },
+    { count: 2, timeOrigin: 1 }, fixture), null);
 });
