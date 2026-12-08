@@ -3548,6 +3548,16 @@ prerelease of 21 October 2026, including failures recorded then, is in
   higher, entirely outside the common accepted set. The stock and RelaySwarm
   application upload policies still differed under the shared link ceiling.
   [Hosted capped comparison](https://github.com/forgesworn/relayswarm/actions/runs/48075063727)
+- **Capped repeats.** The pull-request smoke displaced 229,376 B of matched
+  origin bodies with all six viewer windows passing the UHD gate. Three
+  separate rotated repeats under the verified cap displaced 327,680 to
+  1,556,480 B of matched origin bodies per room. Lag percentiles stayed within
+  164 ms of plain HLS and all 18 viewer windows had zero stalls and fatal errors.
+  RelaySwarm's donor dropped one frame in each of two rounds and reached only
+  85.31% visible UHD in one round against the 90% floor. Plain HLS and Novage
+  each recorded one dropped frame. The strict playback quality gate remains open.
+  [Pull-request smoke](https://github.com/forgesworn/relayswarm/actions/runs/48076286848)
+  · [Capped rotated repeats](https://github.com/forgesworn/relayswarm/actions/runs/48076325138)
 
 These runs use synthetic media and a single hosted machine per run. Physical devices,
 public NAT paths, sustained rooms and provider egress remain under the
