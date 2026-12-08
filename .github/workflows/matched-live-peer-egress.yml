@@ -1,9 +1,10 @@
-name: Matched live peer egress
+name: Matched egress report and routing checks
 
 on:
   pull_request:
     paths:
       - .github/workflows/matched-live-peer-egress.yml
+      - scripts/qualify-live-ffmpeg-builds.sh
       - demo/client.mjs
       - test/live-audience-delay-report.test.mjs
       - test/live-audience-horizon-report.mjs
@@ -18,28 +19,6 @@ on:
       - test/support/playback-startup-timing.mjs
       - test/support/rtc-path-witness*.mjs
   workflow_dispatch:
-    inputs:
-      repeats:
-        description: Repetitions per engine
-        type: choice
-        options: ['1', '2', '3']
-        default: '3'
-      startupDiagnostics:
-        description: Record HLS startup stages and repeat RelaySwarm with admission held for 3.5 seconds
-        type: boolean
-        default: false
-      audienceHorizon:
-        description: Compare stock with a 6-second audience buffer in RelaySwarm only (choose 3 repetitions)
-        type: boolean
-        default: false
-      sustainedComparison:
-        description: Run one or two five-minute plain HLS and RelaySwarm pairs (choose 1 or 2 repetitions)
-        type: boolean
-        default: false
-      frameDropDiagnostics:
-        description: Record Chrome frame-counter timing during a sustained comparison
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -51,18 +30,8 @@ jobs:
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'))
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.sustainedComparison && (inputs.repeats == '2' && 55 || 35) || 20 }}
+    timeout-minutes: 20
     steps:
-      - name: Validate requested experiment
-        if: inputs.audienceHorizon && (inputs.startupDiagnostics || inputs.repeats != '3')
-        run: |
-          echo 'Audience horizon requires three repetitions and must run separately from startup diagnostics.'
-          exit 1
-      - name: Validate sustained comparison
-        if: (inputs.sustainedComparison && (inputs.audienceHorizon || inputs.startupDiagnostics || (inputs.repeats != '1' && inputs.repeats != '2'))) || (inputs.frameDropDiagnostics && !inputs.sustainedComparison)
-        run: |
-          echo 'Sustained comparison uses one or two repetitions. The frame-drop option is for this experiment only.'
-          exit 1
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
@@ -71,8 +40,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm ci --ignore-scripts --prefix test/support/novage
-        if: ${{ !inputs.sustainedComparison }}
       - run: npm run test:playback:qualification:report
       - run: node --test test/support/rtc-path-witness.test.mjs
       - run: npx playwright-core install --with-deps chrome
@@ -90,41 +57,10 @@ jobs:
         run: |
           node test/support/peer-egress-browser-smoke.mjs --chrome /opt/google/chrome/chrome > artifacts/matched-live-peer-egress/browser-smoke.json
           jq -e '.ok' artifacts/matched-live-peer-egress/browser-smoke.json >/dev/null
-      - run: scripts/ci-install-ffmpeg.sh
-      - name: Compare live publication under the calibrated peer cap
-        env:
-          REPEATS: ${{ inputs.repeats || '1' }}
-          STARTUP_DIAGNOSTICS: ${{ inputs.startupDiagnostics || false }}
-          AUDIENCE_HORIZON: ${{ inputs.audienceHorizon || false }}
-          SUSTAINED_COMPARISON: ${{ inputs.sustainedComparison || false }}
-          FRAME_DROP_DIAGNOSTICS: ${{ inputs.frameDropDiagnostics || false }}
-        run: |
-          options=()
-          experiment=--live-engine-comparison
-          results=comparison
-          observation=30000
-          if [[ "$STARTUP_DIAGNOSTICS" == true ]]; then
-            options+=(--startup-diagnostics --frame-drop-diagnostics)
-          fi
-          if [[ "$AUDIENCE_HORIZON" == true ]]; then
-            experiment=--live-audience-horizon
-            results=audience-horizon
-          fi
-          if [[ "$SUSTAINED_COMPARISON" == true ]]; then
-            options+=(--sustained-live-comparison)
-            results=sustained-comparison
-            observation=300000
-          fi
-          if [[ "$FRAME_DROP_DIAGNOSTICS" == true ]]; then
-            options+=(--frame-drop-diagnostics)
-          fi
-          npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome --ffmpeg /usr/bin/ffmpeg \
-            "$experiment" --equal-peer-egress --repeats "$REPEATS" --observation-ms "$observation" --warm-ahead off \
-            --resultsDir "artifacts/matched-live-peer-egress/$results" "${options[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
-          name: matched-live-peer-egress
+          name: matched-egress-routing-checks
           path: artifacts/matched-live-peer-egress/**/*.json
           if-no-files-found: warn
           retention-days: 14

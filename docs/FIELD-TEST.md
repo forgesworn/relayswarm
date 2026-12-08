@@ -116,7 +116,7 @@ five-minute playback receipts. Supply an upstream FFmpeg executable and an in-ho
 executable from the team's verified build. Both need libx264, AAC and HLS
 support. Keep the builds and their dependencies fixed throughout the run.
 Record the in-house executable's SHA-256 in its build record, including for a
-reproducible build you make yourself. Set `IN_HOUSE_FFMPEG_SHA256` to that
+reproducible build you make yourself. Set `RELAYSWARM_IN_HOUSE_FFMPEG_SHA256` to that
 independently recorded digest. The launcher checks the digest before
 calibration or encoding. The build record establishes provenance and the
 digest identifies the executable measured in the qualification receipt.
@@ -124,7 +124,7 @@ Use a new results directory under ignored `artifacts/` or outside the checkout.
 
 ```bash
 scripts/qualify-live-ffmpeg-builds.sh \
-  --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
   /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
   artifacts/live-ffmpeg-qualification
 ```
@@ -147,13 +147,15 @@ uses neither the calibrated peer-interface cap nor sudo. Each build saves a
 builds pass the existing delay comparison. A completed comparison that
 fails a playback or savings gate still leaves its receipt.
 
-For the sustained forward-buffer comparison, use `--audience-horizon` as
-the first argument and a fresh results directory. Both encoders run two
-reversed-order five-minute pairs under the calibrated cap, with 8-second
-donor and 11-second audience targets throughout. Each pair tests the stock
-buffer and a 6-second audience buffer with RelaySwarm. Each build saves
-`live-audience-horizon.json` with a separate verdict. The launcher requires
-both builds to pass and keeps complete receipts for failed comparisons.
+For the forward-buffer comparison, use `--audience-horizon` for 30-second
+pairs or `--sustained-audience-horizon` for two five-minute pairs in reversed
+order. Use a fresh results directory. Both profiles use the calibrated cap,
+with 8-second donor and 11-second audience targets throughout. Each pair tests
+the stock buffer and a 6-second audience buffer with RelaySwarm. Each build
+saves `live-audience-horizon.json` with a separate verdict. The launcher
+requires both builds to pass and keeps complete receipts for failed comparisons.
+
+See [all two-build playback profiles](PERFORMANCE.md#run-comparisons-with-both-ffmpeg-builds).
 
 To qualify size-scoped projection freshness, use a clean candidate checkout
 and pin the legacy WASM to the main revision immediately before the change.
@@ -161,7 +163,7 @@ and pin the legacy WASM to the main revision immediately before the change.
 ```bash
 scripts/qualify-live-ffmpeg-builds.sh \
   --projection-baseline 7d72bf5b919eeb2a8031f681ced37a35fdb7db9f \
-  --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
   /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
   artifacts/live-ffmpeg-projection
 ```
@@ -170,7 +172,8 @@ Each encoder runs two reversed five-minute pairs using the same candidate
 client and media, stock player buffers, 8-second donor and 11-second audience
 targets, and a calibrated 10 Mbit/s donor peer egress cap. Both viewers must
 receive the pinned WASM bytes and use its selector without a fallback. The
-launcher checks that the two encoders use the same WASM builds. Each saves a
+launcher hashes the two WASM builds before calibration and checks both
+encoder receipts against those hashes. Each saves a
 `live-projection-comparison.json` receipt with playback quality, lag, peer
 bytes, total HTTP media body bytes and matched HTTP media body bytes. The
 projection diagnostic counts describe the browser capture and show separately
