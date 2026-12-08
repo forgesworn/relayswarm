@@ -432,6 +432,7 @@ class HlsSwarm {
     this.peerEligibilityDropped = 0;
     this.peerEligibilityCounters = Object.fromEntries(PEER_ELIGIBILITY_REASONS.map((reason) => [reason, 0]));
     this.projectedLateWithHaveAtEntry = 0;
+    this.sizeScopedProjectionRelaxed = 0;
     // Session-local holder labels for local diagnostics only: small counters in
     // first-link order, never derived from a key and never sent to any peer.
     this.holderLabels = new Map();
@@ -1070,6 +1071,7 @@ class HlsSwarm {
         dropped: this.peerEligibilityDropped,
         counters: { ...this.peerEligibilityCounters },
         projectedLateWithHaveAtEntry: this.projectedLateWithHaveAtEntry,
+        sizeScopedProjectionRelaxed: this.sizeScopedProjectionRelaxed,
         records: this.peerEligibilityRecords.map((record) => ({ ...record, budgetGeometry: { ...record.budgetGeometry },
           ...("holders" in record ? { holders: record.holders && [...record.holders], haveHolders: record.haveHolders && [...record.haveHolders],
             staleHolders: record.staleHolders && [...record.staleHolders],
@@ -2857,14 +2859,22 @@ class HlsSwarm {
   //             let abandonment decide, since a failed attempt that gives up
   //             early costs less buffer than a segment brings;
   //   "unknown" no evidence: the ordinary budget applies.
-  #projection(transferMs, holderWaitMs, plan) {
+  #projection(transferMs, holderWaitMs, plan, size) {
     const room = plan.limit - now(), firstByte = this.peerSelection.firstByteMs();
     if (holderWaitMs !== null && holderWaitMs + (firstByte ?? 0) > room) return "late";
     if (transferMs === null || holderWaitMs === null) return "unknown";
     const projected = holderWaitMs + transferMs;
     if (projected <= room) return "fits";
-    if (Date.now() - this.peerSelection.lastObservedAt >= PEER_EVIDENCE_STALE_MS) return "stretch";
-    return projected > room * 1.25 ? "late" : "stretch";
+    const late = projected > room * 1.25;
+    const at = Date.now();
+    if (at - this.peerSelection.projectObservedAt(size) >= PEER_EVIDENCE_STALE_MS) {
+      // Only count evaluations where the global timestamp would have declined.
+      if (late && at - this.peerSelection.lastObservedAt < PEER_EVIDENCE_STALE_MS) {
+        this.sizeScopedProjectionRelaxed = increment(this.sizeScopedProjectionRelaxed);
+      }
+      return "stretch";
+    }
+    return late ? "late" : "stretch";
   }
 
   #applyProjection(decision, projectedMs, plan) {
@@ -2989,7 +2999,7 @@ class HlsSwarm {
     const mixedCandidate = !coordinated && this.#rangesEnabled() && [...this.links.values()].some((link) =>
       this.#peerEntryAvailable(link, context) && link.supportsRanges === true && link.have.has(key) && !this.banned.has(link.pubkey)
       && (this.remoteFraming.get(link.pubkey) ?? 1) >= 2 && !(holderContext && this.discovery.stale(holderContext, link.pubkey)));
-    let entry = plan.cachedOnly || mixedCandidate ? "unknown" : this.#projection(entryTransfer, holderWait, plan);
+    let entry = plan.cachedOnly || mixedCandidate ? "unknown" : this.#projection(entryTransfer, holderWait, plan, sizeHint);
     // One try for a holder that has never been asked (see #untestedHolder). The
     // detail is kept for the have-at-entry row, which is the row this load writes next.
     let trial = null;
@@ -3076,7 +3086,7 @@ class HlsSwarm {
     if (plan.cachedOnly) return null;
     // The committed size is now known and a holder has it.
     const transfer = this.peerSelection.projectMs(commitment.size);
-    let known = this.#projection(transfer, 0, plan);
+    let known = this.#projection(transfer, 0, plan, commitment.size);
     // The same single trial: a grant made at entry continues here, and otherwise one is
     // granted if available. The latest row of this decision takes the commitment detail.
     // An entry grant is not a second grant; the request loop re-checks the holder.

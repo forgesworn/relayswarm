@@ -8,7 +8,7 @@ Usage: scripts/qualify-live-ffmpeg-builds.sh [PROFILE] [DIAGNOSTICS]
 
 Profiles: --sustained (default), --live-engine-comparison, --capped-live-engine-comparison,
           --audience-horizon (30 s), --sustained-audience-horizon (300 s),
-          --audience-delay, --4k-smoke
+          --audience-delay, --4k-smoke, --projection-baseline COMMIT
 Diagnostics: --frame-drop-diagnostics for sustained or uncapped engines
              --startup-diagnostics for capped engines (includes frame-drop diagnostics)
 EOF
@@ -16,10 +16,17 @@ EOF
 }
 
 profile=sustained
+projection_baseline=
 case "${1:-}" in
   --sustained|--live-engine-comparison|--capped-live-engine-comparison|--audience-horizon|--sustained-audience-horizon|--audience-delay|--4k-smoke)
     profile=${1#--}
     shift
+    ;;
+  --projection-baseline)
+    [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || usage
+    profile=projection
+    projection_baseline=$2
+    shift 2
     ;;
 esac
 frame_drops=false
@@ -56,6 +63,15 @@ case "$profile" in
     [[ "$repeats" == [12] ]] || usage
     runner_flags=(--live-engine-comparison --sustained-live-comparison)
     receipt_paths=(live-engine-comparison.json)
+    verdict_path=.summary.sustainedOutcome
+    ;;
+  projection)
+    capped=true
+    observation=300000
+    repeats=${5:-2}
+    [[ "$repeats" == 2 ]] || usage
+    runner_flags=(--projection-baseline "$projection_baseline" --sustained-live-comparison)
+    receipt_paths=(live-projection-comparison.json)
     verdict_path=.summary.sustainedOutcome
     ;;
   live-engine-comparison|capped-live-engine-comparison)
@@ -149,6 +165,23 @@ if [[ "$results" == "$(pwd -P)/"* ]] && ! git check-ignore -q -- "$results/"; th
   echo 'Choose a new results directory outside the checkout or under ignored artifacts/.' >&2
   exit 2
 fi
+projection_cores=null
+if [[ "$profile" == projection ]]; then
+  wasm_path=src/browser/relayswarm-core.wasm
+  if ! legacy_sha=$(git show "$projection_baseline:$wasm_path" | sha256sum); then
+    echo 'The pinned projection baseline must include the browser WASM.' >&2
+    exit 2
+  fi
+  legacy_sha=${legacy_sha%% *}
+  candidate_sha=$(hash_binary "$wasm_path")
+  if [[ "$legacy_sha" == "$candidate_sha" ]]; then
+    echo 'Projection qualification requires distinct legacy and candidate WASM builds.' >&2
+    exit 2
+  fi
+  projection_cores=$(jq -n --arg legacy "$projection_baseline" --arg commit "$commit" \
+    --arg legacySha "$legacy_sha" --arg candidateSha "$candidate_sha" \
+    '{legacy: {commit: $legacy, sha256: $legacySha}, "size-scoped": {commit: $commit, sha256: $candidateSha}}')
+fi
 encoder_version() {
   local label=$1 output version
   if output=$(timeout -k 1s 5s "$2" -version); then
@@ -169,12 +202,14 @@ mkdir -- "$results"
 jq -n --arg commit "$commit" --arg stock "$stock_sha" --arg inHouse "$expected_in_house_sha" \
   --arg chrome "$chrome_sha" --arg profile "$profile" --argjson repeats "$repeats" \
   --arg stockVersion "$stock_version" --arg inHouseVersion "$in_house_version" \
+  --argjson projectionCores "$projection_cores" \
   --argjson observationMs "$observation" --argjson capped "$capped" \
   --argjson startupDiagnostics "$startup" --argjson frameDropDiagnostics "$frame_drops" \
   '{source: {commit: $commit, dirty: false}, profile: $profile, repeats: $repeats, observationMs: $observationMs,
     capped: $capped, startupDiagnostics: $startupDiagnostics, frameDropDiagnostics: $frameDropDiagnostics,
     encoders: {stock: $stockVersion, inHouse: $inHouseVersion},
-    binarySha256: {stock: $stock, inHouse: $inHouse, chrome: $chrome}}' > "$results/inputs.json"
+    binarySha256: {stock: $stock, inHouse: $inHouse, chrome: $chrome}}
+    + (if $projectionCores == null then {} else {coreBuilds: $projectionCores} end)' > "$results/inputs.json"
 
 browser_build=
 if "$capped"; then
@@ -198,7 +233,7 @@ check_receipt() {
   jq -e --arg profile "$profile" --arg commit "$commit" --arg digest "$digest" --arg version "$version" \
     --arg verdict "$verdict_path" --argjson repeats "$repeats" --argjson observation "$observation" \
     --argjson capped "$capped" --argjson startup "$startup" --argjson drops "$frame_drops" \
-    --argjson warm "$expected_warm" '
+    --argjson warm "$expected_warm" --argjson projectionCores "$projection_cores" '
     (if $profile == "4k-smoke" then 12
      elif $profile == "live-engine-comparison" or $profile == "capped-live-engine-comparison" then 3
      else 2 end) as $arms |
@@ -227,6 +262,10 @@ check_receipt() {
        .plan.sustained == (if $profile == "sustained-audience-horizon" then true else null end) and
        .plan.targetLatencySeconds == {donor: 8, audience: 11} and .plan.arms == ["stock", "audience-6s"] and
        .plan.warmAhead == false and .plan.originMedia == "unpaced"
+     elif $profile == "projection" then
+       .kind == "relayswarm-live-projection-comparison" and .v == 1 and .plan.profile == "equal-peer-egress" and
+       .plan.sustained == true and .plan.targetLatencySeconds == {donor: 8, audience: 11} and
+       .plan.projectionPolicies == ["legacy", "size-scoped"] and .plan.coreBuilds == $projectionCores
      else
        .kind == "relayswarm-live-engine-comparison" and .v == 1 and
        .plan.profile == (if $capped then "equal-peer-egress" else "loopback" end) and
