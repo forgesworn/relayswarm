@@ -30,6 +30,10 @@ on:
         description: Compare stock with a 6-second audience buffer in RelaySwarm only (choose 3 repetitions)
         type: boolean
         default: false
+      audienceExclusiveOrigin:
+        description: Isolate Core tail reservation with 6-second audience buffers in both arms (requires audienceHorizon)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,7 +48,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Validate requested experiment
-        if: inputs.audienceHorizon && (inputs.startupDiagnostics || inputs.repeats != '3')
+        if: (inputs.audienceHorizon && (inputs.startupDiagnostics || inputs.repeats != '3')) || (inputs.audienceExclusiveOrigin && !inputs.audienceHorizon)
         run: |
           echo 'Audience horizon requires three repetitions and must run separately from startup diagnostics.'
           exit 1
@@ -80,6 +84,7 @@ jobs:
           REPEATS: ${{ inputs.repeats || '1' }}
           STARTUP_DIAGNOSTICS: ${{ inputs.startupDiagnostics || false }}
           AUDIENCE_HORIZON: ${{ inputs.audienceHorizon || false }}
+          AUDIENCE_EXCLUSIVE_ORIGIN: ${{ inputs.audienceExclusiveOrigin || false }}
         run: |
           options=()
           experiment=--live-engine-comparison
@@ -90,6 +95,10 @@ jobs:
           if [[ "$AUDIENCE_HORIZON" == true ]]; then
             experiment=--live-audience-horizon
             results=audience-horizon
+          fi
+          if [[ "$AUDIENCE_EXCLUSIVE_ORIGIN" == true ]]; then
+            options+=(--audience-exclusive-origin)
+            results=audience-exclusive-origin
           fi
           npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome \
             "$experiment" --equal-peer-egress --repeats "$REPEATS" --observation-ms 30000 --warm-ahead off \

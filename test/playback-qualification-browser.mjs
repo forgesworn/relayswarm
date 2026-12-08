@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
-import { AUDIENCE_HORIZON_ARMS, summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
+import { AUDIENCE_EXCLUSIVE_ARMS, AUDIENCE_HORIZON_ARMS, summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
 import { LIVE_ENGINES, readPeerEgress, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
 import { createPlaybackQualificationFixture } from "./playback-qualification-fixture.mjs";
 import { projectAcceptedMedia } from "./playback-qualification-media.mjs";
@@ -56,6 +56,7 @@ const { values } = parseArgs({ options: {
   "observation-ms": { type: "string", default: "10000" },
   "live-audience-delay": { type: "boolean", default: false },
   "live-audience-horizon": { type: "boolean", default: false },
+  "audience-exclusive-origin": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
   "equal-peer-egress": { type: "boolean", default: false },
   "frame-drop-diagnostics": { type: "boolean", default: false },
@@ -85,6 +86,9 @@ if (min4kShare !== undefined) {
 const observationMs = integer("observation-ms", 4000, 30000);
 const liveAudienceDelay = values["live-audience-delay"];
 const liveAudienceHorizon = values["live-audience-horizon"];
+const audienceExclusiveOrigin = values["audience-exclusive-origin"];
+const horizonArms = audienceExclusiveOrigin ? AUDIENCE_EXCLUSIVE_ARMS : AUDIENCE_HORIZON_ARMS;
+assert.ok(!audienceExclusiveOrigin || liveAudienceHorizon, "Exclusive origin requires the live audience horizon fixture.");
 const liveEngineComparison = values["live-engine-comparison"];
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
@@ -475,13 +479,17 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops);
   if (startupDiagnostics) await page.addInitScript(installPlaybackStartupTiming);
   if (comparison?.horizon) await page.addInitScript(installLiveAudienceHorizon, {
-    capAudience: comparison.horizon === "audience-6s" && role === "audience",
+    capAudience: (comparison.exclusiveExperiment || comparison.horizon === "audience-6s") && role === "audience",
   });
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live), diagnoseDrops: frameDropDiagnostics });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
   if (live) url.searchParams.set("qualificationLiveSync", String(live.targetSeconds));
+  if (comparison?.exclusiveExperiment) {
+    url.searchParams.set("qualificationExclusiveTrace", "1");
+    if (comparison.horizon === "exclusive-origin" && role === "audience") url.searchParams.set("qualificationExclusiveOrigin", "1");
+  }
   await page.goto(url.href);
   const ready = await page.waitForFunction(() => window.playbackQualificationNavigation);
   await ready.dispose();
@@ -862,8 +870,10 @@ const liveRun = liveEngineComparison ? {
       upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 }, novage: { version: "4.0.0", donorRate: "uncapped" } } },
     trials: [], failures: [], ...(startupDiagnostics && { startupControls: [], startupAdmissionHoldMs: STARTUP_ADMISSION_HOLD_MS }) },
 } : liveAudienceHorizon ? {
-  name: "live-audience-horizon", directory: runDirectory, output: join(runDirectory, "live-audience-horizon.json"),
-  receipt: { ...receiptBase, v: 1, kind: "relayswarm-live-audience-horizon",
+  name: audienceExclusiveOrigin ? "live-audience-exclusive-origin" : "live-audience-horizon", directory: runDirectory,
+  output: join(runDirectory, audienceExclusiveOrigin ? "live-audience-exclusive-origin.json" : "live-audience-horizon.json"),
+  receipt: { ...receiptBase, v: 1,
+    kind: audienceExclusiveOrigin ? "relayswarm-live-audience-exclusive-origin" : "relayswarm-live-audience-horizon",
     environment: { ...receiptBase.environment,
       topology: "owned Linux network namespaces with donor peer-link egress capped at 10 Mbit/s; loopback HTTP and signalling",
       isolation: "two fresh Chrome processes and one fresh publisher per arm on one immutable encode",
@@ -873,8 +883,11 @@ const liveRun = liveEngineComparison ? {
       acquisition: "Cutoff-bounded FRAG_LOADING playhead distance in the page clock. HAVE counts are first exact-key SDK eligibility decisions, including separately counted projection declines.",
     },
     plan: { profile: "equal-peer-egress", repeats, observationMs, engine: "relayswarm",
-      arms: AUDIENCE_HORIZON_ARMS, targetLatencySeconds: { donor: 8, audience: 11 },
-      bufferSeconds: { stock: { donor: [20, 30], audience: [20, 30] }, "audience-6s": { donor: [20, 30], audience: [6, 6] } },
+      arms: horizonArms, targetLatencySeconds: { donor: 8, audience: 11 },
+      ...(audienceExclusiveOrigin && { experiment: "exclusive-origin" }),
+      bufferSeconds: Object.fromEntries(horizonArms.map(arm => [arm, {
+        donor: [20, 30], audience: audienceExclusiveOrigin || arm === "audience-6s" ? [6, 6] : [20, 30],
+      }])),
       warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 },
     trials: [], failures: [] },
 } : liveAudienceDelay ? {
@@ -939,8 +952,8 @@ try {
       const arms = liveEngineComparison
         ? [...LIVE_ENGINES.slice(offset), ...LIVE_ENGINES.slice(0, offset)].map(engine => ({ delaySeconds: 3, comparison: { engine, novage, peerEgress } }))
         : liveAudienceHorizon
-          ? (trial % 2 ? AUDIENCE_HORIZON_ARMS : AUDIENCE_HORIZON_ARMS.toReversed()).map(horizon =>
-            ({ delaySeconds: 3, comparison: { engine: "relayswarm", peerEgress, horizon } }))
+          ? (trial % 2 ? horizonArms : horizonArms.toReversed()).map(horizon =>
+            ({ delaySeconds: 3, comparison: { engine: "relayswarm", peerEgress, horizon, exclusiveExperiment: audienceExclusiveOrigin } }))
           : (trial % 2 ? [0, 3] : [3, 0]).map(delaySeconds => ({ delaySeconds }));
       if (startupDiagnostics) {
         const peer = arms.findIndex(({ comparison }) => comparison.engine === "relayswarm");

@@ -229,6 +229,56 @@ test("audience horizon treats capped-arm divergence and missing evidence separat
   assert.equal(score().comparison.status, "incomplete");
 });
 
+test("exclusive-origin comparison isolates a bounded Core tail at the same acquisition horizon", () => {
+  const input = horizonReceipt();
+  input.plan.experiment = "exclusive-origin";
+  for (const row of input.trials) {
+    const treatment = row.horizon === "audience-6s";
+    row.horizon = treatment ? "exclusive-origin" : "ordinary";
+    for (const viewer of row.viewers) {
+      const audience = viewer.role === "audience";
+      const config = viewer.acquisitionHorizon;
+      if (audience) {
+        for (const phase of [config.initial, config.terminal]) Object.assign(phase, { maxBufferLength: 6, maxMaxBufferLength: 6 });
+        config.loads[0].currentTime = 8;
+        viewer.peerTimeline.eligibility = {
+          dropped: 0, records: [{ reason: "have-at-entry", matchingHave: true }],
+          counters: { "have-at-entry": 1, "have-after-wait": 0 },
+        };
+      }
+      const load = { k: "load", load: 1, sn: 5, cc: 0, level: 1, at: 0, budgetMs: 700 };
+      const start = { k: "xfer", load: 1, op: "start", at: 10, deadline: 700, size: 6_000_000,
+        pieces: 53, pieceSize: 114_688, probePeers: [4],
+        out: { c: [{ t: "request", peer: 4, p: [0, 1] }, { t: "origin", p: [1, treatment ? 49 : 53] }] } };
+      if (treatment) Object.assign(start, { qualificationExclusiveOrigin: true, exclusiveOrigin: true });
+      viewer.trace = { dropped: 0, epochAtBaseMs: row.publication.publicationEpochMs,
+        rows: audience ? [load, start] : [load] };
+      if (treatment && audience) viewer.trace.rows.push({ k: "origin", load: 1, ranged: true, at: 11, range: [1, 49] });
+    }
+  }
+  const score = () => summarizeLiveAudienceHorizon(input);
+  const [pair] = score().comparison.pairs;
+  assert.equal(pair.coreGeometryObserved, true);
+  assert.equal(pair.entryHaveDecisions.delta, 0);
+  assert.equal(pair.audienceAcquisitionLeadP50Ms.delta, 0);
+  assert.equal(score().comparison.status, "pass");
+  const audience = input.trials[1].viewers.find(viewer => viewer.role === "audience");
+  audience.trace.rows[1].out.c[1].p[1]++;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().comparison.status, "incomplete");
+  audience.trace.rows[1].out.c[1].p[1]--;
+  const donor = input.trials[1].viewers.find(viewer => viewer.role === "donor");
+  donor.trace.rows.push(audience.trace.rows[1]);
+  assert.equal(score().comparison.status, "incomplete");
+  donor.trace.rows.pop();
+  const epoch = audience.trace.epochAtBaseMs;
+  audience.trace.epochAtBaseMs = input.trials[1].cutoffEpochMs;
+  assert.equal(score().comparison.status, "incomplete");
+  audience.trace.epochAtBaseMs = epoch;
+  audience.droppedFrames = 1;
+  assert.equal(score().comparison.status, "fail");
+});
+
 test("audience horizon probe changes only the treatment buffer and omits post-cutoff demand", () => {
   for (const capAudience of [false, true]) {
     let now = 10, loading;

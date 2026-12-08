@@ -908,7 +908,9 @@ class HlsSwarm {
    * replays against another scheduler configuration.
    */
   trace() {
-    return { v: 1, capacity: this.options.traceRequests, dropped: this.traceDropped, rows: this.traceRows.map((row) => structuredClone(row)) };
+    return { v: 1, capacity: this.options.traceRequests, dropped: this.traceDropped, rows: this.traceRows.map((row) => structuredClone(row)),
+      ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+        this.options.qualificationExclusiveTrace === true && { epochAtBaseMs: performance.timeOrigin + this.traceBase }) };
   }
 
   #trace(row) {
@@ -3297,6 +3299,16 @@ class HlsSwarm {
       }
     }
     const holders = [...models.keys()];
+    const deadline = Math.floor(plan.limit);
+    // The browser qualification bundle isolates Core's unknown-probe tail
+    // reservation on already eligible ordinary live loads.
+    const qualificationExclusiveOrigin = typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" &&
+      RELAYSWARM_PLAYBACK_QUALIFICATION && this.options.qualificationExclusiveOrigin === true &&
+      !worker && !plan.peerOnly && !plan.bufferedMixed && !plan.cachedOnly && !context?.[WARM_AHEAD] &&
+      Number.isFinite(deadline) && deadline > now() && this.#gated() &&
+      holders.every(link => validTicket(this.admitted.get(link.pubkey)?.ticket)) &&
+      [...models.values()].some(model => model.rate === null);
+    const exclusiveOrigin = plan.bufferedMixed || qualificationExclusiveOrigin;
     const lease = {}, partialSlot = plan[OWNED_HTTP_WINNER];
     let preservePartial = null, preparePartial = null;
     for (const link of holders) this.peerLeases.set(link, lease);
@@ -3315,11 +3327,10 @@ class HlsSwarm {
     const ids = new Map(holders.map((link) => [this.#transferId(link), link]));
     // Peers may hold pieces until the buffer-safe limit; what is left then
     // goes to origin by range, within the origin reserve the limit keeps.
-    const deadline = Math.floor(plan.limit);
     const hardDeadline = plan.peerOnly ? plan.limit : plan.limit + plan.originReserveMs;
     const config = { size: commitment.size, sha256: commitment.sha256, pieces: commitment.pieces,
       deadline, maxHolders: this.options.maxHoldersPerObject, originReserveMs: 0, ...(plan.peerOnly ? { peerOnly: true } : {}),
-      ...(plan.bufferedMixed ? { exclusiveOrigin: true } : {}) };
+      ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}) };
     let transfer;
     try { transfer = worker ? await this.transferWorker.transfer(config, { signal }) : this.core.transfer(config); }
     catch { traceFinish('allocation-error'); return null; }
@@ -3673,7 +3684,8 @@ class HlsSwarm {
       // The input is for the trace only.
       submit("start", this.options.traceRequests ? { size: commitment.size, pieces: commitment.pieces.length, pieceSize, deadline: deadline - base,
         maxHolders: this.options.maxHoldersPerObject, originReserveMs: 0, ...(plan.peerOnly ? { peerOnly: true } : {}),
-        ...(plan.bufferedMixed ? { exclusiveOrigin: true } : {}), ...(wholeFitRefresh ? { wholeFitRefresh: { ...wholeFitRefresh } } : {}), ...structuredClone(estimates),
+        ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}), ...(qualificationExclusiveOrigin ? { qualificationExclusiveOrigin } : {}),
+        ...(wholeFitRefresh ? { wholeFitRefresh: { ...wholeFitRefresh } } : {}), ...structuredClone(estimates),
         holders: [...ids].map(([id, link]) => [id, this.#holderLabel(link.pubkey)]) } : null, (at) => transfer.start(at, estimates), started => {
       if (started?.late) this.multiHolder.late += 1;
       if (plan.bufferedMixed) {
