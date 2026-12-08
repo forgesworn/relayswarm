@@ -15,6 +15,7 @@ import { openQuicObjectBenchmark } from "./bench-loopback-quic.mjs";
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
   "quic-binary": { type: "string" },
+  "trace-chrome-drain": { type: "boolean" },
   samples: { type: "string", default: "10" },
   "deadline-ms": { type: "string", default: "3000" },
 } });
@@ -101,7 +102,7 @@ let quic, native, browser;
 try {
   if (values["quic-binary"]) quic = await openQuicObjectBenchmark(values["quic-binary"]);
   native = await openNativeBenchmark();
-  browser = await openBrowserObjectBenchmark({ executablePath: values.chrome });
+  browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: values["trace-chrome-drain"] });
   const measurements = [];
   for (const size of sizes) {
     const bytes = Buffer.alloc(size);

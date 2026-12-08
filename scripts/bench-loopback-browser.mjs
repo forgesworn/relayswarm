@@ -11,7 +11,7 @@ const readyTimeoutMs = 10_000;
 
 // Serialized into the loopback page by esbuild. All measured times use the
 // same renderer's monotonic clock. Compilation and payload creation are outside.
-async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs }) {
+async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain }) {
   const check = (condition, reason) => { if (!condition) throw new Error(reason); };
   const source = Uint8Array.from({ length: bytesLength }, (_, index) => (index * 31 + 7) & 255);
   const pcs = [new RTCPeerConnection({ iceServers: [] }), new RTCPeerConnection({ iceServers: [] })];
@@ -36,7 +36,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
   async function checkPath(pc) {
     // Chrome can publish its final ICE statistics shortly after a channel
     // completes a fast transfer. Allow the witness to settle after timing.
-    const expires = performance.now() + 1000;
+    const expires = performance.now() + 3_000;
     let witness;
     do {
       const stats = await pc.getStats();
@@ -52,7 +52,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
         }
         return;
       }
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 25));
     } while (performance.now() < expires);
     throw new Error("Chrome did not report a nominated direct ICE pair: " + JSON.stringify(witness));
   }
@@ -87,22 +87,72 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     const readyMs = performance.now() - readyAt;
     clearTimeout(readyTimer);
     check(!failures.length, failures.join(", "));
+    // Register before the WASM callbacks so observations use the native queue
+    // and message event before the core can refill the queue or handle the frame.
+    let requestAt;
+    let drain, recordLowRefill;
+    if (traceDrain) {
+      const sender = { queuedBinaryBytes: 0, lastEnqueueMs: null, lastEnqueueBufferedBytes: null,
+        lowEvents: 0, lastLowMs: null, lastLowBufferedBytes: null, lowEventsWithRefill: 0,
+        lastLowRefillMs: null };
+      const recipient = { deliveredBinaryBytes: 0, lastBinaryMs: null, maxBinaryGapMs: null };
+      let queuedBeforeLow;
+      const nativeSend = donorChannel.send.bind(donorChannel);
+      donorChannel.send = data => {
+        nativeSend(data);
+        if (typeof data === "string") return;
+        sender.queuedBinaryBytes += data.byteLength;
+        sender.lastEnqueueMs = performance.now() - requestAt;
+        sender.lastEnqueueBufferedBytes = donorChannel.bufferedAmount;
+      };
+      donorChannel.addEventListener("bufferedamountlow", () => {
+        sender.lowEvents++;
+        sender.lastLowMs = performance.now() - requestAt;
+        sender.lastLowBufferedBytes = donorChannel.bufferedAmount;
+        queuedBeforeLow = sender.queuedBinaryBytes;
+      });
+      recordLowRefill = () => {
+        if (sender.queuedBinaryBytes === queuedBeforeLow) return;
+        sender.lowEventsWithRefill++;
+        sender.lastLowRefillMs = sender.lastLowMs;
+      };
+      recipientChannel.addEventListener("message", ({ data }) => {
+        if (typeof data === "string") return;
+        const at = performance.now() - requestAt;
+        if (recipient.lastBinaryMs !== null) {
+          recipient.maxBinaryGapMs = Math.max(recipient.maxBinaryGapMs ?? 0, at - recipient.lastBinaryMs);
+        }
+        recipient.deliveredBinaryBytes += data.byteLength;
+        recipient.lastBinaryMs = at;
+      });
+      drain = () => ({
+        resultMs: performance.now() - requestAt,
+        sender: { ...sender, bufferedAtResultBytes: donorChannel.bufferedAmount,
+          lowThresholdBytes: donorChannel.bufferedAmountLowThreshold, uploadsAtResult: holder.outboundInFlight,
+          channelState: donorChannel.readyState },
+        receiver: { ...recipient, channelState: recipientChannel.readyState },
+      });
+    }
     const onClose = link => failures.push(link.closeReason);
     holder = cores[0].peerLink({ pubkey: "recipient", pc: donorPC, channel: donorChannel,
       maxSegmentBytes: source.length, onRequest: (_link, key) => {
         holderSawRequest = true;
         return key === sha256 ? source : null;
       }, onClose });
+    if (recordLowRefill) donorChannel.addEventListener("bufferedamountlow", recordLowRefill);
     receiver = cores[1].peerLink({ pubkey: "holder", pc: recipientPC, channel: recipientChannel,
       maxSegmentBytes: source.length, onClose });
     check([holder, receiver].every(link => link.kind === "wasm" && !link.closed), "WASM peer links did not initialise");
 
     const controller = new AbortController();
-    let report;
-    const requestAt = performance.now();
+    let report, drainTrace;
+    requestAt = performance.now();
     const transfer = async () => {
       const bytes = await receiver.request(sha256, deadlineMs, { signal: controller.signal,
-        expectedSize: source.length, onResult: result => { report = result; } });
+        expectedSize: source.length, onResult: result => {
+          report = result;
+          drainTrace = drain?.();
+        } });
       if (bytes === null) {
         check(report?.outcome === "timeout" || report?.outcome === "abort" && controller.signal.aborted,
           "Whole-object transfer failed: " + (report?.outcome ?? "missing result"));
@@ -125,6 +175,14 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     check(!failures.length, failures.join(", "));
     const deadlineMet = verified && requestMs <= deadlineMs;
     const sample = { readyMs, requestMs, verifiedBytes: deadlineMet ? source.length : 0, deadlineMet };
+    if (traceDrain) {
+      check(drainTrace && drainTrace.sender.queuedBinaryBytes <= source.length &&
+        drainTrace.receiver.deliveredBinaryBytes <= drainTrace.sender.queuedBinaryBytes &&
+        drainTrace.receiver.deliveredBinaryBytes === report.receivedBytes,
+        "Native send, delivery and framed receive byte counters disagree");
+      if (verified) check(report.receivedBytes === source.length, "Trace did not capture the complete verified response");
+      sample.drainTrace = drainTrace;
+    }
     if (!deadlineMet) sample.deadlineDiagnostics = {
       holderSawRequest,
       outcome: report?.outcome ?? null,
@@ -153,7 +211,7 @@ async function bounded(operation, ms, label) {
   }
 }
 
-export async function openBrowserObjectBenchmark({ executablePath }) {
+export async function openBrowserObjectBenchmark({ executablePath, traceDrain = false }) {
   const wasm = await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url));
   const bundle = await build({ stdin: { contents: `
     import { loadCore } from "./src/browser/core-wasm.mjs";
@@ -202,7 +260,7 @@ export async function openBrowserObjectBenchmark({ executablePath }) {
         active = true;
         try {
           const result = await bounded(page.evaluate(input => window.sampleObjectBenchmark(input),
-            { bytesLength, sha256, deadlineMs, readyTimeoutMs }), readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
+            { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain }), readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
           assert.deepEqual(pageErrors, []);
           return result;
         } catch (error) {

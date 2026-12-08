@@ -33,6 +33,17 @@ The default request deadline is 3,000 ms. Use `--samples 1 --deadline-ms 1`
 to exercise the missed-deadline accounting. Request percentiles use
 successful attempts and accompany the deadline miss counts.
 
+Add `--trace-chrome-drain` to record when the sender last queued binary
+data, its actual DataChannel queue depth, native low-buffer notifications
+and how often their handlers queued more data. The trace counts binary
+bytes delivered to the receiver's message handler and records the last
+delivery time and longest gap between deliveries. It takes a snapshot
+when the peer request settles, before the SHA-256 check and the ICE witness.
+The trace distinguishes a partially queued upload from a completed queue
+with delayed delivery. Both endpoints share one renderer, so delayed
+delivery alone cannot identify the underlying cause. Use untraced runs
+for transport timing comparisons.
+
 This profile uses one host with direct UDP and local DHT bootstrappers.
 Runtime launch, DHT bootstrap and Nostr rendezvous are outside the measured
 intervals. The three-second deadline applies to receiving an object.
@@ -86,6 +97,17 @@ all three paths at all three sizes. The first attempt at this comparison
 stopped because Chrome's immediate stats sample lacked the required ICE
 witness. The fixture now waits for a nominated host-to-host UDP pair after
 measuring the request, keeping that wait outside the timed interval.
+
+A follow-up two-arm drain trace on the same host met 35 of 36 Chrome
+deadlines and 36 of 36 HyperDHT deadlines. In its 6 MiB Chrome miss the
+sender queued 3,850,240 B by 73.2 ms. Its 30th native low-buffer event
+refilled the queue to 140,036 B. At the 3,001.4 ms request result, the
+same amount was buffered and the sender had seen no further low-buffer
+event. The receiver delivered 3,538,944 B by 2,973.5 ms, with a longest
+gap of 857.1 ms. Both channels were open. This sample ran out of time
+during the transfer and credited zero bytes. The trace cannot identify why
+Chrome's native queue stayed above its low threshold. A separate 55 ms
+control delivered 1,835,008 B and also credited zero bytes.
 
 ## 4K playback qualification
 
