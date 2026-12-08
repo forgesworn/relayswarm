@@ -93,7 +93,7 @@ export function httpRange(header, size) {
 
 export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host = "127.0.0.1", port = 0, publicUrl, tlsKey, tlsCert, relays = [], iceServers, iceTransportPolicy = "all",
   publisherState, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen,
-  admissionOptions, accountBudget, turnCredentials, policySessionSnapshot = true, blockingPlaylistReload = true, mediaCapabilities = { parts: false }, allowEncryptedMedia = false, pieceCommitments = false, commitmentSecretKey, delegation, revokedDelegationIds = [], delegationRevocations = [], playbackQualification = false } = {}) {
+  admissionOptions, accountBudget, turnCredentials, policySessionSnapshot = true, blockingPlaylistReload = true, mediaCapabilities = { parts: false }, allowEncryptedMedia = false, pieceCommitments = false, commitmentSecretKey, delegation, revokedDelegationIds = [], delegationRevocations = [], playbackQualification = false, qualificationTrackerOrigin } = {}) {
   if (!["all", "relay"].includes(iceTransportPolicy)) throw new Error("Invalid ICE transport policy; use all or relay.");
   // Programmatic compatibility option; there is no viewer control or CLI flag.
   if (typeof policySessionSnapshot !== "boolean") throw new Error("Invalid policy session snapshot option.");
@@ -104,6 +104,10 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     validateTurnCredentialsUrl(turnCredentials.url);
   }
   if (beforeListen !== undefined && typeof beforeListen !== "function") throw new Error("beforeListen must be a function.");
+  if (qualificationTrackerOrigin !== undefined && (playbackQualification !== true || host !== "127.0.0.1" || publicUrl || tlsKey ||
+      typeof qualificationTrackerOrigin !== "string" || !/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(qualificationTrackerOrigin))) {
+    throw new Error("Qualification tracker must be a loopback WebSocket origin on the HTTP playback fixture.");
+  }
   if (!mediaCapabilities || typeof mediaCapabilities.parts !== "boolean" || Object.keys(mediaCapabilities).some((key) => key !== "parts")) throw new Error("Invalid media capabilities.");
   if (Boolean(tlsKey) !== Boolean(tlsCert)) throw new Error("Supply both --tls-key and --tls-cert.");
   const publicBase = publicUrl ? new URL(publicUrl) : null;
@@ -145,7 +149,7 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   const handler = async (request, response) => {
     const requestStartedAt = performance.now();
     requestDiagnostics.observe(request, response);
-    const connect = ["'self'", ...relays.map((value) => new URL(value).origin), base?.replace(/^http/u, "ws")].filter(Boolean).join(" ");
+    const connect = ["'self'", ...relays.map((value) => new URL(value).origin), base?.replace(/^http/u, "ws"), qualificationTrackerOrigin].filter(Boolean).join(" ");
     response.setHeader("content-security-policy", `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; connect-src ${connect}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
     response.setHeader("x-content-type-options", "nosniff");
     response.setHeader("referrer-policy", "no-referrer");

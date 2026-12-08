@@ -73,8 +73,8 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   novageAudienceHttp.originBodyBytes -= 2_000_000;
   const [donor, audience] = novage.viewers;
   const validated = [{ id: 1, epochMs: novage.cutoffEpochMs - 1 }];
-  donor.novage = { downloadedBytes: 0, queuedUploadBytes: 6_000_000, peerConnects: 1 };
-  audience.novage = { downloadedBytes: 8_000_000, queuedUploadBytes: 0, peerConnects: 1, validated };
+  donor.novage = { upload: true, downloadedBytes: 0, queuedUploadBytes: 6_000_000, peerConnects: 1 };
+  audience.novage = { upload: false, downloadedBytes: 8_000_000, queuedUploadBytes: 0, peerConnects: 1, validated };
   const score = () => summarizeLiveEngineComparison(input);
   let summary = score();
   assert.equal(summary.execution.ok, true);
@@ -90,6 +90,15 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   assert.equal(summary.execution.ok, true);
   assert.equal(summary.comparisons[0].controls.novage.comparableLag, false);
   assert.deepEqual(summary.comparisons[0].novageWholePeerMedia, { objects: 0, bytes: 0 });
+  novageAudienceHttp.matchedMedia = null;
+  assert.equal(score().execution.ok, false);
+  novageAudienceHttp.matchedMedia = matchedMedia;
+  audience.novage.queuedUploadBytes = 1;
+  assert.equal(score().execution.ok, false);
+  audience.novage.queuedUploadBytes = 0;
+  novage.delaySeconds = 0;
+  assert.equal(score().execution.ok, false);
+  novage.delaySeconds = 3;
   novage.tracker.forwardedAnswers = 0;
   assert.equal(score().execution.ok, false);
 });

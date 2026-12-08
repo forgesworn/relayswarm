@@ -416,13 +416,6 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   if (comparison?.engine === "novage") {
     const { tracker, novage: { body, objects } } = comparison;
     await page.route(origin + "/client.js", route => route.fulfill({ contentType: "text/javascript", body }));
-    await page.route(url => url.origin === origin && url.pathname === "/", async route => {
-      const response = await route.fetch({ maxRedirects: 0 });
-      const headers = response.headers();
-      headers["content-security-policy"] = headers["content-security-policy"].replace(/connect-src ([^;]+)/u,
-        (_directive, sources) => `connect-src ${sources} ${new URL(tracker).origin}`);
-      await route.fulfill({ response, headers });
-    });
     await page.addInitScript(config => { window.playbackQualificationNovageConfig = config; }, { tracker, upload: live.upload, objects });
   }
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live) });
@@ -662,10 +655,11 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
   let fixture, server, tracker;
   try {
     fixture = await createPacedPlaybackFixture(encoded, { signal });
+    if (comparison?.engine === "novage") tracker = await startNovageTracker(() => server?.base);
     server = await startDemoServer({ mediaDir: fixture.directory, manifest: fixture.manifest, playbackQualification: true,
-      iceServers: [], pieceCommitments: true });
+      iceServers: [], pieceCommitments: true, policySessionSnapshot: !comparison,
+      ...(tracker && { qualificationTrackerOrigin: new URL(tracker.url).origin }) });
     if (comparison) {
-      if (comparison.engine === "novage") tracker = await startNovageTracker(server.base);
       profile.comparison = { ...comparison, tracker: tracker?.url, unexpected: [] };
     }
     const prepare = await Promise.allSettled(viewers.map(viewer =>

@@ -9,10 +9,14 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 function novageWholePeerMedia(row, sizes) {
   const role = "audience";
   const { novage } = row.viewers.find(viewer => viewer.role === role);
-  const { accepted, http } = row.roomHttp.viewers.find(viewer => viewer.role === role).matchedMedia;
-  if (!Array.isArray(novage?.validated) || !Array.isArray(accepted) || !Array.isArray(http)) return null;
+  const media = row.roomHttp.viewers.find(viewer => viewer.role === role)?.matchedMedia;
+  if (!Array.isArray(novage?.validated) || !Array.isArray(media?.accepted) || !Array.isArray(media?.http)) return null;
+  const { accepted, http } = media;
+  if (!accepted.every(entry => Array.isArray(entry) && sizes?.[entry[0]] === entry[1] && count(entry[1])) ||
+      !http.every(entry => Array.isArray(entry) && sizes?.[entry[0]] !== undefined && count(entry[1]))) return null;
   const counts = new Map();
-  for (const { id, epochMs } of novage.validated) {
+  for (const witness of novage.validated) {
+    const { id, epochMs } = witness ?? {};
     if (sizes?.[id] === undefined || !Number.isFinite(epochMs)) return null;
     if (epochMs <= row.cutoffEpochMs) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
@@ -57,12 +61,14 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
       if (rows.length !== 1) { issues.push(`${label}: expected exactly one arm`); return [engine, null]; }
       const [row] = rows;
       if (row.failures.length) { issues.push(...row.failures.map(message => `${label}: ${message}`)); return [engine, null]; }
+      if (row.delaySeconds !== 3) { issues.push(`${label}: expected the same 8s/11s target profile`); return [engine, null]; }
       const before = issues.length;
       const arm = readLivePlaybackArm(row, plan.observationMs, issues, label);
       if (!arm || issues.length !== before) return [engine, null];
       const peer = engine === "novage" ? novageWholePeerMedia(row, sizes) : null;
-      if (engine === "novage" && (!peer || !(row.tracker?.forwardedAnswers > 0) || row.viewers.some(({ novage }) =>
-        !count(novage?.downloadedBytes) || !count(novage?.queuedUploadBytes) || !(novage.peerConnects > 0)))) {
+      if (engine === "novage" && (!peer || !(row.tracker?.forwardedAnswers > 0) || row.viewers.some(({ role, novage }) =>
+        novage?.upload !== (role === "donor") || !count(novage?.downloadedBytes) || !count(novage?.queuedUploadBytes) ||
+        (role === "audience" && novage.queuedUploadBytes !== 0) || !(novage.peerConnects > 0)))) {
         issues.push(`${label}: missing connected-peer or media-attribution evidence`);
         return [engine, null];
       }

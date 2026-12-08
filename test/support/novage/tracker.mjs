@@ -5,9 +5,9 @@ const identifier = value => typeof value === "string" && value.length === 20;
 
 // Test-only signalling for two local browser seats. Each connection can
 // announce several rendition hashes. SDP stays in memory and out of receipts.
-export async function startNovageTracker(origin) {
+export async function startNovageTracker(getOrigin) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/announce", maxPayload: 64 * 1024,
-    verifyClient: ({ origin: clientOrigin }) => clientOrigin === origin });
+    verifyClient: ({ origin: clientOrigin }) => Boolean(clientOrigin) && clientOrigin === getOrigin() });
   const swarms = new Map();
   const totals = { announces: 0, forwardedOffers: 0, forwardedAnswers: 0 };
   const send = (socket, message) => {
