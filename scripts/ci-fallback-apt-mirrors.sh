@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Remove the runner's Azure mirror only when this same list already offers an
-# official Ubuntu archive/security alternative. Never edit APT source settings.
+# Remove Azure and regional AWS runner mirrors only when this list already offers
+# an official Ubuntu archive/security alternative. Never edit APT source settings.
 set -euo pipefail
 
 if [[ "$#" != 1 ]]; then
@@ -14,10 +14,10 @@ if [[ ! -f "$mirror_list" || -L "$mirror_list" || ! -r "$mirror_list" ]]; then
   exit 0
 fi
 
-azure='^https?://azure\.archive\.ubuntu\.com(:80|:443)?/ubuntu/?$'
+runner_mirror='^https?://(azure|[a-z]{2}-[a-z]+-[0-9]+\.ec2)\.archive\.ubuntu\.com(:80|:443)?/ubuntu/?$'
 official='^https?://(archive|security)\.ubuntu\.com(:80|:443)?/ubuntu/?$'
 lines=() endings=() urls=()
-azure_count=0
+runner_count=0
 has_alternative=false
 while true; do
   if IFS= read -r line; then
@@ -26,16 +26,16 @@ while true; do
     ending=''
     [[ -n "$line" ]] || break
   fi
-  IFS=$' \t\r' read -r url metadata <<< "$line"
+  IFS=$' \t\r' read -r url _ <<< "$line"
   lines+=("$line") endings+=("$ending") urls+=("$url")
-  if [[ "$url" =~ $azure ]]; then
-    azure_count=$((azure_count + 1))
+  if [[ "$url" =~ $runner_mirror ]]; then
+    runner_count=$((runner_count + 1))
   elif [[ "$url" =~ $official ]]; then
     has_alternative=true
   fi
 done < "$mirror_list"
-if [[ "$azure_count" == 0 || "$has_alternative" != true ]]; then
-  echo "ffmpeg mirror fallback unchanged azure_entries=${azure_count} official_alternative=${has_alternative}" >&2
+if [[ "$runner_count" == 0 || "$has_alternative" != true ]]; then
+  echo "ffmpeg mirror fallback unchanged runner_entries=${runner_count} official_alternative=${has_alternative}" >&2
   exit 0
 fi
 
@@ -46,8 +46,8 @@ trap 'rm -f -- "$temporary"' EXIT
 cp -p "$mirror_list" "$temporary"
 {
   for ((i = 0; i < ${#lines[@]}; i++)); do
-    [[ "${urls[i]}" =~ $azure ]] || printf '%s%s' "${lines[i]}" "${endings[i]}"
+    [[ "${urls[i]}" =~ $runner_mirror ]] || printf '%s%s' "${lines[i]}" "${endings[i]}"
   done
 } > "$temporary"
 mv -f "$temporary" "$mirror_list"
-echo "ffmpeg mirror fallback changed removed_azure_entries=${azure_count}" >&2
+echo "ffmpeg mirror fallback changed removed_runner_entries=${runner_count}" >&2

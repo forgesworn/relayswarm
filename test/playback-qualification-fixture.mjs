@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const segmentSeconds = 2;
 const frameRate = 30;
+export const SUSTAINED_FIXTURE_SECONDS = 320;
 const renditions = [
   { name: "hd", width: 1280, height: 720, bitrate: 3000000 },
   { name: "uhd", width: 3840, height: 2160, bitrate: 25000000 },
@@ -40,9 +41,11 @@ export function fixturePlaylistSegments(playlist) {
 }
 
 export async function createPlaybackQualificationFixture({ durationSeconds = 48, signal } = {}) {
-  if (!Number.isSafeInteger(durationSeconds) || durationSeconds < 24 || durationSeconds > 120 || durationSeconds % segmentSeconds) {
-    throw new RangeError("Playback fixture duration must be an even number of seconds from 24 to 120.");
+  if (durationSeconds !== SUSTAINED_FIXTURE_SECONDS &&
+      (!Number.isSafeInteger(durationSeconds) || durationSeconds < 24 || durationSeconds > 120 || durationSeconds % segmentSeconds)) {
+    throw new RangeError(`Playback fixture duration must be an even number of seconds from 24 to 120, or ${SUSTAINED_FIXTURE_SECONDS}.`);
   }
+  const encodeTimeout = durationSeconds === SUSTAINED_FIXTURE_SECONDS ? 600_000 : 180_000;
   const directory = await mkdtemp(join(tmpdir(), "relayswarm-playback-qualification-"));
   const close = () => rm(directory, { recursive: true, force: true });
   const manifest = "master.m3u8";
@@ -54,7 +57,7 @@ export async function createPlaybackQualificationFixture({ durationSeconds = 48,
     for (const [level, rendition] of renditions.entries()) {
       const { name } = rendition;
       await mkdir(join(directory, name));
-      await run("ffmpeg", encode(rendition, durationSeconds), { cwd: directory, signal, timeout: 180000 });
+      await run("ffmpeg", encode(rendition, durationSeconds), { cwd: directory, signal, timeout: encodeTimeout });
       const playlistPath = join(directory, name, "index.m3u8");
       const playlist = await readFile(playlistPath, "utf8");
       const segments = fixturePlaylistSegments(playlist);

@@ -2,6 +2,8 @@ import { readLivePlaybackArm, sameLivePublication } from "./live-audience-delay-
 import { compareMatchedMedia, matchedMediaCatalogue } from "./playback-qualification-media.mjs";
 
 export const LIVE_ENGINES = ["origin", "relayswarm", "novage"];
+export const SUSTAINED_LIVE_ENGINES = ["origin", "relayswarm"];
+export const SUSTAINED_LIVE_WINDOW_MS = 300_000;
 const ROLES = ["donor", "audience"];
 const LAG_TOLERANCE_MS = 1000;
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -82,17 +84,23 @@ function compareAgainstOrigin(control, candidate, sizes) {
 export function summarizeLiveEngineComparison({ media, plan, trials, failures }) {
   const issues = [...failures];
   const equalPeerEgress = plan.profile === "equal-peer-egress";
+  const sustained = plan.sustained === true;
+  const engines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
+  if (sustained && (!equalPeerEgress || plan.observationMs !== SUSTAINED_LIVE_WINDOW_MS || plan.repeats !== 1 ||
+      !Array.isArray(plan.engines) || plan.engines.length !== engines.length || engines.some((engine, index) => plan.engines[index] !== engine))) {
+    issues.push("The sustained profile requires one calibrated 300-second origin and RelaySwarm pair.");
+  }
   const sizes = matchedMediaCatalogue(media);
-  const expectedArms = plan.repeats * LIVE_ENGINES.length;
+  const expectedArms = plan.repeats * engines.length;
   let completeArms = 0;
   for (const row of trials) {
-    if (!LIVE_ENGINES.includes(row.engine) || !Number.isSafeInteger(row.trial) || row.trial < 1 || row.trial > plan.repeats) {
+    if (!engines.includes(row.engine) || !Number.isSafeInteger(row.trial) || row.trial < 1 || row.trial > plan.repeats) {
       issues.push(`Unexpected arm ${row.trial}/${row.engine}`);
     }
   }
   const comparisons = Array.from({ length: plan.repeats }, (_, index) => {
     const trial = index + 1;
-    const arms = Object.fromEntries(LIVE_ENGINES.map(engine => {
+    const arms = Object.fromEntries(engines.map(engine => {
       const label = `${trial}/${engine}`;
       const rows = trials.filter(row => row.trial === trial && row.engine === engine);
       if (rows.length !== 1) { issues.push(`${label}: expected exactly one arm`); return [engine, null]; }
@@ -118,21 +126,28 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
       return [engine, { row, arm, peer, egress }];
     }));
     const { origin, relayswarm, novage } = arms;
-    const controls = {
-      relayswarm: compareAgainstOrigin(origin, relayswarm, sizes),
-      novage: compareAgainstOrigin(origin, novage, sizes),
-    };
+    const controls = Object.fromEntries(engines.slice(1).map(engine => [engine, compareAgainstOrigin(origin, arms[engine], sizes)]));
     for (const [engine, result] of Object.entries(controls)) {
       if (result && result.matchedOriginBodies.status !== "complete") issues.push(`${trial}/${engine}: incomplete matched media`);
     }
-    const egress = equalPeerEgress ? Object.fromEntries(LIVE_ENGINES.map(engine => [engine, arms[engine]?.egress ?? null])) : null;
+    const egress = equalPeerEgress ? Object.fromEntries(engines.map(engine => [engine, arms[engine]?.egress ?? null])) : null;
     if (egress) {
       const versions = Object.values(egress).map(result => result?.chrome);
       if (versions.every(Boolean) && new Set(versions).size !== 1) issues.push(`${trial}: the engines used different Chrome builds`);
     }
-    return { trial, controls, novageWholePeerMedia: novage?.peer ?? null, ...(egress && { egress }) };
+    return { trial, controls, ...(!sustained && { novageWholePeerMedia: novage?.peer ?? null }),
+      ...(sustained && { verifiedAudiencePeerBytes: relayswarm?.arm.viewers.audience.verifiedPeerBytes ?? null }),
+      ...(egress && { egress }) };
   });
-  return { execution: { ok: !issues.length && completeArms === expectedArms, expectedArms, completeArms, issues },
+  const ok = !issues.length && completeArms === expectedArms;
+  return { execution: { ok, expectedArms, completeArms, issues },
     lagToleranceMs: LAG_TOLERANCE_MS, uploadLimitsEquivalent: false,
-    ...(equalPeerEgress && { peerNetworkCapVerified: !issues.length && completeArms === expectedArms }), comparisons };
+    ...(equalPeerEgress && { peerNetworkCapVerified: ok }),
+    ...(sustained && { sustainedOutcome: ok ? sustainedOutcome(comparisons[0]) : "incomplete" }), comparisons };
+}
+
+function sustainedOutcome({ controls: { relayswarm }, verifiedAudiencePeerBytes }) {
+  return relayswarm.comparablePublication && relayswarm.comparableLag && relayswarm.playbackQuality &&
+    relayswarm.roomOriginBodyDeltaBytes < 0 && relayswarm.matchedOriginBodies.matchedDeltaBytes < 0 &&
+    verifiedAudiencePeerBytes > 0 ? "pass" : "fail";
 }

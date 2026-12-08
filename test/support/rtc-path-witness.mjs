@@ -1,6 +1,6 @@
 // Self-contained for Playwright's addInitScript. The witness never consumes
 // channel payload, and raw stats identifiers and addresses stay in the page.
-export function installRtcPathWitness({ localAddress, remoteAddress }) {
+export function installRtcPathWitness({ localAddress, remoteAddress, sustained = false }) {
   const name = "__relaySwarmRtcPathWitness";
   if (globalThis[name]) return;
   const Native = globalThis.RTCPeerConnection;
@@ -8,7 +8,7 @@ export function installRtcPathWitness({ localAddress, remoteAddress }) {
   const supported = typeof Native === "function" && mirroredAddress(localAddress) &&
     mirroredAddress(remoteAddress) && localAddress !== remoteAddress;
   const now = () => performance.timeOrigin + performance.now();
-  const limit = { connections: 64, channels: 16, observations: 384 };
+  const limit = { connections: 64, channels: 16, observations: sustained ? 1024 : 384 };
   const records = [], observations = [];
   let constructed = 0, dropped = 0, gaps = 0, stopped = false, sealed = false, timer, terminal;
   const validCount = value => Number.isSafeInteger(value) && value >= 0;
