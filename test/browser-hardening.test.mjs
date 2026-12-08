@@ -11831,17 +11831,19 @@ async function bufferedMixedFixture(t, clock, options = {}) {
   return f;
 }
 
-for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending", "expired", "cached-handoff"]) {
+for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending", "expired", "cached-handoff", "cached-handoff-withdrawal"]) {
   test("buffered commitment lookahead on genuine mixed demand: " + scenario, async t => {
     const clock = virtualClock(t);
     const url = "https://origin.example/media/next.ts";
     const key = createHash("sha256").update(`${base.swarmId}\n${new URL(url).pathname}`).digest("hex");
+    const withdrawAtHandoff = scenario === "cached-handoff-withdrawal";
+    const cachedHandoff = scenario === "cached-handoff" || withdrawAtHandoff;
     const requests = [];
-    let f, releaseProbe;
+    let f, releaseProbe, reusedOnOriginInvoke;
     try {
       f = await bufferedMixedFixture(t, clock, {
         untrained: true,
-        swarmOptions: { bufferedCommitmentLookahead: scenario !== "default", zeroBudgetPeerRace: scenario === "cached-handoff" },
+        swarmOptions: { bufferedCommitmentLookahead: scenario !== "default", zeroBudgetPeerRace: cachedHandoff },
         successor: { key, sequence: 2, ...(scenario === "expired" ? { expiresAt: Math.floor(Date.now() / 1000) + 3 } : {}) },
         beforeCommitment: (ctx, { signal }) => {
           assert.equal(ctx.frag.sn, 2);
@@ -11872,7 +11874,7 @@ for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending"
       }
       if (scenario === "seek") f.hls.media.dispatchEvent(new Event("seeking"));
       if (scenario === "playlist-change") details.fragments = [source.frag, { ...next.frag, start: next.frag.start + 0.25 }];
-      if (scenario === "cached-handoff") {
+      if (cachedHandoff) {
         const core = await loadCore(multiCore), handle = core.transfer({ size: 1, sha256: "0".repeat(64),
           pieces: ["0".repeat(64)], deadline: 10000, maxHolders: 1, originReserveMs: 0 });
         const prototype = Object.getPrototypeOf(handle), start = prototype.start;
@@ -11883,6 +11885,19 @@ for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending"
         });
         f.channels[0].firstByteMs = 1; f.channels[0].flowMs = 40;
       }
+      if (withdrawAtHandoff) {
+        const prototype = Object.getPrototypeOf(f.wholeLoads.at(-1).loader), load = prototype.load;
+        t.mock.method(prototype, "load", function (context, config, callbacks) {
+          const result = load.call(this, context, config, callbacks);
+          if (context === next && !context.rangeEnd) {
+            // Cached HTTP has started, and its peer work begins only when this invocation returns.
+            reusedOnOriginInvoke = f.swarm.metrics().commitmentLookahead.reused;
+            f.channels[0].receive(JSON.stringify({ t: "have", add: [], del: [key] }));
+          }
+          return result;
+        });
+      }
+      const commitmentCallsBeforeDemand = f.commitmentCalls, beforeDemand = f.swarm.metrics();
       const demand = beginCountedMultiLoad(f, next);
       if (scenario === "pending") {
         assert.equal(requests[0].signal.aborted, true);
@@ -11896,13 +11911,30 @@ for (const scenario of ["default", "reuse", "seek", "playlist-change", "pending"
         assert.equal(f.wholeLoads.length, wholeBefore + 1);
         assert(f.ranges.length > 0 && f.channels[0].wants.length > 0);
         assert(metrics.bytes.peerFirst > 0, "verified peer pieces contributed to the accepted fragment");
-      } else if (scenario === "cached-handoff") {
+      } else if (cachedHandoff) {
         assert.equal(requests.length, 1, "the same demand carries its verified proof into the cached race");
         assert.deepEqual(metrics.commitmentLookahead, { requested: 1, ready: 1, reused: 1 });
         assert.equal(f.wholeLoads.length, wholeBefore + 2, "the cached race still starts whole origin");
         assert.deepEqual(f.ranges, []);
-        assert(f.channels[0].wants.length > 0);
-        assert.equal(metrics.bytes.peerFirst, f.bytes.length);
+        if (withdrawAtHandoff) {
+          assert.equal(reusedOnOriginInvoke, 1, "the proof was reused before the target's whole loader invoked the withdrawal");
+          const rows = f.swarm.trace().rows;
+          const mixed = rows.findLast(row => row.k === "mixedScope" && row.reason === "cached-handoff");
+          assert(mixed, "the mixed owner handed the target to a cached race");
+          const cached = rows.find(row => row.k === "load" && row.sn === next.frag.sn && row.parentLoad === mixed.load);
+          assert(cached);
+          assert(rows.some(row => row.k === "originStart" && row.load === cached.load && row.leg === "cached"));
+          assert(rows.some(row => row.k === "eligibility" && row.load === cached.load && row.reason === "cached-no-matching-have"));
+          assert.equal(f.commitmentCalls, commitmentCallsBeforeDemand, "withdrawal does not fetch another proof");
+          assert.equal(metrics.segments.originLoaded, beforeDemand.segments.originLoaded + 1);
+          assert.equal(metrics.bytes.peerFirst, beforeDemand.bytes.peerFirst);
+          assert.deepEqual(f.channels[0].wants, []);
+          assert.deepEqual(demand.calls.abort, []);
+          assert.deepEqual(demand.calls.error, []);
+        } else {
+          assert(f.channels[0].wants.length > 0);
+          assert.equal(metrics.bytes.peerFirst, f.bytes.length);
+        }
       } else {
         assert.equal(requests.length, scenario === "default" ? 1 : 2);
         assert.equal(metrics.commitmentLookahead?.reused ?? 0, 0);
