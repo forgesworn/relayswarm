@@ -14,6 +14,8 @@ import { commitmentContent, commitmentPieceSize, KIND_SEGMENT_COMMITMENT } from 
 import { build } from "esbuild";
 import { chromium } from "playwright-core";
 import { startLocalRelay } from "./support/local-relay.mjs";
+import { launchPeerEgressRoom, peerAddresses } from "./support/peer-egress-browser-room.mjs";
+import { installRtcPathWitness, readRtcPathWitness } from "./support/rtc-path-witness.mjs";
 
 function browserFixture(createHlsSwarm) {
   const wait = async (predicate, message, ms = 12_000) => {
@@ -213,6 +215,9 @@ function browserFixture(createHlsSwarm) {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const audienceOffset = process.argv.includes("--audience-offset");
+const peerEgressCap = process.argv.includes("--peer-egress-cap");
+assert.ok(!peerEgressCap || audienceOffset, "--peer-egress-cap requires --audience-offset");
+const chromePath = process.env.CHROME_PATH || (process.platform === "linux" ? "/opt/google/chrome/chrome" : "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
 const timing = { donorOriginDelayMs: 650, initialPeerWaitMs: 1_200, maxUploadBytesPerSecond: 1_250_000 };
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const payload = Uint8Array.from({ length: audienceOffset ? 670_000 : 6 * 1024 * 1024 }, (_, index) => (index * 131 + 17) % 251);
@@ -240,7 +245,11 @@ const rooms = new Map();
 const wasm = await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url));
 const bundle = await build({ stdin: { contents: `import { createHlsSwarm } from './src/browser/hls-swarm.mjs';\n(${browserFixture.toString()})(createHlsSwarm);`, resolveDir: root }, bundle: true, platform: "browser", format: "esm", write: false, logLevel: "silent" });
 const requests = [], timers = new Set();
-let relay, server, browser, guard, pages = [];
+let relay, server, browser, cappedRoom, guard, pages = [];
+const stop = new AbortController();
+const interrupt = () => stop.abort(new Error("Native browser fixture interrupted."));
+process.once("SIGINT", interrupt);
+process.once("SIGTERM", interrupt);
 const results = [], errors = [];
 const receiptIndex = process.argv.indexOf("--receipt");
 const saveReceipt = async value => {
@@ -305,11 +314,19 @@ try {
     send();
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
-  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true,
-    args: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
+  const browserArgs = ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"];
+  if (!peerEgressCap) browser = await chromium.launch({ executablePath: chromePath, headless: true, args: browserArgs });
   const base = `http://127.0.0.1:${server.address().port}`;
+  const roles = ["donor", "audience"];
   const openRoom = async url => {
-    const contexts = await Promise.all([browser.newContext({ permissions: ["microphone"] }), browser.newContext({ permissions: ["microphone"] })]);
+    const contexts = await Promise.all(roles.map(async (role, index) => {
+      const seat = cappedRoom?.browsers[role] ?? browser;
+      const context = await seat.newContext({ permissions: ["microphone"] });
+      if (cappedRoom) await context.addInitScript(installRtcPathWitness, {
+        localAddress: peerAddresses[role], remoteAddress: peerAddresses[roles[1 - index]],
+      });
+      return context;
+    }));
     pages = await Promise.all(contexts.map(context => context.newPage()));
     pages.forEach(page => page.on("pageerror", error => errors.push(error.message)));
     await Promise.all(pages.map(page => page.goto(url)));
@@ -317,10 +334,17 @@ try {
     return contexts;
   };
   const runAudienceOffsets = async () => {
+    let browserVersion = browser?.version();
     for (const [index, offsetMs] of [0, 3_000, 3_000, 0].entries()) {
+      stop.signal.throwIfAborted();
       const roomName = String(index + 1);
       const room = createRoom();
       rooms.set(roomName, room);
+      if (peerEgressCap) {
+        cappedRoom = await launchPeerEgressRoom({ executablePath: chromePath, browserArgs, loopbackUrls: [base, relay.url], signal: stop.signal });
+        browserVersion ??= cappedRoom.browserVersions.donor;
+        assert.equal(cappedRoom.browserVersions.donor, browserVersion);
+      }
       const contexts = await openRoom(`${base}/?room=${roomName}`);
       const [holder, audience] = pages;
       await holder.evaluate(() => window.fixture.start("holder"));
@@ -330,6 +354,7 @@ try {
       await audience.waitForFunction(key => window.fixture.ready([key]), room.keys[0], { timeout: 15_000 });
       assert.equal(await audience.evaluate(key => window.fixture.readiness([key]).cached, room.keys[2]), false);
 
+      const before = cappedRoom && await cappedRoom.snapshot();
       const start = Date.now() + 250;
       const load = (page, scheduledAt) => page.evaluate(at => window.fixture.load(3, at), scheduledAt);
       const [donor, receiver] = await Promise.all([load(holder, start), load(audience, start + offsetMs)]);
@@ -367,14 +392,39 @@ try {
       assert.equal(receiver.hook.reduce((sum, value) => sum + value.bytes, 0), receiver.peerBytes);
       assert.ok(receiver.hook.every(value => value.native && value.connection >= 0));
       await Promise.all(pages.map(page => page.evaluate(() => window.fixture.settled())));
+      if (cappedRoom) {
+        const cutoff = Date.now();
+        const [after, donorPath, audiencePath] = await Promise.all([
+          cappedRoom.snapshot(), readRtcPathWitness(holder, cutoff), readRtcPathWitness(audience, cutoff),
+        ]);
+        sample.network = { before: before.qdisc, after: after.qdisc, donorPath, audiencePath };
+        for (const path of [donorPath, audiencePath]) {
+          assert.equal(path?.active, 1, "one actual RelaySwarm RTC connection per seat");
+          assert.ok(path.terminalRead.sampled && path.observations.some(row => row.selection === "expected"),
+            "each seat observed the expected direct host UDP path");
+          assert.ok(path.observations.every(row => row.selection !== "alternate"), "the RTC path stayed on the owned veth");
+        }
+        assert.equal(after.qdisc.namespaceInode, cappedRoom.namespaceInodes.donor);
+        assert.equal(before.qdisc.namespaceInode, after.qdisc.namespaceInode);
+        assert.ok(before.qdisc.ok && after.qdisc.ok);
+        if (receiver.peerBytes > 0) {
+          assert.ok(after.qdisc.qdiscs[0].bytes - before.qdisc.qdiscs[0].bytes >= receiver.peerBytes,
+            "the donor qdisc carried the attributed peer bytes");
+        }
+      }
       const stopped = await Promise.all(pages.map(page => page.evaluate(() => window.fixture.stop())));
       assert.ok(stopped.flat().every(state => state === "closed"));
       await Promise.all(contexts.map(context => context.close()));
+      if (cappedRoom) {
+        sample.network.teardown = await cappedRoom.close();
+        cappedRoom = null;
+        assert.ok(sample.network.teardown.ok, "the owned Chrome processes and namespaces close cleanly");
+      }
     }
     assert.deepEqual(errors, []);
     return { ok: true, at: new Date().toISOString(), fixture: "Synthetic audience demand offset over native Chrome WebRTC and WASM",
-      configuration: timing,
-      browserVersion: browser.version(), payloadBytes: payload.length, sha256: expectedHash, pieceSize, results,
+      configuration: { ...timing, peerEgressCap },
+      browserVersion, payloadBytes: payload.length, sha256: expectedHash, pieceSize, results,
       comparison: results.filter(row => row.offsetMs === 0).map((baseline, index) => {
         const offset = results.filter(row => row.offsetMs > 0)[index];
         return { baselineRoom: baseline.room, offsetRoom: offset.room, audienceHttpBytesSaved: baseline.audienceHttpBytes - offset.audienceHttpBytes,
@@ -449,7 +499,12 @@ try {
       browserVersion: browser.version(), payloadBytes: payload.length, sha256: expectedHash, pieceSize,
       presenceReadiness: { beforePresence, firstCompletionPresence, releasedPresence, afterPresence }, results, requests: requests.map(({ timer, ...record }) => record), stopped, pageErrors: errors };
   };
-  const result = await Promise.race([run(), new Promise((_, reject) => { guard = setTimeout(() => reject(new Error("Native browser fixture exceeded its time limit.")), audienceOffset ? 90_000 : 60_000); })]);
+  const limitMs = peerEgressCap ? 240_000 : audienceOffset ? 90_000 : 60_000;
+  const interrupted = new Promise((_, reject) => {
+    stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true });
+    guard = setTimeout(() => stop.abort(new Error("Native browser fixture exceeded its time limit.")), limitMs);
+  });
+  const result = await Promise.race([run(), interrupted]);
   await saveReceipt(result);
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
@@ -469,9 +524,14 @@ try {
   console.error(JSON.stringify(failure, null, 2));
   throw error;
 } finally {
-  clearTimeout(guard); for (const timer of timers) clearTimeout(timer);
+  clearTimeout(guard);
+  process.off("SIGINT", interrupt);
+  process.off("SIGTERM", interrupt);
+  for (const timer of timers) clearTimeout(timer);
+  const cappedCleanup = await cappedRoom?.close();
   await browser?.close();
   server?.closeAllConnections();
   if (server?.listening) await new Promise(resolve => server.close(resolve));
   await relay?.close();
+  if (cappedCleanup && !cappedCleanup.ok) throw new Error("Owned capped browser fixture cleanup failed.");
 }

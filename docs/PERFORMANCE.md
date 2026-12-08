@@ -300,8 +300,16 @@ The donor's target HTTP body starts after a fixed 650 ms hold. The audience
 schedules its demand for the donor's start or 3,000 ms later without waiting for
 the target's HAVE. The ordinary peer-first loader sees the same simulated buffer
 range, 1,200 ms initial peer wait and 1,250,000-byte/s application upload
-allowance in both arms. The allowance permits bursts and leaves the peer
-network link unshaped.
+allowance in both arms. The allowance permits bursts.
+
+Select **audienceDemandOffset** in the **Matched live peer egress** workflow
+to run the same comparison in fresh Linux network namespaces with a 10 Mbit/s
+cap on donor peer traffic. The audience and donor use the direct host UDP path
+between the owned namespaces. The HTTP origin and relay use separate loopback
+bridges. The receipt records the donor shaper before and after demand, the
+Chrome path observed in each seat and the cleanup outcome for each room. Use
+`--peer-egress-cap` with the command above to run it on a supported Linux host
+with Chrome, `ip`, `tc`, Python and non-interactive sudo.
 
 The receipt records exact target possession at audience demand, SHA-256
 acceptance and the verified peer bytes accepted by the loader. It reconciles
@@ -312,10 +320,11 @@ local Chrome contexts using synthetic bytes. Playback quality, audience
 playhead delay and provider egress need separate evidence.
 
 On 8 December 2026, Chrome 158.0.8127.108 on an Apple M1 ran the fixture three
-times against loader revision `d0bd04c`. All twelve audience loads returned
-the exact target. All six delayed loads saw its HAVE at entry and accepted one
-65,536-byte verified peer piece. Three simultaneous loads saw HAVE after
-waiting and accepted the same piece. The other three began HTTP immediately.
+times with an unshaped peer link against loader revision `d0bd04c`. All twelve
+audience loads returned the exact target. All six delayed loads saw its HAVE
+at entry and accepted one 65,536-byte verified peer piece. Three simultaneous
+loads saw HAVE after waiting and accepted the same piece. The other three began
+HTTP immediately.
 The offset therefore saved 65,536 HTTP body bytes in three of six pairs and
 zero in three. Across all six pairs that was 196,608 of 11,863,392 room HTTP
 body bytes (1.7%), or 196,608 of 3,823,392 audience HTTP body bytes (5.1%).
