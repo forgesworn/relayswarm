@@ -10,8 +10,8 @@ const run = promisify(execFile);
 const segmentSeconds = 2;
 const frameRate = 30;
 const renditions = [
-  { name: "hd", width: 1280, height: 720, bitrate: 3000000, bandwidth: 3400000 },
-  { name: "uhd", width: 3840, height: 2160, bitrate: 25000000, bandwidth: 27000000 },
+  { name: "hd", width: 1280, height: 720, bitrate: 3000000 },
+  { name: "uhd", width: 3840, height: 2160, bitrate: 25000000 },
 ];
 
 function encode({ name, width, height, bitrate }, durationSeconds) {
@@ -49,22 +49,23 @@ export async function createPlaybackQualificationFixture({ durationSeconds = 48,
   try {
     const { stdout } = await run("ffmpeg", ["-version"], { signal, timeout: 5000 });
     const sha256 = createHash("sha256");
-    const master = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS", ...renditions.flatMap(({ name, width, height, bandwidth }) => [
-      `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${width}x${height},FRAME-RATE=${frameRate}`,
-      `${name}/index.m3u8`,
-    ])].join("\n") + "\n";
-    await writeFile(join(directory, manifest), master);
-    sha256.update(master);
-    const encodedRenditions = [], objects = [];
+    const encodedRenditions = [], objects = [], mediaPaths = [];
     const objectIdsByPath = new Map(), objectIdsByFragment = new Map();
     for (const [level, rendition] of renditions.entries()) {
       const { name } = rendition;
       await mkdir(join(directory, name));
       await run("ffmpeg", encode(rendition, durationSeconds), { cwd: directory, signal, timeout: 180000 });
-      const playlist = await readFile(join(directory, name, "index.m3u8"), "utf8");
+      const playlistPath = join(directory, name, "index.m3u8");
+      const playlist = await readFile(playlistPath, "utf8");
       const segments = fixturePlaylistSegments(playlist);
       if (segments.length !== durationSeconds / segmentSeconds) throw new Error(`Unexpected ${name} segment count ${segments.length}.`);
-      sha256.update(playlist);
+      const targetDuration = Number(/^#EXT-X-TARGETDURATION:(\d+)$/mu.exec(playlist)?.[1]);
+      const segmentDurations = [...playlist.matchAll(/^#EXTINF:(\d+(?:\.\d+)?),[^\r\n]*\r?\n(segment-\d{5}\.ts)$/gmu)];
+      if (targetDuration !== segmentSeconds || segmentDurations.length !== segments.length ||
+          segmentDurations.some(([, duration, path], index) => Number(duration) !== segmentSeconds || path !== segments[index].path)) {
+        throw new Error(`Unexpected ${name} segment durations.`);
+      }
+      mediaPaths.push(playlistPath);
       const sizes = [];
       for (const { path: segment, sequence } of segments) {
         const path = join(directory, name, segment);
@@ -75,9 +76,22 @@ export async function createPlaybackQualificationFixture({ durationSeconds = 48,
         objectIdsByPath.set("/media/" + name + "/" + segment, id);
         objectIdsByFragment.set(JSON.stringify(["/media/" + name + "/index.m3u8", level, sequence]), id);
         sizes.push(size);
-        for await (const bytes of createReadStream(path, { signal })) sha256.update(bytes);
+        mediaPaths.push(path);
       }
-      encodedRenditions.push({ ...rendition, segments: segments.length, minSegmentBytes: Math.min(...sizes), maxSegmentBytes: Math.max(...sizes) });
+      const maxSegmentBytes = Math.max(...sizes);
+      // With fixed target-length segments, only one segment fits an HLS peak-rate window.
+      const bandwidth = Math.ceil(maxSegmentBytes * 8 / segmentSeconds);
+      encodedRenditions.push({ ...rendition, bandwidth, segments: segments.length, minSegmentBytes: Math.min(...sizes), maxSegmentBytes });
+    }
+    const master = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS", ...encodedRenditions.flatMap(({ name, width, height, bandwidth }) => [
+      `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${width}x${height},FRAME-RATE=${frameRate}`,
+      `${name}/index.m3u8`,
+    ])].join("\n") + "\n";
+    const masterPath = join(directory, manifest);
+    await writeFile(masterPath, master);
+    sha256.update(master);
+    for (const path of mediaPaths) {
+      for await (const bytes of createReadStream(path, { signal })) sha256.update(bytes);
     }
     const media = { kind: "vod", durationSeconds, segmentSeconds, frameRate, renditions: encodedRenditions,
       sha256: sha256.digest("hex"), encoder: stdout.split("\n", 1)[0], objects };
