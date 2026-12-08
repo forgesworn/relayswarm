@@ -10,21 +10,23 @@ import argparse
 import json
 import math
 import os
+from pathlib import Path
 import platform
 import secrets
 import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import time
 
+from peer_egress_qdisc import (
+    AUDIENCE_IP, BURST_BYTES, BYPASS_HANDLE, DEVICE, DONOR_IP, PREFIX_LENGTH, PROFILE,
+    QUEUE_BYTES, RATE_BITS, SHAPED_HANDLE, command,
+)
 
-RATE_BITS = 10_000_000
-BURST_BYTES = 16_384
-QUEUE_BYTES = 65_536
-DONOR_IP = "192.0.2.1"
-AUDIENCE_IP = "192.0.2.2"
-DEVICE = "peer0"
+
+QDISC_HELPER = Path(__file__).resolve().with_name("peer_egress_qdisc.py")
 SECONDS = 6
 UDP_PAYLOAD_BYTES = 1200
 # Each probe has its own one-off iperf3 listener. Reverse means reversing the
@@ -36,13 +38,6 @@ PROBES = {
 }
 
 
-def command(*args, timeout=4):
-    result = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
-    if result.returncode:
-        raise RuntimeError(f"{' '.join(args)} failed: {result.stderr.strip()}")
-    return result.stdout
-
-
 class Network:
     def __init__(self):
         token = secrets.token_hex(6)
@@ -50,6 +45,7 @@ class Network:
         self.ips = {"donor": DONOR_IP, "audience": AUDIENCE_IP}
         self.owned = []
         self.jobs = {}
+        self.donor_inode = None
 
     def prefix(self, seat):
         return ("ip", "netns", "exec", self.names[seat])
@@ -64,27 +60,28 @@ class Network:
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         donor, audience = self.names.values()
+        self.donor_inode = str(os.stat(f"/run/netns/{donor}").st_ino)
         command("ip", "-n", donor, "link", "add", DEVICE, "type", "veth", "peer", "name", "peer1", "netns", audience)
         command("ip", "-n", audience, "link", "set", "peer1", "name", DEVICE)
         for seat, name in self.names.items():
-            command("ip", "-n", name, "addr", "add", f"{self.ips[seat]}/30", "dev", DEVICE)
+            command("ip", "-n", name, "addr", "add", f"{self.ips[seat]}/{PREFIX_LENGTH}", "dev", DEVICE)
             command("ip", "-n", name, "link", "set", "dev", DEVICE, "up")
             command("ip", "-n", name, "link", "set", "dev", "lo", "up")
-        # All traffic takes band 2 unless the explicit UDP tuple selects 1:1.
-        # No qdisc or route is changed in the initial namespace.
-        tc = (*self.prefix("donor"), "tc")
-        command(*tc, "qdisc", "add", "dev", DEVICE, "root", "handle", "1:", "prio", "bands", "2", "priomap", *(["1"] * 16))
-        command(*tc, "qdisc", "add", "dev", DEVICE, "parent", "1:1", "handle", "10:", "tbf",
-                "rate", f"{RATE_BITS // 1_000_000}mbit", "burst", str(BURST_BYTES), "limit", str(QUEUE_BYTES))
-        command(*tc, "qdisc", "add", "dev", DEVICE, "parent", "1:2", "handle", "20:", "pfifo", "limit", "1000")
-        command(*tc, "filter", "add", "dev", DEVICE, "parent", "1:", "protocol", "ip", "prio", "10", "flower",
-                "skip_hw", "src_ip", DONOR_IP, "dst_ip", AUDIENCE_IP, "ip_proto", "udp", "classid", "1:1")
 
-    def counters(self):
-        return {
-            "qdiscs": json.loads(command(*self.prefix("donor"), "tc", "-s", "-j", "qdisc", "show", "dev", DEVICE)),
-            "filters": json.loads(command(*self.prefix("donor"), "tc", "-s", "-j", "filter", "show", "dev", DEVICE)),
-        }
+    def qdisc(self, receipt, stage, operation):
+        result = subprocess.run(
+            (*self.prefix("donor"), sys.executable, "-B", str(QDISC_HELPER), operation,
+             "--donor", self.names["donor"], "--namespace-inode", self.donor_inode),
+            text=True, capture_output=True, timeout=40,
+        )
+        try:
+            applied = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"qdisc {operation} did not return a receipt: {result.stderr.strip()}") from error
+        receipt[stage] = applied
+        if (result.returncode or applied.get("ok") is not True or applied.get("operation") != operation
+                or applied.get("profile") != PROFILE or applied.get("namespaceInode") != self.donor_inode):
+            raise RuntimeError(applied.get("failure", f"Unverified qdisc {operation}"))
 
     def start(self, label, seat, *args):
         previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
@@ -190,8 +187,8 @@ def assess(receipt):
         flows[name] = {"sendMedianBitsPerSecond": statistics.median(sent),
                        "receiveMedianBitsPerSecond": statistics.median(received),
                        "receiveMaxBitsPerSecond": max(received), "receivedIntervals": len(received)}
-    shaped = delta_counters(receipt["before"], receipt["after"], "10:")
-    bypass = delta_counters(receipt["before"], receipt["after"], "20:")
+    shaped = delta_counters(receipt["before"], receipt["after"], SHAPED_HANDLE)
+    bypass = delta_counters(receipt["before"], receipt["after"], BYPASS_HANDLE)
     checks = {
         "concurrentClients": math.isfinite(receipt["clientLaunchSpreadMs"]) and receipt["clientLaunchSpreadMs"] <= 250,
         "cappedUdpOfferedAboveCap": flows["cappedUdp"]["sendMedianBitsPerSecond"] >= 14_000_000,
@@ -214,7 +211,7 @@ def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     receipt = {"version": 1, "scope": "synthetic-ipv4-udp-veth-calibration", "ok": False, "probes": {}, "failures": [],
                "profile": {"capBitsPerSecond": RATE_BITS, "burstBytes": BURST_BYTES, "queueBytes": QUEUE_BYTES,
-                           "probeSeconds": SECONDS, "udpPayloadBytes": UDP_PAYLOAD_BYTES}}
+                           "probeSeconds": SECONDS, "udpPayloadBytes": UDP_PAYLOAD_BYTES, "qdisc": PROFILE}}
     network = Network()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupted)
@@ -227,9 +224,9 @@ def main():
         receipt["environment"] = {"kernel": platform.release(), "tc": command("tc", "-V").strip(),
                                   "iperf3": command("iperf3", "--version").splitlines()[0]}
         network.create()
-        receipt["before"] = network.counters()
+        network.qdisc(receipt, "before", "apply")
         network.probe(receipt)
-        receipt["after"] = network.counters()
+        network.qdisc(receipt, "after", "readback")
         receipt["assessment"] = assess(receipt)
         receipt["failures"].extend(name for name, passed in receipt["assessment"]["checks"].items() if not passed)
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
