@@ -8,6 +8,8 @@ on:
       - demo/server.mjs
       - test/*qualification*.mjs
       - test/live-*-report*.mjs
+      - test/playback-frame-drops.test.mjs
+      - test/support/playback-frame-drops.mjs
       - test/support/novage/**
       - test/support/paced-playback-fixture.mjs
   workflow_dispatch:
@@ -39,6 +41,7 @@ jobs:
       - run: npm ci
       - run: npm ci --ignore-scripts --prefix test/support/novage
       - run: npm run test:playback:qualification:report
+      - run: node --test test/playback-frame-drops.test.mjs
       - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
       - name: Record paired HLS origin bodies and playback
