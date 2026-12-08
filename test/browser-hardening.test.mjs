@@ -9573,8 +9573,34 @@ async function trialFixture(t, { gapMs = 200, stallAfter = Infinity, ...options 
   const segments = () => f.swarm.metrics().segments;
   const labels = { A: f.label(f.holderKey), B: f.label(f.peers[0].pubkey) };
   const pubkeys = { A: f.holderKey, B: f.peers[0].pubkey };
-  return { f, run, hold, learn, prime, measured, segments, labels, pubkeys };
+  return { f, run, hold, learn, prime, setBytes, measured, segments, labels, pubkeys };
 }
+
+test("a quick small delivery cannot keep a large segment on the projected-late path", async t => {
+  const { f, run, prime, setBytes, segments } = await trialFixture(t);
+  const clock = warmFunctionalClock(t, () => false);
+  try {
+    await clock.settle(prime());
+    assert.equal(segments().peerFirstLoaded, 1);
+    assert.equal(f.rows().at(-1).projection.stage, "commitment", "fresh slow evidence declines the larger segment");
+
+    await clock.advance(16_000);
+    setBytes(smallSegment);
+    f.holderChannel.gapMs = 10;
+    await clock.settle(run("A"));
+    assert.equal(segments().peerFirstLoaded, 2, f.evidence("the small segment completes on the measured link"));
+
+    setBytes(bigSegment);
+    f.holderChannel.delayMs = null;
+    const before = segments().originFallbacks;
+    await clock.settle(run("A"));
+    await clock.settle(run());
+    assert.deepEqual(f.rows().filter(row => row.reason === "projected-late").map(row => row.projection.stage), ["commitment"]);
+    assert.equal(f.rows().filter(row => row.reason === "have-at-entry").at(-1).trial, undefined, "the holder already has delivery history");
+    assert.equal(f.counters()["no-have-wait"], 1, "a FETCH without HAVE can reach the existing bounded wait");
+    assert.equal(segments().originFallbacks, before + 2, "both loads without a peer delivery still complete over HTTP");
+  } finally { clock.restore(); await f.close(); }
+});
 
 test("an untested holder is asked once when the shared projection is late, and delivers", async t => {
   const { f, run, prime, measured, segments, pubkeys, labels } = await trialFixture(t);
