@@ -211,6 +211,33 @@ function horizonReceipt() {
   return input;
 }
 
+test("audience horizon joins unique playing demands for the same rendition, continuity and sequence", () => {
+  const input = horizonReceipt();
+  const room = input.trials[0];
+  const [donor, audience] = room.viewers;
+  const at = room.cutoffEpochMs - 2000;
+  const load = (sequence, ms, { level = 1, discontinuity = 0, playing = true } = {}) => ({
+    sequence, level, discontinuity, playing, atEpochMs: at + ms, fragmentStart: 12, currentTime: 4,
+  });
+  donor.acquisitionHorizon.loads = [
+    load(5, 0), load(6, 100, { playing: false }), load(6, 120), load(7, 200), load(8, 300),
+    load(9, 400, { playing: false }), load(10, 500, { discontinuity: 1 }), load(15, 600, { level: 0 }),
+  ];
+  audience.acquisitionHorizon.loads = [
+    load(5, 10), load(6, 150), load(7, 205, { level: 0 }), load(8, 310, { discontinuity: 1 }),
+    load(9, 480), load(10, 495, { discontinuity: 1 }), load(15, 700, { level: 0 }),
+  ];
+  const { execution, comparison } = summarizeLiveAudienceHorizon(input);
+  assert.equal(execution.ok, true);
+  assert.deepEqual(comparison.pairs[0].stock.matchedDemand, {
+    repeatedObjects: 1,
+    renditions: [
+      { level: 0, objects: 1, audienceMinusDonorMs: { min: 100, p50: 100, max: 100 } },
+      { level: 1, objects: 2, audienceMinusDonorMs: { min: -5, p50: -5, max: 10 } },
+    ],
+  });
+});
+
 test("audience horizon compares the same-role accepted media and observable lag under the same calibrated cap", () => {
   const input = horizonReceipt();
   const score = () => summarizeLiveAudienceHorizon(input);

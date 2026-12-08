@@ -9283,8 +9283,13 @@ playhead, more verified audience bytes, and lower matched and whole-room HTTP
 body bytes in each pair. Both roles must preserve visible 4K and comparable
 measured live lag. The HAVE counts describe SDK decisions at browser capture.
 The HLS acquisition events separately report playhead distance at demand and
-the loader's recorded start where available. This synthetic run covers two
-viewers on direct links with loopback origin and signalling.
+the loader's recorded start where available. Each arm's `matchedDemand`
+summary reports signed audience-minus-donor demand times by rendition for the
+same discontinuity and segment sequence. It includes an object only when both
+roles were playing and each recorded one demand. A negative value means the
+audience asked first. The summary uses hls.js demand events and leaves
+network request timing and donor possession unmeasured. This synthetic run
+covers two viewers on direct links with loopback origin and signalling.
 
 ### Five-minute capped live comparison
 
