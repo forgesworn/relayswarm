@@ -24,6 +24,39 @@ function summariseLoads(probe, start, cutoff, tight, role) {
     playingLeadP50Ms: leads.length ? leads[Math.ceil(leads.length / 2) - 1] : null };
 }
 
+function matchDemandTiming(viewers) {
+  const index = ({ acquisitionHorizon }) => {
+    const byObject = new Map();
+    for (const row of acquisitionHorizon.loads) {
+      const key = JSON.stringify([row.discontinuity, row.level, row.sequence]);
+      byObject.set(key, byObject.has(key) ? null : row);
+    }
+    return byObject;
+  };
+  const donor = index(viewers.find(viewer => viewer.role === "donor"));
+  const audience = index(viewers.find(viewer => viewer.role === "audience"));
+  const byLevel = new Map();
+  let repeatedObjects = 0;
+  for (const [key, request] of audience) {
+    const source = donor.get(key);
+    if (source === undefined) continue;
+    if (source === null || request === null) {
+      repeatedObjects++;
+      continue;
+    }
+    if (!source.playing || !request.playing) continue;
+    const times = byLevel.get(request.level) ?? [];
+    if (!byLevel.has(request.level)) byLevel.set(request.level, times);
+    times.push(request.atEpochMs - source.atEpochMs);
+  }
+  const renditions = [...byLevel].sort(([a], [b]) => a - b).map(([level, samples]) => {
+    samples.sort((a, b) => a - b);
+    const objects = samples.length;
+    return { level, objects, audienceMinusDonorMs: { min: samples[0], p50: samples[Math.ceil(objects / 2) - 1], max: samples.at(-1) } };
+  });
+  return { repeatedObjects, renditions };
+}
+
 function haveDecisions(eligibility) {
   const { records, counters, dropped } = eligibility ?? {};
   if (dropped !== 0 || !Array.isArray(records) || !records.length || records.length > 64 || !counters ||
@@ -105,7 +138,8 @@ function comparePair(trial, stock, tight, sizes) {
     pass(comparablePublication && sameChrome && quality === "pass" && lagStatus === "pass" && matched.commonBodyBytes.delta < 0 &&
       roomOriginBodyBytes.delta < 0 && audienceVerifiedPeerBytes.delta > 0 && entryHaveDecisions.delta > 0 &&
       audienceAcquisitionLeadP50Ms.delta < 0);
-  const evidence = ({ arm, egress, witnesses }) => ({ viewers: arm.viewers, egress, acquisition: witnesses });
+  const evidence = ({ arm, row, egress, witnesses }) => ({ viewers: arm.viewers, egress, acquisition: witnesses,
+    matchedDemand: matchDemandTiming(row.viewers) });
   return { trial, status, comparablePublication, sameChrome, quality, lagStatus, lag, roomOriginBodyBytes, roomIncompleteBodyBytes,
     matched, audienceVerifiedPeerBytes, entryHaveDecisions, audienceAcquisitionLeadP50Ms,
     stock: evidence(stock), audience6s: evidence(tight) };
