@@ -35,6 +35,7 @@ const fieldOptions = (() => {
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
     return { multiHolder: true, abrIgnorePeers: true, traceRequests: 0, zeroBudgetPeerRace: true, lateHaveRace: true,
       sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
+      bufferedCommitmentLookahead: query.get("qualificationWarmAhead") === "0" && query.get("qualificationCommitmentLookahead") === "1",
       steadyPeerWindow: query.get("steadyPeerWindow") === "1" };
   }
   return { multiHolder: query.get("multiHolder") === "1", abrIgnorePeers: query.get("abrIgnorePeers") === "1", traceRequests: Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0 };
@@ -168,6 +169,7 @@ function configure(chosenMode = byId("mode").value) {
   const swarmOptions = { ...fieldOptions };
   if (mode !== "peer-first" || !upload) {
     if (swarmOptions.warmAhead) swarmOptions.warmAhead = false;
+    if (swarmOptions.bufferedCommitmentLookahead) swarmOptions.bufferedCommitmentLookahead = false;
     if (swarmOptions.steadyPeerWindow) swarmOptions.steadyPeerWindow = false;
   }
   activeConfig = { mode, upload, uploadAllowance: allowance, uploadLimit: configuredPeerSettings.limit, cellular: configuredPeerSettings.cellular, ...swarmOptions, startedAtMs: elapsed() };

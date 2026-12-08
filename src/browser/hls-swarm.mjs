@@ -143,6 +143,7 @@ const DEFAULTS = Object.freeze({
   // against immediately started HTTP, without any extra origin request.
   zeroBudgetPeerRace: false,
   bufferedMixedRanges: false,
+  bufferedCommitmentLookahead: false,
   // Opt-in with zeroBudgetPeerRace: a load-entry connection may advertise
   // the exact cached object later, within the same original peer window.
   lateHaveRace: false,
@@ -200,6 +201,16 @@ async function sha256Hex(bytes) {
 function defaultSegmentKey(url) {
   const parsed = new URL(url, globalThis.location?.href);
   return parsed.pathname;
+}
+
+function parsedWholeContext(frag) {
+  return { url: frag.url, frag, type: "media-fragment", headers: {}, part: null, responseType: "arraybuffer",
+    rangeStart: frag.byteRangeStartOffset, rangeEnd: frag.byteRangeEndOffset };
+}
+
+function sameWholeFragment(a, b) {
+  return a && b && a.key === b.key && a.context.frag.start === b.context.frag.start &&
+    a.context.frag.duration === b.context.frag.duration;
 }
 
 function urlOrigin(url) {
@@ -653,6 +664,9 @@ class HlsSwarm {
     if (typeof this.options.abrIgnorePeers !== "boolean") return "invalid-abr-option";
     if (typeof this.options.zeroBudgetPeerRace !== "boolean") return "invalid-cached-race-option";
     if (typeof this.options.bufferedMixedRanges !== "boolean") return "invalid-buffered-mixed-option";
+    if (typeof this.options.bufferedCommitmentLookahead !== "boolean" || this.options.bufferedCommitmentLookahead &&
+        (mode !== "peer-first" || !this.options.bufferedMixedRanges || !this.options.multiHolder ||
+          core === undefined || this.options.warmAhead || this.options.startupBufferTarget)) return "invalid-commitment-lookahead-option";
     if (typeof this.options.lateHaveRace !== "boolean") return "invalid-late-have-race-option";
     if (typeof this.options.latePeerRace !== 'boolean' || this.options.latePeerRace && (mode !== 'peer-first' || !this.options.zeroBudgetPeerRace)) return 'invalid-late-peer-race-option';
     if (typeof this.options.sustainablePeerWait !== "boolean") return "invalid-sustainable-wait-option";
@@ -709,9 +723,7 @@ class HlsSwarm {
             const fragments = hls.levels?.[context.frag?.level]?.details?.fragments;
             if (!Array.isArray(fragments)) return [];
             const index = fragments.findIndex(frag => frag.sn === context.frag.sn && (frag.cc ?? 0) === (context.frag.cc ?? 0));
-            return index < 0 ? [] : fragments.slice(index + 1, index + 3).map(frag => ({ url: frag.url, frag,
-              type: "media-fragment", headers: {}, part: null, responseType: "arraybuffer",
-              rangeStart: frag.byteRangeStartOffset, rangeEnd: frag.byteRangeEndOffset }));
+            return index < 0 ? [] : fragments.slice(index + 1, index + 3).map(parsedWholeContext);
           },
           authorise: async (context, signal) => {
             const key = await this.#segmentKey(context);
@@ -818,6 +830,8 @@ class HlsSwarm {
     if (ticket === this.options.ticket) return true;
     this.latePeerGeneration++;
     this.#retireLatePeers('ticket');
+    this.#clearCommitmentLookahead();
+    this.lookaheadDemand = null;
     this.warmAhead?.clear();
     this.options.ticket = ticket;
     this.#scheduleReannounce();
@@ -847,6 +861,8 @@ class HlsSwarm {
   stop() {
     if (this.stopped) return;
     this.stopped = true;
+    this.#clearCommitmentLookahead();
+    this.lookaheadDemand = null;
     this.localCandidateFailures.clear();
     this.#retireLatePeers('stop');
     this.uploadPacer?.stop();
@@ -1177,6 +1193,7 @@ class HlsSwarm {
         sustainablePeerWait: this.options.sustainablePeerWait,
         zeroBudgetPeerRace: this.options.zeroBudgetPeerRace,
         bufferedMixedRanges: this.options.bufferedMixedRanges,
+        bufferedCommitmentLookahead: this.options.bufferedCommitmentLookahead,
         lateHaveRace: this.options.lateHaveRace,
         lateWindowMs: this.options.lateWindowMs,
         maxPeers: this.options.maxPeers,
@@ -1191,7 +1208,118 @@ class HlsSwarm {
         evictionCooldownMs: this.options.evictionCooldownMs,
         relays: Array.isArray(this.options.relays) ? [...this.options.relays] : [],
       },
+      ...(this.options.bufferedCommitmentLookahead ? { commitmentLookahead: {
+        requested: this.lookaheadRequested ?? 0, ready: this.lookaheadReady ?? 0, reused: this.lookaheadReused ?? 0,
+      } } : {}),
     };
+  }
+
+  #clearCommitmentLookahead() {
+    const slot = this.lookaheadSlot;
+    this.lookaheadSlot = null;
+    if (slot) {
+      clearTimeout(slot.timer);
+      slot.controller.abort();
+    }
+  }
+
+  #enterCommitmentDemand(context, geometry, progressive) {
+    if (context?.frag?.type !== "main" || context[WARM_AHEAD]) return null;
+    const demand = { identity: warmContext(context), buffered: !progressive && geometry.source === "buffer" && geometry.uncappedMs > 25 };
+    this.lookaheadDemand = demand;
+    const slot = this.lookaheadSlot;
+    if (slot?.event && slot.owner.sourceResult === true && demand.buffered && sameWholeFragment(slot.next, demand.identity)) {
+      slot.consumer = demand;
+    } else this.#clearCommitmentLookahead();
+    return demand;
+  }
+
+  #lookaheadPlaylistFragment(identity, offset = 0) {
+    try {
+      const frag = identity.context.frag, details = this.hls?.levels?.[frag.level]?.details;
+      if (details?.live !== false || !Array.isArray(details.fragments)) return null;
+      const index = frag.sn - details.fragments[0]?.sn;
+      const parsed = details.fragments[index], candidate = details.fragments[index + offset];
+      if (!parsed || !candidate || !sameWholeFragment(identity, warmContext(parsedWholeContext(parsed)))) return null;
+      return warmContext(parsedWholeContext(candidate));
+    } catch { return null; }
+  }
+
+  #lookaheadMediaCurrent(media) {
+    return !this.stopped && this.#rangesEnabled() && this.hls?.media === media &&
+      globalThis.document?.visibilityState !== "hidden" && media?.paused === false &&
+      media.ended === false && media.seeking === false && media.playbackRate === 1 && media.readyState >= 3;
+  }
+
+  #lookaheadLinkCurrent(slot) {
+    const { link, pc, channel, ticket } = slot;
+    return this.links.get(link.pubkey) === link && link.pc === pc && link.channel === channel &&
+      this.#warmCandidates(slot.next.context).includes(link) &&
+      this.admitted.get(link.pubkey)?.ticket === ticket && link.have.has(slot.key);
+  }
+
+  async #stageCommitmentLookahead(owner) {
+    // The genuine source loader has already been invoked.
+    await Promise.resolve();
+    const media = this.hls?.media, source = owner.identity;
+    if (this.lookaheadDemand !== owner || this.lookaheadSlot || this.lookaheadProviderBusy ||
+        owner.sourceResult === false || !source || !this.#lookaheadMediaCurrent(media)) return;
+    const next = this.#lookaheadPlaylistFragment(source, 1);
+    const frag = source.context.frag, successor = next?.context.frag;
+    if (!successor || next.scope !== source.scope || successor.sn !== frag.sn + 1 || successor.cc !== frag.cc ||
+        ![frag.start, frag.duration, successor.start, successor.duration].every(Number.isFinite) ||
+        frag.duration <= 0 || successor.duration <= 0 || Math.abs(successor.start - (frag.start + frag.duration)) > 0.001) return;
+    const controller = new AbortController(), deadline = now() + 250;
+    const slot = this.lookaheadSlot = { owner, next, media, controller, expiry: now() + 8_000 };
+    const clear = () => { if (this.lookaheadSlot === slot) this.#clearCommitmentLookahead(); };
+    const current = () => this.lookaheadSlot === slot && this.lookaheadDemand === owner && owner.sourceResult !== false &&
+      now() < deadline && this.#lookaheadMediaCurrent(media) && sameWholeFragment(next, this.#lookaheadPlaylistFragment(source, 1));
+    try {
+      for (const type of ["seeking", "pause", "ended", "emptied", "ratechange"]) {
+        media.addEventListener?.(type, clear, { signal: controller.signal });
+      }
+      globalThis.document?.addEventListener?.("visibilitychange", clear, { signal: controller.signal });
+      const key = await this.#segmentKey(next.context);
+      if (!current()) return;
+      const link = this.#warmCandidates(next.context).find(peer => peer.have.has(key) && this.#bufferedRangeFlowAvailable(peer));
+      if (!link) return;
+      Object.assign(slot, { key, link, pc: link.pc, channel: link.channel, ticket: this.admitted.get(link.pubkey)?.ticket });
+      const event = await boundedOperation(async signal => {
+        if (!current() || !this.#lookaheadLinkCurrent(slot)) return null;
+        this.lookaheadProviderBusy = true;
+        this.lookaheadRequested = increment(this.lookaheadRequested ?? 0);
+        try { return await this.options.getCommitment(next.context, { signal }); }
+        finally { this.lookaheadProviderBusy = false; }
+      }, controller.signal, deadline - now());
+      if (!current() || !this.#lookaheadLinkCurrent(slot)) return;
+      if (this.#verifyCommitment(event, this.#commitmentOptions(key, next.context))?.v !== 3 ||
+          this.lookaheadSlot !== slot || now() >= deadline) return;
+      const { id, sig, kind, pubkey, created_at, content, tags } = event;
+      slot.event = { id, sig, kind, pubkey, created_at, content, tags: tags.map(tag => [...tag]) };
+      slot.timer = setTimeout(clear, Math.max(0, slot.expiry - now()));
+      this.lookaheadReady = increment(this.lookaheadReady ?? 0);
+    } finally { if (!slot.event) clear(); }
+  }
+
+  #takeCommitmentLookahead(plan, options) {
+    const slot = this.lookaheadSlot;
+    if (!slot?.event || !plan.lookaheadDemand || slot.consumer !== plan.lookaheadDemand ||
+        this.lookaheadDemand !== slot.consumer) return null;
+    this.#clearCommitmentLookahead();
+    const identity = warmContext(options.context);
+    if (slot.key !== options.key || now() >= slot.expiry || !this.#lookaheadMediaCurrent(slot.media) ||
+        !plan.cachedHolders.has(slot.link) || !this.#lookaheadLinkCurrent(slot) ||
+        !sameWholeFragment(slot.next, identity) || !sameWholeFragment(slot.next, this.#lookaheadPlaylistFragment(identity))) return null;
+    const commitment = this.#verifyCommitment(slot.event, options);
+    if (commitment?.v !== 3 || now() >= plan.deadline || !plan.currentValid()) return null;
+    this.lookaheadReused = increment(this.lookaheadReused ?? 0);
+    return { event: slot.event, commitment };
+  }
+
+  #commitmentOptions(key, context) {
+    return { streamEvent: this.options.streamEvent, swarmId: this.options.swarmId, key, context,
+      maxSegmentBytes: this.options.maxSegmentBytes, delegation: this.options.delegation,
+      revokedDelegationIds: this.options.revokedDelegationIds, delegationRevocations: this.options.delegationRevocations };
   }
 
   // --- guards and timers ----------------------------------------------------
@@ -1267,6 +1395,9 @@ class HlsSwarm {
         if (context?.frag) swarm.peerFragments.delete(context.frag);
         const budgetGeometry = { source: "unobserved", positionSource: null, currentTime: null, bufferedEnd: null, playableEnd: null, fragmentStart: null, originReserveMs: null, uncappedMs: null };
         const budgetMs = swarm.#peerBudget(context, budgetGeometry);
+        if (swarm.options.bufferedCommitmentLookahead && !steadyBypass) {
+          this.lookaheadDemand = swarm.#enterCommitmentDemand(context, budgetGeometry, this.hlsConfig.progressive);
+        }
         let warmOwner = null, mixedGeometry = budgetGeometry, mixedSource = budgetGeometry.source;
         const marker = context?.[WARM_AHEAD];
         if (swarm.options.warmAhead && swarm.options.bufferedMixedRanges && typeof marker?.work === 'function') {
@@ -1665,7 +1796,7 @@ class HlsSwarm {
           get loaderConfig() { return remainingOriginConfig(config, recoveryDeadline, firstDeadline); } };
         const plan = { deadline: limit, limit, originReserveMs: Math.max(0, mixedEnd - limit), expired: false, onDeadline: null, origin,
           cachedOnly: new Map([...captured].map(([link, entry]) => [link, entry.have])), lateHaveRace: false,
-          bufferedMixed: true, currentValid: current, peerCurrentValid: () => current() && now() < limit,
+          bufferedMixed: true, lookaheadDemand: this.lookaheadDemand, currentValid: current, peerCurrentValid: () => current() && now() < limit,
           entryLinkCurrent, revalidateAuthority: true, extend: () => false,
           beforeOriginLoad: () => {
             if (!current() || now() >= firstDeadline) { fallback('before-origin-invalid'); return false; }
@@ -1725,6 +1856,7 @@ class HlsSwarm {
         // Fallback delegates errors, retries and progressive loading to the
         // host's original loader. Only one path can call the player back.
         const originStarted = now();
+        const lookaheadDemand = this.lookaheadDemand;
         let completed = false, originKey = null;
         const keyPromise = swarm.#segmentKey(context);
         keyPromise.then((key) => {
@@ -1732,6 +1864,10 @@ class HlsSwarm {
         }).catch(() => {});
         const finishOrigin = (announce = false) => {
           if (completed) return false;
+          if (lookaheadDemand) {
+            lookaheadDemand.sourceResult = announce;
+            if (!announce && swarm.lookaheadSlot?.owner === lookaheadDemand) swarm.#clearCommitmentLookahead();
+          }
           completed = true; this.releaseFetch?.(announce); this.releaseFetch = null; return true;
         };
         const cancelPeer = this.cancel;
@@ -1787,6 +1923,7 @@ class HlsSwarm {
         const invocationConfig = prepare ? prepare() : config;
         if (!invocationConfig) { finishOrigin(); return finishOrigin; }
         load.call(this.inner, context, invocationConfig, sourceCallbacks);
+        if (lookaheadDemand?.buffered) swarm.#stageCommitmentLookahead(lookaheadDemand).catch(() => {});
         return finishOrigin;
       }
       loadCachedRace(context, config, callbacks, budgetGeometry, cached, absolute = null) {
@@ -3009,11 +3146,16 @@ class HlsSwarm {
     if (signal.aborted || this.stopped || commitmentRemaining <= 0) return null;
     // Every null/error, load abort and stop reaches the original loader's
     // cancellation path. Catch both outcomes before waiting for HAVE.
-    this.counters.commitmentRequests += 1;
-    const commitmentResult = boundedOperation((operationSignal) => {
-      if (signal.aborted || this.stopped || now() >= plan.deadline) throw new Error("Commitment load no longer active.");
-      return this.options.getCommitment(context, { signal: operationSignal });
-    }, signal, commitmentRemaining).then((event) => ({ ok: true, event }), () => ({ ok: false }));
+    const staged = plan.bufferedMixed && plan.lookaheadDemand
+      ? this.#takeCommitmentLookahead(plan, this.#commitmentOptions(key, context)) : null;
+    let commitmentResult;
+    if (!staged) {
+      this.counters.commitmentRequests += 1;
+      commitmentResult = boundedOperation((operationSignal) => {
+        if (signal.aborted || this.stopped || now() >= plan.deadline) throw new Error("Commitment load no longer active.");
+        return this.options.getCommitment(context, { signal: operationSignal });
+      }, signal, commitmentRemaining).then((event) => ({ ok: true, event }), () => ({ ok: false }));
+    }
     if (coordinated) {
       // No playlist manipulation or origin prefetch. The origin contributor
       // loads normally; coordination never moves the HTTP deadline.
@@ -3039,22 +3181,17 @@ class HlsSwarm {
     // verified segment arrives.
     let commitment, authorityEvent;
     try {
-      const result = await commitmentResult;
-      if (!result.ok) throw new Error("Commitment unavailable.");
-      authorityEvent = result.event;
-      commitment = this.#verifyCommitment(result.event, {
-        streamEvent: this.options.streamEvent, swarmId: this.options.swarmId, key, context,
-        maxSegmentBytes: this.options.maxSegmentBytes,
-        delegation: this.options.delegation, revokedDelegationIds: this.options.revokedDelegationIds, delegationRevocations: this.options.delegationRevocations,
-      });
+      if (staged) ({ commitment, event: authorityEvent } = staged);
+      else {
+        const result = await commitmentResult;
+        if (!result.ok) throw new Error("Commitment unavailable.");
+        authorityEvent = result.event;
+        commitment = this.#verifyCommitment(authorityEvent, this.#commitmentOptions(key, context));
+      }
     } catch { if (!this.stopped) this.counters.commitmentUnavailable += 1; return null; }
     if (!commitment) { this.counters.commitmentRejected += 1; return null; }
     if (plan.currentValid && !plan.currentValid()) return null;
-    const revalidate = () => Boolean(this.#verifyCommitment(authorityEvent, {
-      streamEvent: this.options.streamEvent, swarmId: this.options.swarmId, key, context,
-      maxSegmentBytes: this.options.maxSegmentBytes, delegation: this.options.delegation,
-      revokedDelegationIds: this.options.revokedDelegationIds, delegationRevocations: this.options.delegationRevocations,
-    }));
+    const revalidate = () => Boolean(this.#verifyCommitment(authorityEvent, this.#commitmentOptions(key, context)));
     if (plan.revalidateAuthority === true) plan.revalidateAuthority = revalidate;
     if (plan[OWNED_HTTP_WINNER]?.signal === signal) plan[OWNED_HTTP_WINNER].revalidate = revalidate;
     if (signal.aborted || this.stopped) return null;
@@ -4296,6 +4433,7 @@ class HlsSwarm {
   // links close.
   #coreTrapped(error) {
     const ranged = this.#rangesEnabled();
+    this.#clearCommitmentLookahead();
     this.core?.retire();
     this.transferWorker?.stop();
     if (this.options.transferWorkerUrl !== undefined) { this.transferWorkerState = "failed"; this.transferWorkerReason = "core-failed"; }
@@ -5180,6 +5318,7 @@ class HlsSwarm {
         this.uploadPacer?.recheck();
       },
       onClose: (closed) => {
+        if (this.lookaheadSlot?.link === closed) this.#clearCommitmentLookahead();
         this.uploadPacer?.cancel(closed);
         this.peerLeases.delete(closed);
         for (const waiter of [...this.peerLeaseWaiters]) waiter();
