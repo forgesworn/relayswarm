@@ -6,11 +6,13 @@ on:
       - .github/workflows/matched-live-peer-egress.yml
       - demo/client.mjs
       - test/live-audience-delay-report.test.mjs
+      - test/live-audience-horizon-report.mjs
       - test/live-engine-comparison-report.mjs
       - test/playback-qualification-browser.mjs
       - test/support/calibrate-peer-egress.py
       - test/support/peer-egress-browser-*.mjs
       - test/support/peer_egress_qdisc.py
+      - test/support/live-audience-horizon-probe.mjs
       - test/support/playback-startup-timing.mjs
       - test/support/rtc-path-witness*.mjs
   workflow_dispatch:
@@ -22,6 +24,10 @@ on:
         default: '3'
       startupDiagnostics:
         description: Record HLS startup stages and repeat RelaySwarm with admission held for 3.5 seconds
+        type: boolean
+        default: false
+      audienceHorizon:
+        description: Compare stock with a 6-second audience buffer in RelaySwarm only (choose 3 repetitions)
         type: boolean
         default: false
 
@@ -37,6 +43,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      - name: Validate requested experiment
+        if: inputs.audienceHorizon && (inputs.startupDiagnostics || inputs.repeats != '3')
+        run: |
+          echo 'Audience horizon requires three repetitions and must run separately from startup diagnostics.'
+          exit 1
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
@@ -68,14 +79,21 @@ jobs:
         env:
           REPEATS: ${{ inputs.repeats || '1' }}
           STARTUP_DIAGNOSTICS: ${{ inputs.startupDiagnostics || false }}
+          AUDIENCE_HORIZON: ${{ inputs.audienceHorizon || false }}
         run: |
           options=()
+          experiment=--live-engine-comparison
+          results=comparison
           if [[ "$STARTUP_DIAGNOSTICS" == true ]]; then
             options+=(--startup-diagnostics --frame-drop-diagnostics)
           fi
+          if [[ "$AUDIENCE_HORIZON" == true ]]; then
+            experiment=--live-audience-horizon
+            results=audience-horizon
+          fi
           npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome \
-            --live-engine-comparison --equal-peer-egress --repeats "$REPEATS" --observation-ms 30000 --warm-ahead off \
-            --resultsDir artifacts/matched-live-peer-egress/comparison "${options[@]}"
+            "$experiment" --equal-peer-egress --repeats "$REPEATS" --observation-ms 30000 --warm-ahead off \
+            --resultsDir "artifacts/matched-live-peer-egress/$results" "${options[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

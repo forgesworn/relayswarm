@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
+import { summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
 import { summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
+import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
 
 const WINDOW_MS = 30_000;
 const visible = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
@@ -56,6 +59,19 @@ function receiptWithMatchedMedia(repeats = 1) {
   return input;
 }
 
+function capReceipt(row, peerRoom) {
+  const capture = (epochMs, traffic) => ({ qdisc: { ok: true, operation: "readback", namespaceInode: "101", interfaces: ["lo", "peer0"],
+    qdiscReadStartedEpochMs: epochMs, qdiscReadFinishedEpochMs: epochMs + 10,
+    profile: { id: "fixture-donor-peer-link-10mbit", capBitsPerSecond: 10_000_000, device: "peer0",
+      selector: { direction: "egress", traffic: "all" } },
+    qdiscs: [{ root: true, handle: "10:", kind: "tbf", bytes: traffic * 1000, packets: traffic, drops: 0, overlimits: traffic }] } });
+  const path = expected => ({ supported: true, dropped: 0, status: peerRoom ? "expected" : "no-connection", observations: [],
+    beforeCutoff: { expected }, terminalRead: { sampled: true, cutoffEpochMs: row.cutoffEpochMs } });
+  return { before: capture(row.cutoffEpochMs - 500, 0), after: capture(row.cutoffEpochMs + 5, peerRoom ? 50 : 0),
+    paths: { donor: path({ sent: peerRoom ? 900 : 0 }), audience: path({ received: peerRoom ? 900 : 0 }) },
+    browserVersions: { donor: "158.0", audience: "158.0" }, teardown: { ok: true, namespacesRemoved: 2 } };
+}
+
 test("engine comparison checks actual lag and scopes Novage whole-peer bytes to the accepted HTTP window", () => {
   const input = receiptWithMatchedMedia();
   const [, relayswarm] = input.trials;
@@ -88,16 +104,7 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   capped.plan.profile = "equal-peer-egress";
   for (const row of capped.trials) {
     const peerRoom = row.engine !== "origin";
-    const capture = (epochMs, traffic) => ({ qdisc: { ok: true, operation: "readback", namespaceInode: "101", interfaces: ["lo", "peer0"],
-      qdiscReadStartedEpochMs: epochMs, qdiscReadFinishedEpochMs: epochMs + 10,
-      profile: { id: "fixture-donor-peer-link-10mbit", capBitsPerSecond: 10_000_000, device: "peer0",
-        selector: { direction: "egress", traffic: "all" } },
-      qdiscs: [{ root: true, handle: "10:", kind: "tbf", bytes: traffic * 1000, packets: traffic, drops: 0, overlimits: traffic }] } });
-    const path = expected => ({ supported: true, dropped: 0, status: peerRoom ? "expected" : "no-connection", observations: [],
-      beforeCutoff: { expected }, terminalRead: { sampled: true, cutoffEpochMs: row.cutoffEpochMs } });
-    row.egress = { before: capture(row.cutoffEpochMs - 500, 0), after: capture(row.cutoffEpochMs + 5, peerRoom ? 50 : 0),
-      paths: { donor: path({ sent: peerRoom ? 900 : 0 }), audience: path({ received: peerRoom ? 900 : 0 }) },
-      browserVersions: { donor: "158.0", audience: "158.0" }, teardown: { ok: true, namespacesRemoved: 2 } };
+    row.egress = capReceipt(row, peerRoom);
     if (!peerRoom) for (const viewer of row.viewers) viewer.verifiedPeerBytes = 0;
   }
   const scoreCap = () => summarizeLiveEngineComparison(capped);
@@ -134,6 +141,115 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   novage.delaySeconds = 3;
   novage.tracker.forwardedAnswers = 0;
   assert.equal(score().execution.ok, false);
+});
+
+function horizonReceipt() {
+  const input = receiptWithMatchedMedia(2);
+  input.plan.profile = "equal-peer-egress";
+  input.trials = input.trials.filter(row => row.delaySeconds === 3).flatMap(stock => [stock, structuredClone(stock)]);
+  for (const [index, row] of input.trials.entries()) {
+    const treatment = (index % 2) === 1;
+    row.horizon = treatment ? "audience-6s" : "stock";
+    row.engine = "relayswarm";
+    row.egress = capReceipt(row, true);
+    for (const viewer of row.viewers) {
+      const audience = viewer.role === "audience", cap = treatment && audience;
+      const config = { maxBufferLength: cap ? 6 : 20, maxMaxBufferLength: cap ? 6 : 30, liveSyncDuration: audience ? 11 : 8,
+        autoLevelEnabled: true, enableWorker: true };
+      const reason = cap ? "have-at-entry" : "have-after-wait";
+      Object.assign(viewer, { mode: "peer-first", serving: !audience, uploadLimit: 1_250_000, warmAheadEnabled: false,
+        core: "ready", steadyPeerWindow: false, visibleThroughout: true,
+        acquisitionHorizon: { initial: { ...config }, terminal: { ...config }, mounts: 1, dropped: 0,
+          loads: [{ atEpochMs: row.cutoffEpochMs - 1000, sequence: 5, level: 1, discontinuity: 0,
+            playing: true, fragmentStart: 12, currentTime: cap ? 8 : 4 }] },
+        peerTimeline: { eligibility: { dropped: 0, records: [{ reason, matchingHave: true }],
+          counters: { "have-at-entry": Number(cap), "have-after-wait": Number(!cap) } } } });
+      if (cap) viewer.verifiedPeerBytes += 1_000_000;
+    }
+    if (treatment) {
+      const audience = row.roomHttp.viewers.find(viewer => viewer.role === "audience");
+      audience.matchedMedia.http[0][1] -= 1_000_000;
+      audience.originBodyBytes -= 1_000_000;
+    }
+  }
+  return input;
+}
+
+test("audience horizon compares the same-role accepted media and observable lag under the same calibrated cap", () => {
+  const input = horizonReceipt();
+  const score = () => summarizeLiveAudienceHorizon(input);
+  const summary = score();
+  assert.equal(summary.execution.ok, true);
+  assert.equal(summary.comparison.status, "pass");
+  const [pair] = summary.comparison.pairs;
+  assert.equal(pair.roomOriginBodyBytes.delta, -1_000_000);
+  assert.equal(pair.matched.commonBodyBytes.delta, -1_000_000);
+  assert.equal(pair.matched.viewers.find(viewer => viewer.role === "donor").commonBodyBytes.delta, 0);
+  assert.equal(pair.entryHaveDecisions.delta, 1);
+  assert.equal(pair.audienceAcquisitionLeadP50Ms.delta, -4000);
+  assert.equal(pair.lag.audience.p95Ms.delta, 0);
+
+  const candidate = input.trials[1], audience = candidate.viewers.find(viewer => viewer.role === "audience");
+  audience.droppedFrames = 1;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().comparison.pairs[0].quality, "fail");
+  assert.equal(score().comparison.status, "fail");
+  audience.droppedFrames = 0;
+  audience.liveLagSamples.forEach(sample => { sample.latencyMs += 1200; });
+  assert.equal(score().comparison.pairs[0].lagStatus, "fail");
+  audience.liveLagSamples.forEach(sample => { sample.latencyMs -= 1200; });
+  const http = candidate.roomHttp.viewers.find(viewer => viewer.role === "audience");
+  http.originBodyBytes += 2_000_000;
+  http.matchedMedia.http[1][1] += 2_000_000;
+  assert.equal(score().comparison.pairs[0].matched.commonBodyBytes.delta, -1_000_000);
+  assert.equal(score().comparison.pairs[0].roomOriginBodyBytes.delta, 1_000_000);
+  assert.equal(score().comparison.status, "fail");
+});
+
+test("audience horizon treats capped-arm divergence and missing evidence separately", () => {
+  const input = horizonReceipt();
+  const score = () => summarizeLiveAudienceHorizon(input);
+  const candidate = input.trials[1], donor = candidate.viewers.find(viewer => viewer.role === "donor");
+  const audience = candidate.viewers.find(viewer => viewer.role === "audience");
+  audience.peerTimeline.eligibility.dropped = 1;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().comparison.status, "incomplete");
+  audience.peerTimeline.eligibility.dropped = 0;
+  donor.acquisitionHorizon.terminal.maxMaxBufferLength = 6;
+  assert.equal(score().execution.ok, false);
+  donor.acquisitionHorizon.terminal.maxMaxBufferLength = 30;
+  audience.acquisitionHorizon.loads[0].atEpochMs = candidate.cutoffEpochMs + 1;
+  assert.equal(score().execution.ok, false);
+  audience.acquisitionHorizon.loads[0].atEpochMs = candidate.cutoffEpochMs;
+  candidate.egress.paths.audience.beforeCutoff.expected.received = 0;
+  assert.equal(score().execution.ok, false);
+  candidate.egress.paths.audience.beforeCutoff.expected.received = 900;
+  input.trials.pop();
+  assert.equal(score().execution.ok, false);
+  assert.equal(score().comparison.status, "incomplete");
+});
+
+test("audience horizon probe changes only the treatment buffer and omits post-cutoff demand", () => {
+  for (const capAudience of [false, true]) {
+    let now = 10, loading;
+    const window = { playbackQualificationBounds: { publicationEpochMs: 1000, cutoffEpochMs: 1100 } };
+    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience },
+      performance: { timeOrigin: 1000, now: () => now } });
+    const hls = { config: { maxBufferLength: 20, maxMaxBufferLength: 30, liveSyncDuration: 11, unrelated: 7 },
+      autoLevelEnabled: true, on: (_event, record) => { loading = record; } };
+    window.observeQualificationStartup(hls, { FRAG_LOADING: "loading" });
+    assert.deepEqual(hls.config, { maxBufferLength: capAudience ? 6 : 20, maxMaxBufferLength: capAudience ? 6 : 30,
+      liveSyncDuration: 11, unrelated: 7 });
+    const frag = { type: "main", sn: 1, level: 1, cc: 0, start: 4, stats: { loading: { start: 9.5 } } };
+    loading("loading", { frag });
+    now = 101;
+    loading("loading", { frag });
+    const result = window.playbackQualificationAudienceHorizon();
+    assert.equal(result.initial.maxMaxBufferLength, capAudience ? 6 : 30);
+    assert.equal(result.loads.length, 1);
+    assert.equal(result.loads[0].atEpochMs, 1010);
+    assert.equal(result.loads[0].loaderStatsStartEpochMs, 1009.5);
+  }
 });
 
 test("scores complete measured stagger pairs independently of receipt ordering", () => {

@@ -9231,6 +9231,26 @@ objects. Read both the matched and whole-room deltas. A lower matched total
 can coexist with higher traffic overall when the delayed player fetches more
 media. Version 1 receipts carry only the whole-room comparison.
 
+### Live audience acquisition horizon
+
+In the **Matched live peer egress** workflow, select **audienceHorizon** and
+three repetitions. Each pair uses the same encode, consenting donor,
+receive-only audience and 10 Mbit/s donor peer-link cap. Both arms target eight
+seconds at the donor and eleven at the audience. The control keeps the
+player's configured 20/30-second forward buffer limits. The treatment sets
+both limits to six seconds at the audience only. Playback uses automatic
+rendition selection in each arm.
+
+Read `live-audience-horizon.json`. Harness execution and the comparison
+verdict are independent. A positive comparison needs more exact HAVEs at the
+SDK's first eligibility check, less media acquired ahead of the audience
+playhead, more verified audience bytes, and lower matched and whole-room HTTP
+body bytes in each pair. Both roles must preserve visible 4K and comparable
+measured live lag. The HAVE counts describe SDK decisions at browser capture.
+The HLS acquisition events separately report playhead distance at demand and
+the loader's recorded start where available. This synthetic run covers two
+viewers on direct links with loopback origin and signalling.
+
 ## Changes and measurements
 
 ### Peer links and the WebAssembly boundary
