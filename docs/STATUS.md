@@ -3,10 +3,10 @@
 [Documentation](README.md) · [Field-test guide](FIELD-TEST.md) ·
 [Changelog](../CHANGELOG.md) · [Earlier evidence](STATUS-HISTORY.md)
 
-Checkpoint: 3 December 2026. The summary below states the position on that
-date; the dated sections after it are newest first and keep their own dates
-and sources. Evidence up to the v0.2.1 prerelease of 21 October 2026, including
-every failure recorded then, is in [earlier evidence](STATUS-HISTORY.md).
+The summary below is the 3 December 2026 snapshot. The dated sections list
+their own sources, newest first. Evidence up to the v0.2.1
+prerelease of 21 October 2026, including failures recorded then, is in
+[earlier evidence](STATUS-HISTORY.md).
 
 ## Current position
 
@@ -17,6 +17,47 @@ every failure recorded then, is in [earlier evidence](STATUS-HISTORY.md).
 | Latest field results | Private two-viewer M4 LAN runs of the deployed public page on 31 October and 1 November 2026: with `steadyPeerWindow` off on loader source `9a7437d` (PR 60), then with it on on `6e05101` (PR 63), which is still the loader source on main. Their results are kept in a private packet and are not published here. The latest published field results are private two-viewer M4 runs on 30 October 2026. Two were on source first merged in PR 57: a [4K startup failure](#current-private-4k-startup-failure-30-october-2026), RED, and a [LAN result](#private-lan-two-viewer-field-result-for-the-size-aware-build-30-october-2026) in which both viewers played 340 s with no stalls or dropped frames but the leader accepted 1.91% of its media from peers, RED against the unchanged 5% per-viewer criterion. A later run the same day of an unmerged frontier-aware election candidate also played cleanly but lowered accepted peer bytes (2.87% and 3.87%); it is recorded only on the parked [draft PR 59](https://github.com/forgesworn/relayswarm/pull/59), which notes that the two viewers started level rather than leader-ahead and that the driver cannot yet choose that regime. Later that day a run on PR 60's merge with a synthetic slow first read [started and played cleanly](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026), and its two viewers accepted 1.44% and 5.64% of their media from peers. None of the runs in this row is public-network, NAT, TLS relay route or physical-device evidence. |
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
+
+## Live delivery qualification (8 December 2026)
+
+- **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s
+  and 2.962 s of additional audience lag. All four rooms met the playback
+  and verified sharing gates. Origin response bodies for the same accepted
+  media totalled 437,337,200 B in each arm across both pairs. Whole-room origin
+  bodies rose from 438,918,656 B to 465,427,784 B (+6.04%), entirely outside
+  the common accepted media. [PR 137 and receipts](https://github.com/forgesworn/relayswarm/pull/137)
+- **Live restart.** Killing the broadcaster parent left the original Chrome
+  viewers stuck at the buffer boundary in the first run. The fix retries
+  failed same-origin live rendition playlist requests that received no HTTP
+  response within the existing retry budget. On the passing run, the encoder
+  retired after 0.893 s, HTTP recovered after 3.964 s and both original 360p
+  and 720p viewers rendered successor video and decoded audio after 9.987 s.
+  The publisher identity and lease inodes matched across restart.
+  [PR 138 and receipts](https://github.com/forgesworn/relayswarm/pull/138)
+- **Durable reporting.** Hosted Chrome stayed silent before trusted opt-in
+  and after withdrawal. The second collector reopened the same private state
+  and lease. Replaying an accepted sample preserved its timestamp. The sample
+  was present at 295.138 s and absent from the persisted store at 302.045 s
+  under the normal five-minute expiry. With reporting switched off, replay
+  returned HTTP 403 and a fresh viewer sent zero reports.
+  [PR 140 and hosted result](https://github.com/forgesworn/relayswarm/pull/140)
+- **Live engine comparison.** The first complete hosted comparison used one
+  30 s window per engine. All six viewer windows met the 90% visible UHD floor
+  with zero stalls, dropped frames or fatal errors. Both roles' lag percentiles
+  were within 72 ms of plain HLS. Across 38 common accepted objects, RelaySwarm
+  used 1,769,472 B less origin traffic than plain HLS. That saving matched its
+  verified peer payload and lowered whole-room origin bodies by 0.76%. Stock
+  Novage 4.0.0 connected the peers and delivered zero peer media. Its origin
+  bodies for common accepted media matched plain HLS. Whole-room origin traffic
+  rose by 2.81%, all due to work outside the common set. RelaySwarm's donor used
+  a 1.25 MB/s application allowance and Novage's stock donor had no rate cap.
+  The receipt covers this profile and leaves comparative performance under equal
+  network limits open.
+  [PR 139 and hosted receipt](https://github.com/forgesworn/relayswarm/pull/139)
+
+These runs use synthetic media and loopback transport. Physical devices,
+public NAT paths, sustained rooms and provider egress remain under the
+[field gates](FIELD-TEST.md).
 
 ## v0.4.5 security maintenance prerelease (3 December 2026)
 
