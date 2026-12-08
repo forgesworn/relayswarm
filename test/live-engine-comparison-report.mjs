@@ -6,7 +6,7 @@ const ROLES = ["donor", "audience"];
 const LAG_TOLERANCE_MS = 1000;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
-function readPeerEgress(row) {
+export function readPeerEgress(row) {
   const { before, after, paths, browserVersions, teardown } = row.egress ?? {};
   const start = before?.qdisc, end = after?.qdisc;
   const timed = capture => Number.isFinite(capture.qdiscReadStartedEpochMs) && Number.isFinite(capture.qdiscReadFinishedEpochMs) &&
