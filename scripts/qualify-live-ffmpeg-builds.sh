@@ -2,14 +2,24 @@
 set -euo pipefail
 
 profile=sustained
+projection_baseline=''
 case "${1:-}" in
   --audience-delay|--audience-horizon)
     profile=${1#--}
     shift
     ;;
+  --projection-baseline)
+    if [[ ! "${2:-}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo 'The projection baseline must be an exact 40-character Git commit.' >&2
+      exit 2
+    fi
+    profile=projection
+    projection_baseline=$2
+    shift 2
+    ;;
 esac
 if [[ "${1:-}" != --in-house-sha256 || ! "${2:-}" =~ ^[0-9a-fA-F]{64}$ ]] || (( $# < 6 || $# > 7 )); then
-  echo 'Usage: scripts/qualify-live-ffmpeg-builds.sh [--audience-delay|--audience-horizon] --in-house-sha256 SHA256 STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]' >&2
+  echo 'Usage: scripts/qualify-live-ffmpeg-builds.sh [--audience-delay|--audience-horizon|--projection-baseline COMMIT] --in-house-sha256 SHA256 STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]' >&2
   exit 2
 fi
 expected_in_house_sha=$(printf '%s' "$2" | tr 'A-F' 'a-f')
@@ -56,6 +66,10 @@ if [[ -n "$source_status" ]]; then
   echo 'Use a clean source checkout for qualification.' >&2
   exit 2
 fi
+if [[ "$profile" == projection ]] && ! git cat-file -e "$projection_baseline:src/browser/relayswarm-core.wasm"; then
+  echo 'The pinned projection baseline must be present in this checkout and include the browser WASM.' >&2
+  exit 2
+fi
 if [[ "$results" == "$(pwd -P)/"* ]] && ! git check-ignore -q -- "$results/"; then
   echo 'Choose a new results directory outside the checkout or under ignored artifacts/.' >&2
   exit 2
@@ -73,6 +87,11 @@ case "$profile" in
     comparison=(--live-audience-horizon --sustained-live-comparison --equal-peer-egress --observation-ms 300000)
     receipt_name=live-audience-horizon.json
     verdict_path=.summary.comparison.status
+    ;;
+  projection)
+    comparison=(--projection-baseline "$projection_baseline" --sustained-live-comparison --equal-peer-egress --observation-ms 300000)
+    receipt_name=live-projection-comparison.json
+    verdict_path=.summary.sustainedOutcome
     ;;
   sustained)
     comparison=(--live-engine-comparison --sustained-live-comparison --equal-peer-egress --observation-ms 300000)
@@ -100,7 +119,8 @@ run_build() {
     printf '%s FFmpeg changed or became unreadable during qualification.\n' "$label" >&2
     return 1
   fi
-  if (( child_status != 0 )) || ! jq -e --arg profile "$profile" --arg commit "$commit" --arg digest "$digest" --argjson repeats "$repeats" '
+  if (( child_status != 0 )) || ! jq -e --arg profile "$profile" --arg commit "$commit" --arg digest "$digest" \
+      --arg baseline "$projection_baseline" --argjson repeats "$repeats" '
     .source == {commit: $commit, dirty: false} and .media.encoderBinarySha256 == $digest and
     .plan.repeats == $repeats and .summary.execution.ok == true and
     (if $profile == "audience-delay" then
@@ -112,6 +132,12 @@ run_build() {
        .plan.profile == "equal-peer-egress" and .plan.observationMs == 300000 and
        .plan.targetLatencySeconds == {donor: 8, audience: 11} and .plan.arms == ["stock", "audience-6s"] and
        (.summary.comparison.status == "pass" or .summary.comparison.status == "fail")
+     elif $profile == "projection" then
+       .kind == "relayswarm-live-projection-comparison" and .v == 1 and .plan.sustained == true and
+       .plan.profile == "equal-peer-egress" and .plan.observationMs == 300000 and
+       .plan.projectionPolicies == ["legacy", "size-scoped"] and .plan.coreBuilds.legacy.commit == $baseline and
+       .plan.coreBuilds."size-scoped".commit == $commit and
+       (.summary.sustainedOutcome == "pass" or .summary.sustainedOutcome == "fail")
      else
        .kind == "relayswarm-live-engine-comparison" and .plan.sustained == true and .plan.profile == "equal-peer-egress" and
        .plan.observationMs == 300000 and (.summary.sustainedOutcome == "pass" or .summary.sustainedOutcome == "fail")
@@ -134,6 +160,10 @@ if ! jq -se --arg profile "$profile" '
   ($builds | length) > 0 and ($builds | all(type == "string" and length > 0)) and ($builds | unique | length) == 1
 ' "${receipts[@]}" >/dev/null; then
   echo 'Both FFmpeg runs must use the same Chrome build.' >&2
+  exit 1
+fi
+if [[ "$profile" == projection ]] && ! jq -se 'map(.plan.coreBuilds) | unique | length == 1' "${receipts[@]}" >/dev/null; then
+  echo 'Both FFmpeg runs must use the same pair of WASM builds.' >&2
   exit 1
 fi
 

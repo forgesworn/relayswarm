@@ -5309,6 +5309,29 @@ buffer and a 6-second audience buffer with RelaySwarm. Each build saves
 `live-audience-horizon.json` with a separate verdict. The launcher requires
 both builds to pass and keeps complete receipts for failed comparisons.
 
+To qualify size-scoped projection freshness, use a clean candidate checkout
+and pin the legacy WASM to the main revision immediately before the change.
+
+```bash
+scripts/qualify-live-ffmpeg-builds.sh \
+  --projection-baseline 7d72bf5b919eeb2a8031f681ced37a35fdb7db9f \
+  --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
+  artifacts/live-ffmpeg-projection
+```
+
+Each encoder runs two reversed five-minute pairs using the same candidate
+client and media, stock player buffers, 8-second donor and 11-second audience
+targets, and a calibrated 10 Mbit/s donor peer egress cap. Both viewers must
+receive the pinned WASM bytes and use its selector without a fallback. The
+launcher checks that the two encoders use the same WASM builds. Each saves a
+`live-projection-comparison.json` receipt with playback quality, lag, peer
+bytes, total HTTP media body bytes and matched HTTP media body bytes. The
+projection diagnostic counts describe the browser capture and show separately
+the decisions retained in the bounded history and the number of evictions.
+Both encoders must meet the playback and lag gates and reduce both HTTP
+totals in both pairs.
+
 ## Publish your own media
 
 ```bash

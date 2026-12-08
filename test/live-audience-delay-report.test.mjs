@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
-import { SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
+import { PROJECTION_COMPARISON_KIND, PROJECTION_POLICIES, SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
 import { installLiveAudienceHorizon, liveAudienceHorizonDemandLimit } from "./support/live-audience-horizon-probe.mjs";
 
 const WINDOW_MS = 30_000;
@@ -232,6 +232,63 @@ test("two sustained repeats require four serial arms in reversed order on one Ch
   input.trials.splice(2, 2, secondPeer, secondOrigin);
   input.trials[1].cutoffEpochMs = secondPeer.publication.publicationEpochMs + 1;
   assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+});
+
+test("projection comparison requires the two pinned WASM builds to drive selection", () => {
+  const input = sustainedReceipt(2);
+  input.kind = PROJECTION_COMPARISON_KIND;
+  input.source = { commit: "b".repeat(40), dirty: false };
+  delete input.plan.engines;
+  input.plan.projectionPolicies = PROJECTION_POLICIES;
+  input.plan.coreBuilds = {
+    legacy: { commit: "a".repeat(40), sha256: "a".repeat(64) },
+    "size-scoped": { commit: input.source.commit, sha256: "b".repeat(64) },
+  };
+  for (const row of input.trials) {
+    const legacy = row.engine === "origin";
+    row.projectionPolicy = legacy ? "legacy" : "size-scoped";
+    row.engine = "relayswarm";
+    row.egress = capReceipt(row, true);
+    if (legacy) {
+      const audienceHttp = row.roomHttp.viewers.find(viewer => viewer.role === "audience");
+      audienceHttp.matchedMedia.http[0][1] -= 2_000_000;
+      audienceHttp.originBodyBytes -= 2_000_000;
+      row.viewers.find(viewer => viewer.role === "audience").verifiedPeerBytes = 6_000_000;
+    }
+    for (const viewer of row.viewers) {
+      Object.assign(viewer, { mode: "peer-first", serving: viewer.role === "donor", uploadLimit: 1_250_000,
+        warmAheadEnabled: false, steadyPeerWindow: false, core: "ready" });
+      viewer.projectionCore = { selection: "wasm", fallbacks: 0, sha256: input.plan.coreBuilds[row.projectionPolicy].sha256 };
+      viewer.peerTimeline = { eligibility: { dropped: 4, counters: { "projected-late": 3 }, records: [
+        { reason: "projected-late", matchingHave: false, projection: { stage: "entry" } },
+        { reason: "projected-late", matchingHave: true, projection: { stage: "entry" } },
+      ] } };
+    }
+  }
+  const score = () => summarizeLiveEngineComparison(input);
+  const passing = score();
+  assert.deepEqual(passing.execution, { ok: true, expectedArms: 4, completeArms: 4, issues: [] });
+  assert.equal(passing.sustainedOutcome, "pass");
+  assert.equal(passing.uploadLimitsEquivalent, true);
+  assert.equal(passing.comparisons[0].controls["size-scoped"].matchedOriginBodies.matchedDeltaBytes, -2_000_000);
+  assert.deepEqual(passing.comparisons[0].projectionEvidence.legacy,
+    { projectedLate: 3, evictedDecisions: 4, retainedNoHaveEntryDeclines: 1 });
+  const candidate = input.trials[1].viewers[1];
+  const core = { ...candidate.projectionCore };
+  for (const wrong of [{ sha256: input.plan.coreBuilds.legacy.sha256 }, { selection: "js" }, { fallbacks: 1 }]) {
+    candidate.projectionCore = { ...core, ...wrong };
+    assert.match(score().execution.issues.join("\n"), /expected stock playback settings and verified WASM selection/u);
+    assert.equal(score().sustainedOutcome, "incomplete");
+  }
+  candidate.projectionCore = core;
+  const donor = input.trials[1].viewers[0];
+  donor.uploadLimit = 2_000_000;
+  assert.equal(score().execution.ok, false);
+  assert.equal(score().uploadLimitsEquivalent, false);
+  donor.uploadLimit = 1_250_000;
+  candidate.droppedFrames++;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().sustainedOutcome, "fail");
 });
 
 function horizonReceipt(sustained = false) {
