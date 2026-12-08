@@ -1,0 +1,7 @@
+{
+  "name": "relayswarm-novage-comparison-fixture",
+  "private": true,
+  "dependencies": {
+    "p2p-media-loader-hlsjs": "4.0.0"
+  }
+}

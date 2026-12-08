@@ -99,7 +99,7 @@ function publicationPhase(publication, end, observationMs) {
     keptPace: timeline.length >= Math.ceil(observationMs / segmentMs) && timeline.every(row => row.driftMs < segmentMs) };
 }
 
-function readArm(row, observationMs, issues, label) {
+export function readLivePlaybackArm(row, observationMs, issues, label) {
   const { publication, cutoffEpochMs, delaySeconds } = row;
   const phase = publicationPhase(publication, cutoffEpochMs, observationMs);
   const viewers = byRole(row.viewers);
@@ -149,16 +149,19 @@ function scoreMatchedMedia(control, candidate, sizes) {
   return { status: pass(measurement.matchedDeltaBytes < 0), ...matchedBodyTotals(measurement), viewers };
 }
 
+export function sameLivePublication(control, candidate) {
+  return control.keptPace && candidate.keptPace && control.segmentMs === candidate.segmentMs &&
+    control.primedSegments === candidate.primedSegments && control.publishedSegments === candidate.publishedSegments &&
+    control.sequenceWindows.every(([first, last], index) =>
+      candidate.sequenceWindows[index]?.[0] === first && candidate.sequenceWindows[index]?.[1] === last);
+}
+
 function scorePair(trial, control, candidate) {
   const result = { trial, control, candidate, exposure: { status: "incomplete" }, quality: { status: "incomplete" }, lag: { status: "incomplete" },
     sharing: { status: "incomplete" }, originHttp: { status: "incomplete" }, uploadReservations: { bytes: null } };
   if (!control || !candidate) return result;
   const viewers = [control, candidate].flatMap(arm => Object.values(arm.viewers));
-  const controlPhase = control.publication, candidatePhase = candidate.publication;
-  const samePublication = controlPhase.keptPace && candidatePhase.keptPace && controlPhase.segmentMs === candidatePhase.segmentMs &&
-      controlPhase.primedSegments === candidatePhase.primedSegments && controlPhase.publishedSegments === candidatePhase.publishedSegments &&
-      controlPhase.sequenceWindows.every(([first, last], index) =>
-        candidatePhase.sequenceWindows[index]?.[0] === first && candidatePhase.sequenceWindows[index]?.[1] === last);
+  const samePublication = sameLivePublication(control.publication, candidate.publication);
   result.exposure.status = statusOf([pass(samePublication), ...viewers.map(viewer =>
     viewer.fourKShare === null ? "incomplete" : viewer.targetStatus)]);
   result.quality.status = statusOf(viewers.map(viewer => viewer.quality));
@@ -220,7 +223,7 @@ export function summarizeLiveAudienceDelay({ v = 1, media, plan, trials, failure
         else for (const message of row.failures) issues.push(`${key}: ${message}`);
       }
       if (rows.length !== 1 || issues.length !== before) return null;
-      const arm = readArm(rows[0], plan.observationMs, issues, key);
+      const arm = readLivePlaybackArm(rows[0], plan.observationMs, issues, key);
       if (issues.length !== before) return null;
       completeArms++;
       return { arm, room: rows[0].roomHttp };
