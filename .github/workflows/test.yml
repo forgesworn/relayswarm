@@ -63,6 +63,7 @@ jobs:
       - run: CHROME_PATH=/opt/google/chrome/chrome npm run test:ticket-renewal:browser -- --receipt playback-receipts/ticket-renewal-native.json
       - run: npm run test:broadcast
       - run: npm run test:broadcast:browser -- --chrome /opt/google/chrome/chrome --resultsDir playback-receipts
+      - run: npm run test:broadcast:parent-recovery -- --chrome /opt/google/chrome/chrome --resultsDir playback-receipts
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
