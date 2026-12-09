@@ -5023,25 +5023,49 @@ test("a wait that is no longer eligible leaves the miss count alone", async t =>
 });
 
 test("a deadline-driven wait-aborted counts as a miss and keeps its row reason", async t => {
-  const realNow = performance.now.bind(performance), lag = { ms: 0 };
-  t.mock.method(performance, "now", () => realNow() - lag.ms);
-  // The wait loop sees a clock running behind, so the origin timer reaches the
-  // deadline first and aborts the wait.
-  const f = await staleHolderFixture(t, { getCommitment: () => { lag.ms = 40; return new Promise(() => {}); } });
+  const realTimer = setTimeout, clock = virtualClock(t);
+  let f, lagMs = 0, lookups = 0;
+  t.mock.method(performance, "now", () => clock.now() - lagMs);
   try {
+    f = await clock.settle(staleHolderFixture(t, { getCommitment: () => {
+      // Once the wait is active, let the origin timer reach the deadline first.
+      lagMs = 40;
+      lookups++;
+      return new Promise(() => {});
+    } }));
     const via = f.candidate();
+    const enterWait = async () => {
+      const segment = f.next();
+      via.announce(segment.key);
+      await clock.advance(30);
+      f.touch();
+      lagMs = 0;
+      const previous = lookups, response = f.load(segment.name);
+      // Digest completion uses native I/O. Hold the policy clock until the
+      // load actually enters its wait, then advance the existing timer.
+      const deadline = process.hrtime.bigint() + 5_000_000_000n;
+      while (lookups === previous) {
+        if (process.hrtime.bigint() >= deadline) assert.fail(f.evidence("coordinated wait did not start"));
+        await new Promise(resolve => realTimer(resolve, 1));
+      }
+      return { response };
+    };
     for (let i = 0; i < 4; i++) {
-      const segment = f.next(); via.announce(segment.key); await sleep(30); f.touch(); lag.ms = 0;
-      await f.load(segment.name); lag.ms = 0; await sleep(5);
+      const { response } = await enterWait();
+      await clock.settle(response);
+      assert.equal(f.counters()["wait-aborted"], i + 1);
+      assert.equal(f.rows().at(-1).reason, "wait-aborted");
     }
-    assert.equal(f.counters()["wait-aborted"], 4); assert.equal(f.counters()["wait-expired"], 0);
+    assert.equal(f.counters()["wait-expired"], 0);
     assert.equal(f.discovery().checks, 0, "four misses in under ten seconds");
-    f.shift.ms += 10_001; f.touch();
-    const segment = f.next(); via.announce(segment.key); await sleep(30); lag.ms = 0;
-    const pending = f.load(segment.name);
-    await until(() => via.offers.length === 1); await pending;
+    f.shift.ms += 10_001;
+    const { response } = await enterWait();
+    await clock.settle(Promise.all([until(() => via.offers.length === 1), response]));
     assert.equal(f.discovery().staleHolder, 1, "four deadline aborts made the holder stale");
-  } finally { await f.close(); }
+  } finally {
+    clock.restore();
+    await f?.close();
+  }
 });
 
 test("a caller abort during the wait is not a miss", async t => {
