@@ -5337,6 +5337,44 @@ For live OBS ingest and optional independent RTMPS forwarding, use the
 [broadcast launcher](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/BROADCASTING.md), which manages persistent
 publisher state automatically. Existing media remains usable without ingest.
 
+## Sapflow live playback qualification
+
+The Sapflow test publishes a pinned synthetic H.264/AAC input over native RTMP,
+packages complete fMP4 segments in Sapflow and mirrors the live publication to
+the RelaySwarm demo on loopback. Four Chrome viewers play the same 720p feed for
+30 seconds. One room runs peer-first with explicit donor consent and the other
+uses HTTP only. The receipt records first frame, decoded audio and video,
+playlist and media response statuses, stalls, drops and verified peer bytes.
+The test uses neither an FFmpeg executable nor MediaMTX.
+
+Use an installed Chrome, `npm ci`, Python 3, a `forgesworn.dev` Git checkout
+containing `6335ec480ada5cf0e9716654dd53112fa41d5f3c`, and a separate clean
+Sapflow checkout pinned to `4518a19cb274a528d02ef588bc0521d071cbc537`. Build the
+Sapflow server and sender from its checkout with the pinned Rust toolchain.
+
+```sh
+cargo build --locked -p sapflow --bin sapflow
+cargo build --locked -p sapflow-rtmp --example rtmp-publish
+```
+
+From RelaySwarm, prepare the exact test input and run the browser test.
+
+```sh
+python3 test/support/prepare-sapflow-browser-input.py \
+  --source-checkout /path/to/forgesworn.dev --output /tmp/sapflow-playback-input.flv
+npm run test:playback:sapflow -- \
+  --sapflow /path/to/sapflow/target/debug/sapflow \
+  --rtmp-publish /path/to/sapflow/target/debug/examples/rtmp-publish \
+  --input /tmp/sapflow-playback-input.flv --chrome /path/to/chrome
+```
+
+Each run writes a new receipt under `artifacts/sapflow-playback/`. Pass
+`--receipt` to select a new path. The receipt includes input and executable
+digests, the RelaySwarm commit and the Chrome version. The test closes its
+processes and removes its mirror when it completes. The prepared FLV can be
+reused. This single-rendition synthetic test complements the separate adaptive,
+installed-device and public-network cases.
+
 ## Use separate devices and networks
 
 Remote browsers need an HTTPS address trusted by the devices. Configure an

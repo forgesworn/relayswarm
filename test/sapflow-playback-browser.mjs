@@ -1,0 +1,305 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
+import { chromium } from "playwright-core";
+import { startDemoServer } from "../demo/server.mjs";
+import { parseHlsMaster, parseHlsMedia } from "../src/hls-media-catalogue.mjs";
+
+const fixtureSha = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
+const observationMs = 30_000;
+const hash = value => createHash("sha256").update(value).digest("hex");
+const epoch = () => performance.timeOrigin + performance.now();
+const { values } = parseArgs({ options: {
+  sapflow: { type: "string" }, "rtmp-publish": { type: "string" }, input: { type: "string" },
+  chrome: { type: "string", default: process.env.CHROME_PATH },
+  receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
+} });
+for (const flag of ["sapflow", "rtmp-publish", "input", "chrome"]) assert.ok(values[flag], `--${flag} is required`);
+await mkdir(dirname(values.receipt), { recursive: true });
+const receiptFile = await open(values.receipt, "wx", 0o600);
+const interruption = new AbortController();
+const interrupt = () => interruption.abort(new Error("Sapflow playback interrupted"));
+process.once("SIGINT", interrupt);
+process.once("SIGTERM", interrupt);
+const pause = ms => sleep(ms, undefined, { signal: interruption.signal });
+
+async function loopbackPorts() {
+  const sockets = [createServer(), createServer()];
+  try {
+    await Promise.all(sockets.map(socket => {
+      const ready = once(socket, "listening");
+      socket.listen(0, "127.0.0.1");
+      return ready;
+    }));
+    return sockets.map(socket => socket.address().port);
+  } finally {
+    await Promise.all(sockets.map(socket => new Promise(done => socket.close(done))));
+  }
+}
+
+function child(file, args, env, cwd) {
+  const subprocess = spawn(resolve(file), args, { env, cwd, stdio: ["ignore", "ignore", "pipe"] });
+  let exit, errors = "";
+  subprocess.stderr.setEncoding("utf8").on("data", chunk => { errors = (errors + chunk).slice(-4000); });
+  const closed = new Promise(done => {
+    subprocess.once("error", error => { exit = error.message; });
+    subprocess.once("close", (code, signal) => { exit ??= `${code ?? signal}`; done(); });
+  });
+  return {
+    check() { assert.equal(exit, undefined, `${file} exited (${exit}): ${errors}`); },
+    async close() {
+      if (subprocess.exitCode !== null || subprocess.signalCode !== null) { await closed; return; }
+      subprocess.kill("SIGTERM");
+      const kill = setTimeout(() => subprocess.kill("SIGKILL"), 2000);
+      try { await closed; } finally { clearTimeout(kill); }
+    },
+  };
+}
+
+async function readOrigin(origin, name, maxBytes, { optional = false } = {}) {
+  const signal = AbortSignal.any([interruption.signal, AbortSignal.timeout(1800)]);
+  const response = await fetch(new URL(name, origin), { redirect: "error", signal });
+  if (optional && response.status === 404) { await response.body.cancel(); return null; }
+  assert.equal(response.status, 200, name);
+  const chunks = [];
+  let length = 0;
+  for await (const bytes of response.body) {
+    length += bytes.length;
+    assert.ok(length <= maxBytes, `Oversized Sapflow object ${name}`);
+    chunks.push(bytes);
+  }
+  assert.ok(length, `Empty Sapflow object ${name}`);
+  return Buffer.concat(chunks, length);
+}
+
+function mirror(origin, directory, checkProcesses) {
+  const init = /^[a-f0-9]{12}_init[0-9]*\.mp4$/u, segment = /^[a-f0-9]{12}_seg[0-9]+\.mp4$/u;
+  const objects = new Set();
+  let lastSequence = -1, segments = 0, totalBytes = 0, masterBytes, failure, stopped = false;
+  async function publish(name, bytes) {
+    await writeFile(join(directory, `${name}.tmp`), bytes);
+    await rename(join(directory, `${name}.tmp`), join(directory, name));
+  }
+  const settled = (async () => {
+    while (!stopped) {
+      checkProcesses();
+      const master = await readOrigin(origin, "index.m3u8", 65_536, { optional: true });
+      if (master) {
+        const presentation = parseHlsMaster(master.toString(), "/media/index.m3u8");
+        assert.deepEqual(presentation.variants.map(item => item.path), ["/media/stream.m3u8"]);
+        assert.equal(presentation.audio.length, 0);
+        const media = await readOrigin(origin, "stream.m3u8", 65_536);
+        const text = media.toString();
+        assert.doesNotMatch(text, /#EXT-X-(?:ENDLIST|PART:|SKIP:)/u);
+        const { records, assets } = parseHlsMedia(text, "/media/stream.m3u8", 0);
+        const completed = records.filter(item => item.part === null && segment.test(item.path.slice(7)));
+        const nextSequence = completed.at(-1)?.sequence ?? -1;
+        assert.ok(nextSequence >= lastSequence, "Sapflow live sequence regressed");
+        if (nextSequence > lastSequence) {
+          for (const path of assets) {
+            const name = path.slice(7);
+            if (name === "gap.mp4" || objects.has(name)) continue;
+            assert.ok(init.test(name) || segment.test(name), `Unexpected Sapflow object ${name}`);
+            const bytes = await readOrigin(origin, name, 8 * 1024 * 1024);
+            totalBytes += bytes.length;
+            assert.ok(objects.size < 100 && totalBytes <= 64 * 1024 * 1024, "Sapflow test media exceeded its bounds");
+            await publish(name, bytes);
+            objects.add(name);
+          }
+          await publish("stream.m3u8", media);
+          if (!masterBytes?.equals(master)) await publish("index.m3u8", master);
+          masterBytes = master;
+          lastSequence = nextSequence;
+          segments = completed.length;
+        }
+      }
+      await pause(130);
+    }
+  })().catch(error => { failure = error; });
+  return {
+    state() { assert.ifError(failure); return { lastSequence, segments }; },
+    async close() { stopped = true; await settled; },
+  };
+}
+
+function probeFrames() {
+  window.addEventListener("click", event => {
+    if (!event.target.closest("#start")) return;
+    const video = document.querySelector("video"), start = performance.now();
+    const probe = { start: performance.timeOrigin + start, firstFrameMs: null, firstMediaTime: null, lastFrameAt: null, lastMediaTime: null,
+      presented: 0, resolutions: [] };
+    window.sapflowFrameProbe = probe;
+    function frame(now, metadata) {
+      probe.firstFrameMs ??= now - start;
+      probe.firstMediaTime ??= metadata.mediaTime;
+      probe.lastFrameAt = now;
+      probe.lastMediaTime = metadata.mediaTime;
+      probe.presented = metadata.presentedFrames;
+      const resolution = `${metadata.width}x${metadata.height}`;
+      if (!probe.resolutions.includes(resolution)) probe.resolutions.push(resolution);
+      video.requestVideoFrameCallback(frame);
+    }
+    video.requestVideoFrameCallback(frame);
+  }, { capture: true });
+}
+
+async function viewer(browser, demo, mode, role) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
+  await context.addInitScript(probeFrames);
+  const page = await context.newPage();
+  const url = new URL(demo.base), responses = {}, errors = [];
+  url.searchParams.set("qualificationLiveSync", "8");
+  url.searchParams.set("qualificationWarmAhead", "0");
+  url.searchParams.set("steadyPeerWindow", "0");
+  page.on("pageerror", error => { if (errors.length < 16) errors.push(error.message); });
+  page.on("response", response => {
+    const location = new URL(response.url());
+    if (location.origin !== url.origin || !location.pathname.startsWith("/media/")) return;
+    const key = `${location.pathname.endsWith(".m3u8") ? "playlist" : "object"}/${response.status()}`;
+    responses[key] = (responses[key] ?? 0) + 1;
+  });
+  await page.goto(url.href);
+  await page.waitForFunction(() => window.relaySwarmDemo?.ready());
+  // Only synthetic devices are available in the automation browser.
+  await page.evaluate(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    for (const track of stream.getTracks()) track.stop();
+  });
+  await page.locator("#mode").selectOption(mode);
+  assert.equal(await page.locator("#upload").isChecked(), false);
+  if (mode === "peer-first" && role === "donor") {
+    await page.locator("#allowance").selectOption("1000000000");
+    await page.locator("#limit").selectOption("1250000");
+    await page.locator("#upload").check();
+  }
+  return { page, role, async sample() {
+    const decoded = await page.evaluate(() => {
+      const { player, current, totals } = window.relaySwarmDemo.report();
+      const video = document.querySelector("video"), { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
+      const probe = window.sapflowFrameProbe;
+      return { ...probe, lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
+        totalVideoFrames, droppedVideoFrames, decodedAudioBytes: video.webkitAudioDecodedByteCount,
+        stallEvents: player.stalls, stallMs: player.stallMs + player.activeStallMs, fatalErrors: player.fatalErrors,
+        isLive: player.isLive, paused: player.paused, visible: document.visibilityState === "visible",
+        mode: current?.mode, effectiveMode: current?.metrics.mode, serving: current?.metrics.serving,
+        peerBytes: totals.peerFirstBytes, uploadedBytes: current?.metrics.bytes.uploaded,
+        peers: current?.metrics.peers.connected };
+    });
+    return { role, ...decoded, responses: { ...responses }, errors: [...errors] };
+  } };
+}
+
+const receipt = { version: 1, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs, ok: false };
+const cleanup = [];
+try {
+  const git = (...args) => execFileSync("git", args, { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 }).trim();
+  receipt.relaySwarm = { gitCommit: git("rev-parse", "HEAD"), dirty: Boolean(git("status", "--porcelain")) };
+  receipt.platform = { os: process.platform, arch: process.arch, node: process.version };
+  receipt.fixtureSha256 = hash(await readFile(values.input));
+  assert.equal(receipt.fixtureSha256, fixtureSha, "Expected the pinned continuity-checked Sapflow fixture");
+  receipt.binaries = { sapflowSha256: hash(await readFile(values.sapflow)), rtmpPublisherSha256: hash(await readFile(values["rtmp-publish"])) };
+  const directory = await mkdtemp(join(tmpdir(), "relayswarm-sapflow-playback-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const [httpPort, rtmpPort] = await loopbackPorts(), stream = "event-relayswarm-test";
+  const upstream = new URL(`http://127.0.0.1:${httpPort}/live/${stream}/`);
+  // Keep external auth, recording, callbacks and non-loopback listeners out of the test environment.
+  const env = { PATH: process.env.PATH, TMPDIR: directory, SAPFLOW_HTTP_ADDR: `127.0.0.1:${httpPort}`, SAPFLOW_RTMP_ADDR: `127.0.0.1:${rtmpPort}`,
+    SAPFLOW_SRT_ADDR: "127.0.0.1:0", SAPFLOW_OPEN_PUBLISH: "1", SAPFLOW_HTTP_THREADS: "1", SAPFLOW_HLS_MODE: "whole", SAPFLOW_SEGMENT_COUNT: "24" };
+  const receiver = child(values.sapflow, [], env, directory);
+  cleanup.push(() => receiver.close());
+  const readyBy = performance.now() + 5000;
+  for (;;) {
+    receiver.check();
+    try { await readOrigin(upstream, "index.m3u8", 65_536, { optional: true }); break; }
+    catch (error) { if (performance.now() >= readyBy) throw error; }
+    await pause(100);
+  }
+  const sender = child(values["rtmp-publish"], [`127.0.0.1:${rtmpPort}`, "live", stream, resolve(values.input)], env, directory);
+  cleanup.push(() => sender.close());
+  const publication = mirror(upstream, directory, () => { receiver.check(); sender.check(); });
+  cleanup.push(() => publication.close());
+  async function waitForSegments(count, timeout = 20_000) {
+    const deadline = performance.now() + timeout;
+    while (publication.state().segments < count) {
+      assert.ok(performance.now() < deadline, `Sapflow did not publish ${count} completed segments`);
+      await pause(100);
+    }
+  }
+  await waitForSegments(2);
+  const browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
+    "--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+    "--disable-features=WebRtcHideLocalIpsWithMdns", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+  ] });
+  cleanup.push(() => browser.close());
+  receipt.chrome = browser.version();
+  const rooms = [];
+  for (const mode of ["peer-first", "off"]) {
+    const demo = await startDemoServer({ mediaDir: directory, manifest: "index.m3u8", iceServers: [], playbackQualification: true, pieceCommitments: true });
+    cleanup.push(() => demo.close());
+    rooms.push({ mode, demo, viewers: await Promise.all([viewer(browser, demo, mode, "donor"), viewer(browser, demo, mode, "receiver")]) });
+  }
+  await waitForSegments(17);
+  const start = epoch() + 1500;
+  const viewers = rooms.flatMap(room => room.viewers);
+  await Promise.all(viewers.map(({ page }) => page.evaluate(at => {
+    const button = document.getElementById("start"), remaining = at - performance.timeOrigin - performance.now();
+    if (button.disabled || remaining < 150) throw new Error("Playback was not armed before the common start");
+    setTimeout(() => button.click(), remaining);
+  }, start)));
+  await pause(Math.max(0, start - epoch()));
+  receipt.liveSequenceStart = publication.state().lastSequence;
+  await pause(Math.max(0, start + observationMs - epoch()));
+  receipt.liveSequenceEnd = publication.state().lastSequence;
+  receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
+    viewers: await Promise.all(room.viewers.map(entry => entry.sample())) })));
+  assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= 28, "Sapflow live publication stalled");
+  const observations = receipt.rooms.flatMap(room => room.viewers.map(result => ({ ...result, expectedMode: room.mode })));
+  const starts = observations.map(item => item.start);
+  assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
+  for (const result of observations) {
+    assert.equal(result.mode, result.expectedMode);
+    assert.equal(result.effectiveMode, result.expectedMode);
+    assert.ok(Number.isFinite(result.firstFrameMs) && result.firstFrameMs < 3000, "First decoded frame missed the 3s limit");
+    assert.deepEqual(result.resolutions, ["1280x720"]);
+    assert.ok(result.isLive && !result.paused && result.visible, "Expected visible, active live playback");
+    assert.ok(result.presented >= 500 && result.decodedAudioBytes > 0 && result.lastMediaTime - result.firstMediaTime >= 26 &&
+      Number.isFinite(result.lastFrameAgeMs) && result.lastFrameAgeMs < 1000, "Continuous video and decoded audio are required");
+    assert.equal(result.droppedVideoFrames, 0);
+    assert.equal(result.stallEvents, 0);
+    assert.equal(result.stallMs, 0);
+    assert.equal(result.fatalErrors, 0);
+    assert.deepEqual(result.errors, []);
+    assert.ok(result.responses["playlist/200"] >= 2);
+    assert.ok(Object.keys(result.responses).every(key => /\/(200|206)$/u.test(key)), "A media response failed");
+    assert.equal(result.serving, result.mode === "peer-first" && result.role === "donor");
+    if (result.serving) assert.ok(result.uploadedBytes > 0, "Peer donor did not upload media");
+    else assert.equal(result.uploadedBytes, 0);
+    if (result.mode === "peer-first" && result.role === "receiver") assert.ok(result.peerBytes > 0, "Receiver obtained no verified peer media");
+    if (result.mode === "off") { assert.equal(result.peerBytes, 0); assert.equal(result.peers, 0); }
+  }
+  interruption.signal.throwIfAborted();
+  receipt.ok = true;
+} catch (error) {
+  receipt.failure = error.stack;
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  for (const close of cleanup.reverse()) {
+    try { await close(); }
+    catch (error) { (receipt.cleanupErrors ??= []).push(error.message); receipt.ok = false; process.exitCode = 1; }
+  }
+  try { await receiptFile.writeFile(JSON.stringify(receipt, null, 2) + "\n"); }
+  finally { await receiptFile.close(); }
+  process.off("SIGINT", interrupt);
+  process.off("SIGTERM", interrupt);
+  console.log(`Sapflow playback ${receipt.ok ? "passed" : "failed"} (${values.receipt})`);
+}
