@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 
 const MAGIC = Buffer.from("RS");
 const VERSION = 1;
@@ -48,7 +47,23 @@ export function encodeFrame(type, payload = Buffer.alloc(0)) {
 }
 
 async function writeFrame(stream, type, payload) {
-  if (!stream.write(encodeFrame(type, payload))) await once(stream, "drain");
+  if (stream.destroyed || stream.destroying) throw new Error("Native connection closed before writing the frame.");
+  if (stream.write(encodeFrame(type, payload))) return;
+
+  await new Promise((resolve, reject) => {
+    const cleanup = () => {
+      stream.off("drain", onDrain);
+      stream.off("error", onError);
+      stream.off("close", onClose);
+    };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onError = (error) => { cleanup(); reject(error); };
+    const onClose = () => onError(new Error("Native connection closed before writing the frame."));
+    stream.once("drain", onDrain);
+    stream.once("error", onError);
+    stream.once("close", onClose);
+    if (stream.destroyed || stream.destroying) onClose();
+  });
 }
 
 function readFirstFrame(stream) {
@@ -146,15 +161,15 @@ export async function serveAuthorizedObject(stream, authorization, resolveObject
 
 export async function requestObject(stream, expected, { maxObjectBytes = DEFAULT_MAX_OBJECT_BYTES } = {}) {
   validateObjectIdentity(expected, maxObjectBytes);
-  const response = receiveObject(stream, expected, maxObjectBytes);
   try {
-    await writeFrame(stream, FRAME.REQUEST, JSON.stringify(expected));
+    const request = JSON.stringify(expected);
+    const response = receiveObject(stream, expected, maxObjectBytes);
+    const [object] = await Promise.all([response, writeFrame(stream, FRAME.REQUEST, request)]);
+    return object;
   } catch (error) {
     stream.destroy();
-    response.catch(() => {});
     throw error;
   }
-  return response;
 }
 
 function receiveObject(stream, expected, maxObjectBytes) {
