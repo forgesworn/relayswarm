@@ -1181,12 +1181,13 @@ function peerPlaybackOptions(originFallbackMs = 300) {
 // segment key is synchronous; all other algorithms and inputs stay native.
 function synchronousFixtureSegmentKey(t) {
   const subtle = globalThis.crypto.subtle, digest = subtle.digest.bind(subtle);
-  const known = Buffer.from(`${base.swarmId}\n/seg.ts`);
+  let known = Buffer.from(`${base.swarmId}\n/seg.ts`);
   t.mock.method(subtle, "digest", (algorithm, input) => {
     if (algorithm !== "SHA-256" || !(input instanceof Uint8Array) || !Buffer.from(input).equals(known)) return digest(algorithm, input);
     const bytes = createHash("sha256").update(input).digest();
     return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   });
+  return pathname => { known = Buffer.from(`${base.swarmId}\n${pathname}`); };
 }
 
 class ServingChannel extends RecordedChannel {
@@ -1301,8 +1302,8 @@ test("late, aborted and destroyed peer loads never emit a delivery observation",
 function virtualClock(t, fraction = 0) {
   const realSetTimeout = setTimeout;
   // Integer by default; a fraction deliberately exercises shell rounding.
-  let clock = Math.ceil(performance.now()) + fraction;
-  t.mock.method(performance, "now", () => clock);
+  let clock = Math.ceil(performance.now()) + fraction, performanceOffset = 0;
+  t.mock.method(performance, "now", () => clock + performanceOffset);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const step = async () => { await new Promise((resolve) => realSetTimeout(resolve, 1)); clock += 1; t.mock.timers.tick(1); };
   const advanceUntil = async (predicate, limitMs) => {
@@ -1319,7 +1320,8 @@ function virtualClock(t, fraction = 0) {
     if (outcome.error) throw outcome.error;
     return outcome.value;
   };
-  return { now: () => clock, step, advance, advanceUntil, settle, restore: () => { t.mock.timers.reset(); t.mock.restoreAll(); } };
+  return { now: () => clock, setPerformanceOffset: (offset) => { performanceOffset = offset; },
+    step, advance, advanceUntil, settle, restore: () => { t.mock.timers.reset(); t.mock.restoreAll(); } };
 }
 
 test("a peer request is skipped for origin when the time left is below the fastest completed transfer", async () => {
@@ -4451,8 +4453,9 @@ test("two holders that hold every key: aggregate declines never make the unasked
   try {
     const via = f.candidate();
     const both = key => { f.holderChannel.receive(haveFrame(key)); f.siblingChannel.receive(haveFrame(key)); };
-    const run = async () => {
+    const run = async (stageKey) => {
       const segment = f.next(); via.announce(segment.key); await sleep(30); f.touch(); f.siblingChannel.receive(serving()); both(segment.key);
+      stageKey?.(`/${segment.name}.ts`);
       await f.load(segment.name); await sleep(5); both(); return segment;
     };
     await run(); await run();
@@ -4460,8 +4463,12 @@ test("two holders that hold every key: aggregate declines never make the unasked
     // 10 ms of room: even a measured first byte cannot fit, so these loads go to origin unasked.
     f.hls.media = { currentTime: 10, buffered: { length: 1, start: () => 0, end: () => 12.01 } };
     const asked = f.requests.length;
-    for (let i = 0; i < 5; i++) await run();
-    assert.equal(f.counters()["projected-late"], 5); assert.equal(f.requests.length, asked, "no holder was asked");
+    // Keep native key scheduling out of these policy decisions. Calibration above still uses real timing.
+    const stageKey = synchronousFixtureSegmentKey(t);
+    for (let i = 0; i < 5; i++) await run(stageKey);
+    const projectedLate = f.counters()["projected-late"];
+    assert.equal(projectedLate, 5, projectedLate === 5 ? undefined : f.evidence("expected five projected-late decisions"));
+    assert.equal(f.requests.length, asked, "no holder was asked");
     f.hls.media = undefined; f.shift.ms += 10_001; f.touch(); f.siblingChannel.receive(serving());
     assert.equal(f.discovery().heldMiss, 0);
     assert.ok(f.rows().every(row => !row.staleHolders?.length), "neither holder is ever stale");
@@ -5023,25 +5030,49 @@ test("a wait that is no longer eligible leaves the miss count alone", async t =>
 });
 
 test("a deadline-driven wait-aborted counts as a miss and keeps its row reason", async t => {
-  const realNow = performance.now.bind(performance), lag = { ms: 0 };
-  t.mock.method(performance, "now", () => realNow() - lag.ms);
-  // The wait loop sees a clock running behind, so the origin timer reaches the
-  // deadline first and aborts the wait.
-  const f = await staleHolderFixture(t, { getCommitment: () => { lag.ms = 40; return new Promise(() => {}); } });
+  const realTimer = setTimeout, realNow = performance.now, clock = virtualClock(t);
+  let f, lookups = 0;
   try {
+    f = await clock.settle(staleHolderFixture(t, { getCommitment: () => {
+      // Once the wait is active, let the origin timer reach the deadline first.
+      clock.setPerformanceOffset(-40);
+      lookups++;
+      return new Promise(() => {});
+    } }));
     const via = f.candidate();
+    const enterWait = async () => {
+      const segment = f.next();
+      via.announce(segment.key);
+      await clock.advance(30);
+      f.touch();
+      clock.setPerformanceOffset(0);
+      const previous = lookups, response = f.load(segment.name);
+      // Digest completion uses native I/O. Hold the policy clock until the
+      // load actually enters its wait, then advance the existing timer.
+      const deadline = process.hrtime.bigint() + 5_000_000_000n;
+      while (lookups === previous) {
+        if (process.hrtime.bigint() >= deadline) assert.fail(f.evidence("coordinated wait did not start"));
+        await new Promise(resolve => realTimer(resolve, 1));
+      }
+      return { response };
+    };
     for (let i = 0; i < 4; i++) {
-      const segment = f.next(); via.announce(segment.key); await sleep(30); f.touch(); lag.ms = 0;
-      await f.load(segment.name); lag.ms = 0; await sleep(5);
+      const { response } = await enterWait();
+      await clock.settle(response);
+      assert.equal(f.counters()["wait-aborted"], i + 1);
+      assert.equal(f.rows().at(-1).reason, "wait-aborted");
     }
-    assert.equal(f.counters()["wait-aborted"], 4); assert.equal(f.counters()["wait-expired"], 0);
+    assert.equal(f.counters()["wait-expired"], 0);
     assert.equal(f.discovery().checks, 0, "four misses in under ten seconds");
-    f.shift.ms += 10_001; f.touch();
-    const segment = f.next(); via.announce(segment.key); await sleep(30); lag.ms = 0;
-    const pending = f.load(segment.name);
-    await until(() => via.offers.length === 1); await pending;
+    f.shift.ms += 10_001;
+    const { response } = await enterWait();
+    await clock.settle(Promise.all([until(() => via.offers.length === 1), response]));
     assert.equal(f.discovery().staleHolder, 1, "four deadline aborts made the holder stale");
-  } finally { await f.close(); }
+  } finally {
+    clock.restore();
+    await f?.close();
+    assert.equal(performance.now, realNow, "the deadline fixture leaves the next test's clock intact");
+  }
 });
 
 test("a caller abort during the wait is not a miss", async t => {
@@ -5781,6 +5812,48 @@ test("transfer worker: late replies obey the absolute origin backstop before tim
         assert.equal(f.wholeLoads.length, 1);
       } else {
         assert.ok(after.bytes.peerFirst > 0, "the measured origin reserve remains available to mixed delivery");
+        assert.equal(after.core.multiHolder.delivered, 1);
+        assert.equal(f.wholeLoads.length, 0);
+      }
+    } finally { shift = 0; await f.close(); }
+  });
+});
+
+test("main-thread ranges obey the absolute recovery deadline before timers run", async t => {
+  class ProbeOnlyChannel extends RangedChannel {
+    send(data) {
+      if (this.wants.length) this.silent = true;
+      super.send(data);
+    }
+  }
+  for (const late of [false, true]) await t.test(late ? "past the recovery deadline" : "inside the origin reserve", async t => {
+    let shift = 0, before, wholeBefore;
+    const f = await multiFixture(t, { holders: [{ Channel: ProbeOnlyChannel }], originFallbackMs: 500, originDelayMs: 125, wholeOriginDelayMs: 5,
+      swarmOptions: { maxPeerWaitMs: 500, originReserveMs: 2_000 }, traceRequests: 1_024,
+      rangeMetadata: () => {
+        before ??= f.swarm.metrics();
+        wholeBefore ??= f.wholeLoads.length;
+        shift = late ? 3_000 : 600;
+        return null;
+      } });
+    const actualNow = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => actualNow() + shift);
+    try {
+      sameBytes(await f.load(), f.bytes);
+      assert.ok(before?.core.multiHolder.peerBytes > 0, "the range completes a transfer with already verified peer pieces");
+      assert.equal(wholeBefore, 0, "the range reply races the backstop before a whole reload can start");
+      const finish = f.swarm.trace().rows.findLast(row => row.k === "xferFinish");
+      assert.ok(finish.peerRemainingMs < 0, "both replies follow the peer deadline");
+      const after = f.swarm.metrics();
+      if (late) {
+        assert.ok(finish.recoveryRemainingMs <= 0);
+        assert.equal(f.wholeLoads.length, 1, "late completion starts one ordinary origin load");
+        assert.equal(after.core.multiHolder.originBytes, before.core.multiHolder.originBytes, "late bytes receive no verified-piece credit");
+        assert.equal(after.core.multiHolder.delivered, 0);
+        assert.equal(after.bytes.peerFirst, 0);
+      } else {
+        assert.ok(finish.recoveryRemainingMs > 0);
+        assert.ok(after.bytes.peerFirst > 0);
         assert.equal(after.core.multiHolder.delivered, 1);
         assert.equal(f.wholeLoads.length, 0);
       }
@@ -10659,7 +10732,9 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       ...(forceScopeExpiry ? { beforeCommitment: () => {
         if (!callbackPause.armed) return;
         callbackPause.armed = false; callbackPause.calls++; callbackPause.startedAtMs = performance.now();
-        while (performance.now() - callbackPause.startedAtMs < 30) {} // Actual synchronous callback work; no clock/timer changes.
+        // Bound the actual callback work independently of the policy clock under test.
+        const pauseUntil = process.hrtime.bigint() + 30_000_000n;
+        while (process.hrtime.bigint() < pauseUntil) {}
         callbackPause.finishedAtMs = performance.now();
       } } : {}),
       swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, maxPeerWaitMs: 2500, ...workerOptions } }));
@@ -11834,6 +11909,21 @@ test('owned steady warm late NEW observation preserves source completion before 
     holdNewAllocation: true, holdNewUntilBody: true }));
 
 
+const bufferedWorkerSetupTimer = setTimeout;
+async function waitForBufferedWorker(fixture) {
+  // Worker initialisation uses native IPC. Keep the playback clock stopped
+  // until the real init reply arrives, before training or demand starts.
+  const deadline = process.hrtime.bigint() + 5_000_000_000n;
+  for (;;) {
+    const { state, reason } = fixture.swarm.metrics().core.transferWorker;
+    if (state === 'ready') return;
+    const details = `state=${state}, reason=${reason ?? 'none'}`;
+    assert(state === 'waiting-core' || state === 'loading', `transfer worker setup failed (${details})`);
+    assert(process.hrtime.bigint() < deadline, `transfer worker did not become ready within 5s (${details})`);
+    await new Promise(resolve => bufferedWorkerSetupTimer(resolve, 10));
+  }
+}
+
 async function bufferedMixedFixture(t, clock, options = {}) {
   lateRaceKeyClock(t);
   let training = true;
@@ -11844,7 +11934,14 @@ async function bufferedMixedFixture(t, clock, options = {}) {
   f.ctx = { ...multiContext, frag: { ...multiContext.frag, start: 10, duration: .1 } };
   f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1,
     buffered: { length: 0 } };
-  if (options.swarmOptions?.transferWorkerUrl) await clock.advanceUntil(() => f.swarm.metrics().core.transferWorker.state === 'ready', 1000);
+  if (options.swarmOptions?.transferWorkerUrl) {
+    try {
+      await waitForBufferedWorker(f);
+    } catch (error) {
+      await f.close();
+      throw error;
+    }
+  }
   if (options.untrained) f.channels[0].receive(JSON.stringify({ t: 'have', keys: [] }));
   if (!options.skipTraining) sameBytes(await clock.settle(f.load(f.ctx)), f.bytes);
   if (!options.skipTraining) await clock.advance(2);
@@ -12311,9 +12408,12 @@ for (const bad of ['ignored-range', 'corrupt-peer', 'corrupt-probe']) {
   });
 }
 
-for (const worker of [false, true]) test(`buffered mixed keeps verified origin ranges after a holder closes (${worker ? 'worker' : 'main'})`, async t => {
+for (const stage of ['after WANT', 'before WANT', 'expired']) for (const worker of [false, true]) test(
+  `buffered mixed ${stage === 'expired' ? 'stops range repair when authority expires before WANT'
+    : `keeps origin ranges when a holder closes ${stage}`} (${worker ? 'worker' : 'main'})`, async t => {
   const clock = virtualClock(t), bridge = worker ? transferWorkerFixture(t) : null; let f;
   try {
+    const beforeWant = stage !== 'after WANT', expired = stage === 'expired';
     f = await bufferedMixedFixture(t, clock, {
       untrained: true,
       holders: [{ Channel: PhasedFlowChannel, firstByteMs: 500, flowMs: 350 }],
@@ -12322,25 +12422,65 @@ for (const worker of [false, true]) test(`buffered mixed keeps verified origin r
       }),
       swarmOptions: bridge ? { transferWorkerUrl: 'https://worker.example/transfer.js', WorkerImpl: bridge.WorkerImpl } : {},
     });
-    const wholeBefore = f.wholeLoads.length, rangesBefore = f.ranges.length, before = f.swarm.metrics();
+    const wholeBefore = f.wholeLoads.length, rangesBefore = f.ranges.length, before = f.swarm.metrics(), enteredAt = clock.now();
+    let closedAt = null;
+    if (expired) {
+      const wall = Date.now.bind(Date);
+      t.mock.method(Date, 'now', () => wall() + (closedAt === null ? 0 : 61_000));
+    }
+    if (beforeWant) {
+      const prototype = f.hls.config.loader.prototype, load = prototype.load;
+      t.mock.method(prototype, 'load', function (...args) {
+        load.apply(this, args);
+        if (closedAt === null && f.ranges.length > rangesBefore) {
+          closedAt = clock.now();
+          f.channels[0].close();
+        }
+      });
+    }
     const pending = beginCountedMultiLoad(f, f.ctx);
-    await clock.advanceUntil(() => f.channels[0].wants.length > 0 &&
-      f.swarm.metrics().core.multiHolder.originBytes > before.core.multiHolder.originBytes, 200);
-    assert(f.ranges.length > rangesBefore);
-    assert.equal(pending.calls.success.length, 0);
-    f.channels[0].close();
+    if (!beforeWant) {
+      await clock.advanceUntil(() => f.channels[0].wants.length > 0 &&
+        f.swarm.metrics().core.multiHolder.originBytes > before.core.multiHolder.originBytes, 200);
+      assert(f.ranges.length > rangesBefore);
+      assert.equal(pending.calls.success.length, 0);
+      f.channels[0].close();
+    }
 
     sameBytes(await clock.settle(pending.response), f.bytes);
     const after = f.swarm.metrics();
-    assert.equal(f.wholeLoads.length, wholeBefore, 'the closed holder must not restart the whole GET');
-    const ranges = f.ranges.slice(rangesBefore).sort(([left], [right]) => left - right);
-    let next = 0;
-    for (const [start, end] of ranges) { assert.equal(start, next); next = end + 1; }
-    assert.equal(next, f.bytes.length, 'origin ranges cover the complete segment without overlap');
-    assert.equal(after.core.multiHolder.originBytes - before.core.multiHolder.originBytes, f.bytes.length);
+    if (beforeWant) {
+      assert(closedAt !== null && closedAt - enteredAt < 25, 'the close occurs inside the first origin range invocation');
+      assert.deepEqual(f.channels[0].wants, [], 'the closed holder receives no WANT');
+      assert.equal(after.peerRequestDiagnostics.records.length, before.peerRequestDiagnostics.records.length);
+    } else {
+      assert(after.peerRequestDiagnostics.records.some(row => row.outcome === 'closed' && row.closeReason === 'channel-close'));
+    }
+    const rows = f.swarm.trace().rows;
+    const entry = rows.findLast(row => row.k === 'mixedScope' && row.reason === 'entry');
+    assert(entry);
+    const finished = rows.find(row => row.k === 'xferFinish' && row.load === entry.load);
+    assert(finished);
+    const ranges = f.ranges.slice(rangesBefore);
+    if (expired) {
+      assert.equal(finished.reason, 'peer-failure-authority-current');
+      assert.equal(ranges.length, 1, 'expired authority permits no repair ranges');
+      assert.equal(f.wholeLoads.length, wholeBefore + 1);
+      assert.equal(after.core.multiHolder.originBytes, before.core.multiHolder.originBytes);
+    } else {
+      assert.equal(f.wholeLoads.length, wholeBefore, 'the closed holder must not restart the whole GET');
+      ranges.sort(([left], [right]) => left - right);
+      let next = 0;
+      for (const [start, end] of ranges) { assert.equal(start, next); next = end + 1; }
+      assert.equal(next, f.bytes.length, 'origin ranges cover the complete segment without overlap');
+      assert.equal(after.core.multiHolder.originBytes - before.core.multiHolder.originBytes, f.bytes.length);
+      assert.equal(finished.reason, 'delivered');
+      assert(finished.recoveryRemainingMs > 0);
+      assert.equal(finished.recoveryRemainingMs + finished.at - entry.at, entry.mixedRemainingMs,
+        'repair keeps the original mixed recovery deadline');
+    }
     assert.equal(after.bytes.fromOrigin - before.bytes.fromOrigin, f.bytes.length);
     assert.equal(after.bytes.peerFirst, before.bytes.peerFirst);
-    assert(after.peerRequestDiagnostics.records.some(row => row.outcome === 'closed' && row.closeReason === 'channel-close'));
     await clock.advance(500);
     assert.equal(pending.calls.success.length, 1);
     assert.equal(pending.calls.abort.length + pending.calls.error.length, 0);
@@ -12785,6 +12925,86 @@ for (const untrained of [false, true]) test('buffered mixed verifies a pre-cap '
     assert.equal(f.wholeLoads.length, before, 'the original source ranges retain their recovery ownership');
     assert(f.swarm.metrics().bytes.peerFirst > 0, 'only assembled verified media consumes the pre-cap fraction');
   } finally { if (f) await clock.settle(f.close()); clock.restore(); }
+});
+
+for (const engine of ['main', 'worker']) for (const offset of [-0.25, 0.25]) test(
+  `buffered mixed ${engine} follow-up WANT ${offset < 0 ? 'before' : 'after'} the floored peer deadline`, async t => {
+  const realNow = performance.now;
+  const bridge = engine === 'worker' ? transferWorkerFixture(t) : null, clock = virtualClock(t, 0.5);
+  let f, boundary = null;
+  try {
+    f = await bufferedMixedFixture(t, clock, { originDelayMs: bridge ? 3000 : 1500,
+      swarmOptions: bridge ? { transferWorkerUrl: 'https://worker.example/transfer.js', WorkerImpl: bridge.WorkerImpl } : {} });
+    const channel = f.channels[0], before = f.swarm.metrics(), wholeBefore = f.wholeLoads.length;
+    const wantedAt = [], send = channel.send.bind(channel);
+    t.mock.method(channel, 'send', data => {
+      if (typeof data === 'string' && JSON.parse(data).t === 'want') wantedAt.push(performance.now());
+      send(data);
+    });
+    const startedAt = performance.now();
+    const getBoundary = () => {
+      const rows = f.swarm.trace().rows, start = rows.findLast(row => row.k === 'xfer' && row.op === 'start');
+      const entry = rows.findLast(row => row.k === 'mixedScope' && row.reason === 'entry');
+      const limit = startedAt + entry.peerRemainingMs, floor = Math.floor(limit);
+      assert.equal(start.deadline - entry.at + Math.floor(startedAt), floor, 'START uses the floored shell peer cap');
+      return { entry, limit, floor };
+    };
+    const reachBoundary = (state, timing) => {
+      assert(state.verified > 0);
+      assert(state.commands.some(command => command.t === 'request'), 'actual Core work includes a follow-up WANT');
+      boundary = timing;
+      const shift = boundary.floor + offset - clock.now();
+      assert(shift > 0);
+      clock.setPerformanceOffset(shift);
+      assert.equal(performance.now(), boundary.floor + offset);
+      assert(performance.now() < boundary.limit);
+    };
+    if (bridge) {
+      bridge.workers[0].holdDelivered = true;
+    } else {
+      const core = await loadCore(multiCore), handle = core.transfer({ size: 1, sha256: '0'.repeat(64),
+        pieces: ['0'.repeat(64)], deadline: 10_000, maxHolders: 1, originReserveMs: 0 });
+      const prototype = Object.getPrototypeOf(handle), delivered = prototype.delivered;
+      handle.free();
+      // Model time spent in synchronous verification without changing its output.
+      t.mock.method(prototype, 'delivered', function (at, source, range, bytes) {
+        const state = delivered.call(this, at, source, range, bytes);
+        if (source !== 'origin' && boundary === null) {
+          const timing = getBoundary();
+          assert(at < timing.floor, 'the first body arrived before the cap');
+          reachBoundary(state, timing);
+        }
+        return state;
+      });
+    }
+    const pending = beginCountedMultiLoad(f, f.ctx);
+    if (bridge) {
+      const [worker] = bridge.workers;
+      await clock.advanceUntil(() => worker.deliveredReplies?.length > 0, 900);
+      const [reply] = worker.deliveredReplies, timing = getBoundary();
+      await clock.advance(timing.floor - clock.now() - 0.5);
+      reachBoundary(reply.result, timing);
+      worker.holdDelivered = false; worker.releaseDelivered();
+      await new Promise(resolve => setImmediate(resolve));
+    } else {
+      await clock.advanceUntil(() => boundary !== null, 900);
+    }
+    assert.deepEqual(wantedAt.slice(1), offset < 0 ? [boundary.floor + offset] : [],
+      'only a follow-up dispatched before the Core floor is valid');
+    sameBytes(await clock.settle(pending.response, 6000), f.bytes);
+    assert.equal(f.wholeLoads.length, wholeBefore, 'in-flight source ranges retain ownership');
+    assert.equal(pending.calls.success.length, 1);
+    const after = f.swarm.metrics(), acceptedPeer = after.bytes.peerFirst - before.bytes.peerFirst;
+    assert(acceptedPeer > 0, 'the pre-cap verified body is still useful');
+    assert.equal(after.bytes.fromOrigin - before.bytes.fromOrigin + acceptedPeer, f.bytes.length);
+    const finished = f.swarm.trace().rows.find(row => row.k === 'xferFinish' && row.load === boundary.entry.load);
+    assert(finished.recoveryRemainingMs > 0, 'the original recovery reserve survives the peer boundary');
+    assert.equal(wantedAt.length, offset < 0 ? 2 : 1, 'recovery cannot issue more WANTs');
+  } finally {
+    try { if (f) await clock.settle(f.close()); }
+    finally { clock.restore(); }
+    assert.equal(performance.now, realNow, 'the fractional fixture restores the performance clock');
+  }
 });
 
 for (const headroomMs of [10000, 14000]) test('buffered mixed discards physical peer completion after its cap while keeping source recovery (' + headroomMs + 'ms buffered)', async t => {

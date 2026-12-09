@@ -7,7 +7,8 @@ Usage: scripts/qualify-live-ffmpeg-builds.sh [PROFILE] [DIAGNOSTICS]
        --in-house-sha256 SHA256 STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]
 
 Profiles: --sustained (default), --live-engine-comparison, --capped-live-engine-comparison,
-          --audience-horizon, --audience-delay, --4k-smoke, --media-recovery
+          --audience-horizon, --audience-delay, --4k-smoke, --media-recovery,
+          --broadcast-parent-recovery
 Diagnostics: --frame-drop-diagnostics for sustained or uncapped engines
              --startup-diagnostics for capped engines (includes frame-drop diagnostics)
 EOF
@@ -16,7 +17,7 @@ EOF
 
 profile=sustained
 case "${1:-}" in
-  --sustained|--live-engine-comparison|--capped-live-engine-comparison|--audience-horizon|--audience-delay|--4k-smoke|--media-recovery)
+  --sustained|--live-engine-comparison|--capped-live-engine-comparison|--audience-horizon|--audience-delay|--4k-smoke|--media-recovery|--broadcast-parent-recovery)
     profile=${1#--}
     shift
     ;;
@@ -92,12 +93,12 @@ case "$profile" in
     runner_flags=(--first-read-delay-ms 1000)
     receipt_paths=(warm-ahead-on/playback-qualification.json warm-ahead-off/playback-qualification.json)
     ;;
-  media-recovery)
+  media-recovery|broadcast-parent-recovery)
     observation=null
     repeats=${5:-1}
     [[ "$repeats" == 1 ]] || usage
-    runner=test/media-recovery-browser.mjs
-    receipt_paths=(media-recovery.json)
+    runner="test/${profile}-browser.mjs"
+    receipt_paths=("${profile}.json")
     ;;
 esac
 if "$capped"; then
@@ -109,7 +110,7 @@ fi
 if "$frame_drops"; then
   runner_flags+=(--frame-drop-diagnostics)
 fi
-if [[ "$profile" != media-recovery ]]; then
+if [[ "$observation" != null ]]; then
   runner_flags+=(--repeats "$repeats" --observation-ms "$observation" --warm-ahead "$warm_ahead")
 fi
 
@@ -143,6 +144,7 @@ fi
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 commit=$(git rev-parse HEAD)
+tree=$(git rev-parse 'HEAD^{tree}')
 source_status=$(git status --porcelain)
 if [[ -n "$source_status" ]]; then
   echo 'Use a clean source checkout for qualification.' >&2
@@ -198,6 +200,30 @@ fi
 
 check_receipt() {
   local receipt=$1 digest=$2 version=$3 expected_warm=$4
+  if [[ "$profile" == broadcast-parent-recovery ]]; then
+    jq -se --arg commit "$commit" --arg tree "$tree" --arg digest "$digest" --arg version "$version" '
+      length == 1 and (.[0] |
+        .v == 1 and .kind == "relayswarm-broadcast-parent-recovery" and .ok == true and
+        .stage == "finished" and .failures == [] and
+        .source == {commit: $commit, tree: $tree, trackedDirty: false} and
+        .encoder == {version: $version, binarySha256: $digest, producerVerified: true} and
+        .scope.network == "loopback" and .scope.processAudit == "Linux /proc" and
+        (.scope.browserVersion | type == "string" and test("\\S")) and
+        (.scope.nodeVersion | type == "string" and test("\\S")) and
+        (.scope.routerBinarySha256 | type == "string" and test("^[0-9a-f]{64}$")) and
+        .scope.recoveryLimitMs == 60000 and
+        .crash.parentExit.signal == "SIGKILL" and .crash.oldWorkers.worker.selectedEncoder == true and
+        .after.workers.worker.selectedEncoder == true and
+        (.after.killToBothDecodedMs | type == "number" and . > 0 and . <= 60000) and
+        [.viewers[].name] == ["low", "high"] and all(.viewers[];
+          .navigations == 1 and .pageErrors == [] and
+          (.recovered | all(.start.audioBytes, .end.audioBytes; type == "number") and .end.audioBytes > .start.audioBytes and
+            (.end.frames - .end.droppedFrames) - (.start.frames - .start.droppedFrames) >= 15)) and
+        .teardown.browserClosed == true and .teardown.noEncoderWriter == true and
+        .teardown.noGuardianDirtyMarker == true and .teardown.scratchRemoved == true)
+    ' "$receipt" >/dev/null
+    return
+  fi
   if [[ "$profile" == media-recovery ]]; then
     jq -se --arg commit "$commit" --arg digest "$digest" --arg version "$version" '
       length == 1 and (.[0] |
@@ -259,16 +285,12 @@ check_receipt() {
 
 run_build() {
   local label=$1 encoder=$2 digest=$3 version=$4 output="$results/$1" child_status=0 path expected_warm
-  local args=(--resultsDir "$output")
-  if [[ "$profile" != media-recovery ]]; then
-    args=("${runner_flags[@]}" "${args[@]}")
-  fi
   if [[ "$(hash_binary "$encoder")" != "$digest" || "$(hash_binary "$chrome")" != "$chrome_sha" ]]; then
     printf 'The %s FFmpeg or Chrome executable changed before qualification.\n' "$label" >&2
     return 1
   fi
   printf 'Running %s FFmpeg (%s)\n' "$label" "$digest" >&2
-  node "$runner" --chrome "$chrome" --ffmpeg "$encoder" "${args[@]}" || child_status=$?
+  node "$runner" --chrome "$chrome" --ffmpeg "$encoder" "${runner_flags[@]}" --resultsDir "$output" || child_status=$?
   if [[ "$(hash_binary "$encoder")" != "$digest" || "$(hash_binary "$chrome")" != "$chrome_sha" ]]; then
     printf 'The %s FFmpeg or Chrome executable changed during qualification.\n' "$label" >&2
     return 1
@@ -298,7 +320,12 @@ for label in stock in-house; do
     receipts+=("$results/$label/$path")
   done
 done
-if [[ "$profile" == media-recovery ]]; then
+if [[ "$profile" == broadcast-parent-recovery ]]; then
+  if ! jq -se 'length == 2 and (map(.scope | [.browserVersion, .routerBinarySha256, .nodeVersion]) | unique | length) == 1' "${receipts[@]}" >/dev/null; then
+    echo 'Broadcaster recovery receipts must agree on Chrome, MediaMTX and Node.' >&2
+    exit 1
+  fi
+elif [[ "$profile" == media-recovery ]]; then
   if ! jq -se 'length == 2 and .[0].browserVersion == .[1].browserVersion' "${receipts[@]}" >/dev/null; then
     echo 'Media recovery receipts must agree on the Chrome build.' >&2
     exit 1
@@ -323,7 +350,7 @@ if [[ "$(git rev-parse HEAD)" != "$commit" || -n "$(git status --porcelain)" ]];
 fi
 
 for label in stock in-house; do
-  if [[ "$profile" == media-recovery ]]; then
+  if [[ "$observation" == null ]]; then
     printf '%s FFmpeg %s verdict: pass.\n' "$label" "$profile"
   elif [[ -n "$verdict_path" ]]; then
     verdict=$(jq -r "$verdict_path" "$results/$label/${receipt_paths[0]}")
