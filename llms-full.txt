@@ -9220,6 +9220,35 @@ both implementations on the second host. Separate-host behaviour, loss
 tolerance and an equivalent QUIC topology remain open.
 [Repeat timing, route and cleanup receipt](https://github.com/forgesworn/relayswarm/actions/runs/48202786973)
 
+### Object delivery between separate network namespaces
+
+On Linux, use `node scripts/bench-split-object.mjs --chrome PATH` for the two
+Chrome DataChannel arms. Supply `--webtransport-binary PATH` for the third arm
+using the pinned Go helper built from `test/support/webtransport-loopback`.
+The `splitObjectTransport` dispatch of the Realtime transport workflow runs all
+three arms on two hosted runners.
+
+The receiver is always Chrome in the audience namespace. The two DataChannel
+arms use Chrome in the donor namespace. The WebTransport arm uses the local
+Go donor in that namespace and pins its ephemeral certificate. Fixture HTTP,
+browser control and WebRTC signalling cross the namespace boundary through
+local control channels. Object data crosses the owned `peer0` link. Both ends
+read back the same netem delay and prove link traffic. WebRTC also verifies
+the selected reciprocal host UDP pair before and after each measured request.
+
+The delay order is 0, 12, 12 and 0 ms per egress. An independent UDP echo
+calibrates each profile. The hosted three-arm run uses each of the six arm
+orders for every object size in every profile. The request timer starts on
+the audience side after connection readiness and includes object integrity
+verification. Matched object sizes are 200,000 B, 670,000 B and 6 MiB, each
+with a 3-second deadline and zero verified credit for a miss. Connections are
+fresh for each request.
+
+A valid receipt confirms measurement, route and cleanup. Deadline counts
+give the delivery result. The transport arms compare implementations and a
+deployment topology on one host. Physical hosts, packet loss, sustained
+media playback and public network acceptance require separate evidence.
+
 ### Chrome low-buffer threshold comparison
 
 Run `node scripts/bench-loopback-object.mjs --compare-chrome-drain --samples 30`

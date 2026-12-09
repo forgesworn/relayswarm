@@ -5,6 +5,8 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright-core";
+import { createSplitObjectSeat, runSplitObjectSample } from "./bench-loopback-browser-seats.mjs";
+import { launchPeerEgressRoom, peerAddresses } from "../test/support/peer-egress-browser-room.mjs";
 
 const fixtureRoot = fileURLToPath(new URL("../", import.meta.url));
 const readyTimeoutMs = 10_000;
@@ -15,31 +17,32 @@ async function digestObject(bytes) {
   return [...hash].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-// Serialized into the fixture. One request with the control-message and
-// chunk geometry of CorePeerLink, using only Chrome's native DataChannel.
-function prepareRawObjectTransfer(pcs, donor, recipient, source, sha256, failures) {
-  const { chunkBytes, highWaterBytes, lowThresholdBytes } = rawDataChannelProfile;
-  const id = 1;
-  donor.bufferedAmountLowThreshold = lowThresholdBytes;
-  recipient.binaryType = "arraybuffer";
+// Serialized into the two fixtures so the same raw sender and receiver can
+// share a renderer or run in independent browser seats.
+function rawChannelEvents(pc, channel, onFailure) {
   const listeners = new AbortController();
-  const { promise, resolve, reject } = Promise.withResolvers();
-  let requestAt, body;
-  let sent = 0, receivedBytes = 0, firstByteMs = null;
-  let holderSawRequest = false, metadataReceived = false, ended = false;
-  function settle(outcome) {
-    resolve({ outcome, receivedBytes, firstByteMs, holderSawRequest, metadataReceived,
-      body: outcome === "payload" ? body : null });
-  }
   function listen(target, name, handler) {
     target.addEventListener(name, event => {
       try { handler(event); }
-      catch (error) {
-        failures.push(error.message);
-        reject(error);
-      }
+      catch (error) { onFailure(error); }
     }, { signal: listeners.signal });
   }
+  listen(channel, "error", () => { throw new Error("Raw DataChannel raised an error"); });
+  listen(channel, "close", () => { throw new Error("Raw DataChannel closed during the sample"); });
+  listen(pc, "connectionstatechange", () => {
+    if (["failed", "closed", "disconnected"].includes(pc.connectionState)) {
+      throw new Error("Raw DataChannel native connection was " + pc.connectionState);
+    }
+  });
+  return { listen, close: () => listeners.abort() };
+}
+
+function prepareRawDonor(pc, donor, source, sha256, onFailure) {
+  const { chunkBytes, highWaterBytes, lowThresholdBytes } = rawDataChannelProfile;
+  const id = 1;
+  donor.bufferedAmountLowThreshold = lowThresholdBytes;
+  const { listen, close } = rawChannelEvents(pc, donor, onFailure);
+  let sent = 0, holderSawRequest = false;
   function pump() {
     if (!holderSawRequest || sent === source.length) return;
     // Like the core, stop before the next chunk when already over high water.
@@ -60,13 +63,33 @@ function prepareRawObjectTransfer(pcs, donor, recipient, source, sha256, failure
     pump();
   });
   listen(donor, "bufferedamountlow", pump);
+  return { sawRequest: () => holderSawRequest, close };
+}
+
+function prepareRawRecipient(pc, recipient, size, sha256, onFailure) {
+  const { chunkBytes } = rawDataChannelProfile;
+  const id = 1;
+  recipient.binaryType = "arraybuffer";
+  const { promise, resolve, reject } = Promise.withResolvers();
+  // The channel can fail before request() starts in split mode. Retain the
+  // original rejected promise without an unhandled rejection in the renderer.
+  promise.catch(() => {});
+  const { listen, close } = rawChannelEvents(pc, recipient, error => {
+    onFailure(error);
+    reject(error);
+  });
+  let requestAt, body;
+  let receivedBytes = 0, firstByteMs = null, metadataReceived = false, ended = false;
+  function settle(outcome) {
+    resolve({ outcome, receivedBytes, firstByteMs, metadataReceived, body: outcome === "payload" ? body : null });
+  }
   listen(recipient, "message", ({ data }) => {
     if (ended) throw new Error("Raw DataChannel received a message after the object ended");
     if (typeof data === "string") {
       const response = JSON.parse(data);
-      if (response?.id === id && response.t === "meta" && !metadataReceived && response.size === source.length) {
+      if (response?.id === id && response.t === "meta" && !metadataReceived && response.size === size) {
         metadataReceived = true;
-      } else if (response?.id === id && response.t === "eof" && metadataReceived && receivedBytes === source.length) {
+      } else if (response?.id === id && response.t === "eof" && metadataReceived && receivedBytes === size) {
         ended = true;
         settle("payload");
       } else {
@@ -74,39 +97,28 @@ function prepareRawObjectTransfer(pcs, donor, recipient, source, sha256, failure
       }
       return;
     }
-    if (!metadataReceived || !(data instanceof ArrayBuffer) || receivedBytes >= source.length ||
-        data.byteLength !== Math.min(chunkBytes, source.length - receivedBytes)) {
+    if (!metadataReceived || !(data instanceof ArrayBuffer) || receivedBytes >= size ||
+        data.byteLength !== Math.min(chunkBytes, size - receivedBytes)) {
       throw new Error("Raw DataChannel received an invalid object chunk");
     }
     firstByteMs ??= performance.now() - requestAt;
-    body ??= new Uint8Array(source.length);
+    body ??= new Uint8Array(size);
     body.set(new Uint8Array(data), receivedBytes);
     receivedBytes += data.byteLength;
   });
-  for (const channel of [donor, recipient]) {
-    listen(channel, "error", () => { throw new Error("Raw DataChannel raised an error"); });
-    listen(channel, "close", () => { throw new Error("Raw DataChannel closed during the sample"); });
-  }
-  for (const pc of pcs) {
-    listen(pc, "connectionstatechange", () => {
-      if (["failed", "closed", "disconnected"].includes(pc.connectionState)) {
-        throw new Error("Raw DataChannel native connection was " + pc.connectionState);
-      }
-    });
-  }
   return {
     request(at, signal) {
       requestAt = at;
       listen(signal, "abort", () => {
         if (ended) return; // Finish authenticating an already complete body.
         ended = true;
-        listeners.abort();
+        close();
         settle("abort");
       });
       recipient.send(JSON.stringify({ t: "want", id, k: sha256 }));
       return promise;
     },
-    close: () => listeners.abort(),
+    close,
   };
 }
 
@@ -164,7 +176,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     complete: false, offered: 0, accepted: 0, rejected: 0 })) : null;
   const readyFailure = "Native Chrome DataChannels did not open within the readiness watchdog";
   let rtcPhase = "creating-channels", donorChannel, recipientChannel;
-  let holder, receiver, raw, readyTimer, requestTimer;
+  let holder, receiver, rawDonor, rawRecipient, readyTimer, requestTimer;
   let holderSawRequest = false;
 
   function forwardIce(from, to, witness) {
@@ -268,7 +280,9 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
       check([donorChannel, recipientChannel].every(channel =>
         channel.ordered && channel.maxRetransmits === null && channel.maxPacketLifeTime === null),
       "Raw DataChannel did not negotiate an ordered reliable channel");
-      raw = prepareRawObjectTransfer(pcs, donorChannel, recipientChannel, source, sha256, failures);
+      const failure = error => failures.push(error.message);
+      rawDonor = prepareRawDonor(donorPC, donorChannel, source, sha256, failure);
+      rawRecipient = prepareRawRecipient(recipientPC, recipientChannel, source.length, sha256, failure);
     }
     // Register before the WASM callbacks so observations use the native queue
     // and message event before the core can refill the queue or handle the frame.
@@ -318,7 +332,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
         receiver: { ...recipient, channelState: recipientChannel.readyState },
       });
     }
-    if (!raw) {
+    if (!rawRecipient) {
       const onClose = link => failures.push(link.closeReason);
       holder = cores[0].peerLink({ pubkey: "recipient", pc: donorPC, channel: donorChannel,
         maxSegmentBytes: source.length, onRequest: (_link, key) => {
@@ -341,9 +355,10 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     requestAt = performance.now();
     const transfer = async () => {
       let bytes;
-      if (raw) {
-        report = await raw.request(requestAt, controller.signal);
-        ({ body: bytes, holderSawRequest } = report);
+      if (rawRecipient) {
+        report = await rawRecipient.request(requestAt, controller.signal);
+        holderSawRequest = rawDonor.sawRequest();
+        bytes = report.body;
       } else {
         bytes = await receiver.request(sha256, deadlineMs, { signal: controller.signal,
           expectedSize: source.length, onResult: result => {
@@ -398,7 +413,8 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
   } finally {
     clearTimeout(readyTimer);
     clearTimeout(requestTimer);
-    raw?.close();
+    rawDonor?.close();
+    rawRecipient?.close();
     holder?.close();
     receiver?.close();
     for (const pc of pcs) pc.close();
@@ -483,72 +499,98 @@ async function bounded(operation, ms, label) {
   }
 }
 
-export async function openBrowserObjectBenchmark({ executablePath, traceDrain = false, loopbackWitness = false }) {
+const browserRuntime = `
+  import { loadCore } from "./src/browser/core-wasm.mjs";
+  const digestObject = ${digestObject.toString()};
+  const rawDataChannelProfile = ${JSON.stringify(rawDataChannelProfile)};
+  const rawChannelEvents = ${rawChannelEvents.toString()};
+  const prepareRawDonor = ${prepareRawDonor.toString()};
+  const prepareRawRecipient = ${prepareRawRecipient.toString()};
+  window.sampleWebTransportBenchmark = ${webTransportSample.toString()};
+`;
+
+async function startObjectFixture(program) {
   const wasm = await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url));
-  const bundle = await build({ stdin: { contents: `
-    import { loadCore } from "./src/browser/core-wasm.mjs";
-    const cores = Promise.all([loadCore("/core.wasm"), loadCore("/core.wasm")]);
-    const digestObject = ${digestObject.toString()};
-    const rawDataChannelProfile = ${JSON.stringify(rawDataChannelProfile)};
-    const prepareRawObjectTransfer = ${prepareRawObjectTransfer.toString()};
-    const describeIceFailure = ${describeIceFailure.toString()};
-    window.objectBenchmarkReady = async () => { await cores; };
-    window.sampleObjectBenchmark = async input => (${browserSample.toString()})(await cores, input);
-    window.sampleWebTransportBenchmark = ${webTransportSample.toString()};
-  `, resolveDir: fixtureRoot }, bundle: true, platform: "browser", format: "esm", write: false });
+  const bundle = await build({ stdin: { contents: browserRuntime + program, resolveDir: fixtureRoot },
+    bundle: true, platform: "browser", format: "esm", write: false });
   const server = createServer((req, res) => {
     if (req.url === "/") res.writeHead(200, { "content-type": "text/html" }).end('<!doctype html><script type="module" src="/fixture.mjs"></script>');
     else if (req.url === "/fixture.mjs") res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0].contents);
     else if (req.url === "/core.wasm") res.writeHead(200, { "content-type": "application/wasm" }).end(wasm);
     else res.writeHead(404).end();
   });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    close: async () => {
+      const closed = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      server.closeAllConnections();
+      await closed;
+    },
+  };
+}
+
+async function prepareObjectPage(browser, origin, syntheticMicrophone) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(origin + "/", { timeout: readyTimeoutMs });
+  if (syntheticMicrophone) {
+    // A fake microphone grant permits host ICE gathering with no default
+    // route. Stop it outside the measured intervals and never send media.
+    const microphoneGranted = await bounded(page.evaluate(async () => {
+      const media = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const granted = media.getAudioTracks().length === 1;
+      for (const track of media.getTracks()) track.stop();
+      return granted;
+    }), readyTimeoutMs, "Synthetic microphone permission");
+    assert.equal(microphoneGranted, true, "Chrome did not grant the synthetic microphone");
+  }
+  await bounded(page.evaluate(() => window.objectBenchmarkReady()), readyTimeoutMs, "Browser WASM initialisation");
+  assert.deepEqual(errors, []);
+  return { page, errors };
+}
+
+function validateObject(bytesLength, sha256, deadlineMs) {
+  assert.ok(Number.isSafeInteger(bytesLength) && bytesLength > 0, "Invalid object size");
+  assert.match(sha256, /^[a-f0-9]{64}$/u);
+  assert.ok(Number.isInteger(deadlineMs) && deadlineMs > 0 && deadlineMs <= 60_000, "Invalid request deadline");
+}
+
+function wrongCertificateHash(certSha256) {
+  return (certSha256.startsWith("0") ? "1" : "0") + certSha256.slice(1);
+}
+
+const rtcBrowserArgs = ["--disable-features=WebRtcHideLocalIpsWithMdns"];
+const syntheticMicrophoneArgs = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"];
+
+export async function openBrowserObjectBenchmark({ executablePath, traceDrain = false, loopbackWitness = false }) {
+  const fixture = await startObjectFixture(`
+    const cores = Promise.all([loadCore("/core.wasm"), loadCore("/core.wasm")]);
+    const describeIceFailure = ${describeIceFailure.toString()};
+    window.objectBenchmarkReady = async () => { await cores; };
+    window.sampleObjectBenchmark = async input => (${browserSample.toString()})(await cores, input);
+  `);
   let browser, closing, active = false;
   function close() {
     return closing ??= (async () => {
       try { await browser?.close(); }
-      finally {
-        if (server.listening) {
-          const closed = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-          server.closeAllConnections();
-          await closed;
-        }
-      }
+      finally { await fixture.close(); }
     })();
   }
 
   try {
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const args = ["--disable-features=WebRtcHideLocalIpsWithMdns"];
-    if (loopbackWitness) args.push("--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream");
+    const args = loopbackWitness ? [...rtcBrowserArgs, ...syntheticMicrophoneArgs] : rtcBrowserArgs;
     browser = await chromium.launch({ executablePath, headless: true, timeout: readyTimeoutMs,
       args });
-    const page = await browser.newPage();
-    const pageErrors = [];
-    page.on("pageerror", error => pageErrors.push(error.message));
-    const origin = `http://127.0.0.1:${server.address().port}`;
-    await page.goto(origin + "/", { timeout: readyTimeoutMs });
-    if (loopbackWitness) {
-      // Match the proven isolated Linux browser fixture. The fake mic grant
-      // permits host-candidate enumeration without a default route. Neither
-      // arm captures media or includes this setup in its timings.
-      const microphoneGranted = await bounded(page.evaluate(async () => {
-        const media = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const granted = media.getAudioTracks().length === 1;
-        for (const track of media.getTracks()) track.stop();
-        return granted;
-      }), readyTimeoutMs, "Synthetic microphone permission");
-      assert.equal(microphoneGranted, true, "Chrome did not grant the synthetic microphone");
-    }
-    await bounded(page.evaluate(() => window.objectBenchmarkReady()), readyTimeoutMs, "Browser WASM initialisation");
-    assert.deepEqual(pageErrors, []);
+    const { page, errors } = await prepareObjectPage(browser, fixture.origin, loopbackWitness);
     async function evaluateSample(name, input, deadlineMs) {
       assert.ok(!closing && !active, "Browser samples must run serially in the open fixture");
       active = true;
       try {
         const result = await bounded(page.evaluate(({ name, input }) => window[name](input), { name, input }),
           readyTimeoutMs + deadlineMs + 5_000, "Browser object sample");
-        assert.deepEqual(pageErrors, []);
+        assert.deepEqual(errors, []);
         return result;
       } catch (error) {
         await close().catch(() => {});
@@ -557,13 +599,8 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
         active = false;
       }
     }
-    function validateObject(bytesLength, sha256, deadlineMs) {
-      assert.ok(Number.isSafeInteger(bytesLength) && bytesLength > 0, "Invalid object size");
-      assert.match(sha256, /^[a-f0-9]{64}$/u);
-      assert.ok(Number.isInteger(deadlineMs) && deadlineMs > 0 && deadlineMs <= 60_000, "Invalid request deadline");
-    }
     return {
-      origin,
+      origin: fixture.origin,
       version: browser.version(),
       async sample(bytesLength, sha256, deadlineMs, { earlierRefill = false, rawDataChannel = false } = {}) {
         validateObject(bytesLength, sha256, deadlineMs);
@@ -576,8 +613,99 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
         return evaluateSample("sampleWebTransportBenchmark", { ...endpoint, bytesLength, sha256, deadlineMs, readyTimeoutMs }, deadlineMs);
       },
       async verifyWebTransportPin({ url, certSha256 }) {
-        const wrongHash = (certSha256.startsWith("0") ? "1" : "0") + certSha256.slice(1);
-        return evaluateSample("sampleWebTransportBenchmark", { url, certSha256: wrongHash, readyTimeoutMs, rejectPin: true }, 0);
+        return evaluateSample("sampleWebTransportBenchmark", { url, certSha256: wrongCertificateHash(certSha256), readyTimeoutMs, rejectPin: true }, 0);
+      },
+      close,
+    };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+}
+
+export async function openSplitBrowserObjectBenchmark({ executablePath, signal = new AbortController().signal }) {
+  assert.equal(process.platform, "linux", "Split browser object benchmark requires Linux network namespaces");
+  signal.throwIfAborted();
+  const fixture = await startObjectFixture(`
+    const core = loadCore("/core.wasm");
+    const createSeat = ${createSplitObjectSeat.toString()};
+    let seat;
+    window.objectBenchmarkReady = async () => { await core; };
+    window.splitObjectSeat = async (method, input) => {
+      if (method === "start") {
+        if (seat) throw new Error("The prior split browser seat was not closed");
+        seat = createSeat(await core, input);
+        return;
+      }
+      if (method === "close") {
+        try { seat?.close(); } finally { seat = null; }
+        return;
+      }
+      return seat[method](input);
+    };
+  `);
+  let room, closing, active = false, failed = false;
+  const close = () => closing ??= (async () => {
+    try { return await room?.close(); }
+    finally { await fixture.close(); }
+  })();
+
+  try {
+    room = await launchPeerEgressRoom({ executablePath, signal, loopbackUrls: [fixture.origin],
+      browserArgs: [...rtcBrowserArgs, ...syntheticMicrophoneArgs], symmetricDelay: true });
+    const seats = await Promise.allSettled(Object.entries(room.browsers).map(async ([role, browser]) =>
+      [role, await prepareObjectPage(browser, fixture.origin, true)]));
+    const failure = seats.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
+    const prepared = Object.fromEntries(seats.map(result => result.value));
+    const pages = Object.fromEntries(Object.entries(prepared).map(([name, { page }]) => [name, page]));
+    async function serial(operation) {
+      assert.ok(!closing && !active && !failed, "Split browser samples require an idle fixture without a fatal error");
+      signal.throwIfAborted();
+      active = true;
+      try {
+        const result = await operation();
+        for (const { errors } of Object.values(prepared)) assert.deepEqual(errors, []);
+        return result;
+      } catch (error) {
+        // The orchestrator closes the optional donor helper before removing
+        // the room. Reject further samples if a watchdog left work pending.
+        failed = true;
+        throw error;
+      } finally { active = false; }
+    }
+    function webTransport(endpoint, input) {
+      const url = new URL(endpoint.url);
+      assert.ok(url.protocol === "https:" && url.hostname === peerAddresses.donor && Number(url.port) > 1023 &&
+        url.pathname === "/object" && !url.username && !url.password && !url.search && !url.hash,
+        "Split WebTransport requires the expected private HTTPS donor endpoint");
+      assert.match(endpoint.certSha256, /^[a-f0-9]{64}$/u);
+      return serial(async () => {
+        try {
+          return await bounded(pages.audience.evaluate(args => window.sampleWebTransportBenchmark(args), {
+            ...endpoint, ...input, readyTimeoutMs,
+          }), readyTimeoutMs + (input.deadlineMs ?? 0) + 5_000, "Split browser WebTransport sample");
+        } catch (cause) {
+          const phase = input.rejectPin ? "webtransport-pin" : "webtransport";
+          throw Object.assign(new Error("Split browser WebTransport failed", { cause }), { phase });
+        }
+      });
+    }
+    return {
+      origin: fixture.origin,
+      room,
+      version: room.browserVersions.audience,
+      sample(bytesLength, sha256, deadlineMs, { rawDataChannel = false } = {}) {
+        validateObject(bytesLength, sha256, deadlineMs);
+        return serial(() => runSplitObjectSample(pages, { bytesLength, sha256, deadlineMs, rawDataChannel },
+          { addresses: peerAddresses, bounded, readyTimeoutMs }));
+      },
+      sampleWebTransport(endpoint, bytesLength, sha256, deadlineMs) {
+        validateObject(bytesLength, sha256, deadlineMs);
+        return webTransport(endpoint, { bytesLength, sha256, deadlineMs });
+      },
+      verifyWebTransportPin(endpoint) {
+        return webTransport(endpoint, { certSha256: wrongCertificateHash(endpoint.certSha256), rejectPin: true });
       },
       close,
     };

@@ -134,12 +134,16 @@ async function createNetwork(names, owned, signal) {
   }
 }
 
-function startSeat(namespace, options) {
+function namespaceCommand(namespace, executable, args) {
   const uid = process.getuid(), gid = process.getgid();
   assert.ok(uid > 0 && gid > 0, "Invoke this controller without sudo as the normal runner user");
-  const child = spawn("sudo", ["-n", "ip", "netns", "exec", namespace, "setpriv", "--reuid", String(uid), "--regid", String(gid),
-    "--init-groups", "--reset-env", "--no-new-privs", process.execPath, self, "--worker", JSON.stringify({ ...options, uid })],
-  { stdio: ["pipe", "pipe", "pipe"] });
+  return { file: "sudo", args: ["-n", "ip", "netns", "exec", namespace, "setpriv", "--reuid", String(uid), "--regid", String(gid),
+    "--init-groups", "--reset-env", "--no-new-privs", executable, ...args] };
+}
+
+function startSeat(namespace, options) {
+  const command = namespaceCommand(namespace, process.execPath, [self, "--worker", JSON.stringify({ ...options, uid: process.getuid() })]);
+  const child = spawn(command.file, command.args, { stdio: ["pipe", "pipe", "pipe"] });
   const lines = createInterface({ input: child.stdout });
   let stderr = "";
   child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-300); });
@@ -176,7 +180,7 @@ function loopbackPort(value) {
   return Number(url.port);
 }
 
-export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal }) {
+export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal, symmetricDelay = false }) {
   assert.equal(process.platform, "linux", "Linux network namespaces are required.");
   assert.ok(process.getuid() > 0, "Run the owned browser fixture as the normal runner user.");
   const ports = [...new Set(loopbackUrls.map(loopbackPort))];
@@ -184,8 +188,16 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
   const names = Object.fromEntries(Object.keys(peerAddresses).map(role => [role, `rs-browser-${token}-${role[0]}`]));
   const owned = [], hostProxies = [], controlProxies = [], seats = [], browsers = {}, namespaceInodes = {};
   const qdisc = fileURLToPath(new URL("./peer_egress_qdisc.py", import.meta.url));
+  const netem = fileURLToPath(new URL("./peer_link_delay.py", import.meta.url));
   const startSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-  let root, closing, donorInode;
+  const delayInodes = {};
+  let root, closing, donorInode, delayWork = Promise.resolve();
+
+  async function namespaceInode(name) {
+    const inode = (await sudo("stat", "-Lc", "%i", `/run/netns/${name}`)).trim();
+    assert.match(inode, /^[1-9][0-9]*$/u);
+    return inode;
+  }
 
   async function readQdisc(operation) {
     assert.ok(donorInode);
@@ -198,6 +210,66 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
       if (!failure) throw error;
       throw new Error(`Peer shaper ${operation} failed (${failure})`, { cause: error });
     }
+  }
+
+  async function readDelayLinks(operation, ms) {
+    const results = await Promise.allSettled(Object.entries(names).map(async ([role, name]) => {
+      const args = ["ip", "netns", "exec", name, "python3", "-B", netem, operation, name, delayInodes[role]];
+      if (ms !== undefined) args.push(String(ms));
+      return [role, JSON.parse(await sudo(...args))];
+    }));
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+    const profile = Object.fromEntries(results.map(result => result.value));
+    assert.equal(profile.donor.delayMs, profile.audience.delayMs, "The two fixture links used different delays.");
+    if (ms !== undefined) assert.equal(profile.donor.delayMs, ms, "The fixture link delay did not match the requested setting.");
+    return profile;
+  }
+
+  function takeDelaySlot(operation) {
+    assert.ok(!closing, "The delay fixture is closing.");
+    const pending = delayWork.then(() => {
+      signal.throwIfAborted();
+      return operation();
+    });
+    delayWork = pending.catch(() => {});
+    return pending;
+  }
+
+  async function udpRoundTrips() {
+    const budget = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+    const listener = namespaceCommand(names.audience, "python3", ["-B", netem, "udp-echo"]);
+    const child = spawn(listener.file, listener.args, { stdio: ["ignore", "pipe", "ignore"], signal: budget });
+    const lines = createInterface({ input: child.stdout });
+    const exited = new Promise(resolve => {
+      child.once("error", () => {});
+      child.once("close", resolve);
+    });
+    try {
+      const port = Number(await Promise.race([
+        once(lines, "line", { signal: budget }).then(([line]) => line),
+        exited.then(() => { throw new Error("The audience UDP echo exited before binding."); }),
+      ]));
+      assert.ok(Number.isInteger(port) && port > 1023 && port <= 65535, "Invalid fixture UDP echo port.");
+      const probe = namespaceCommand(names.donor, "python3", ["-B", netem, "udp-probe", String(port)]);
+      const { stdout } = await run(probe.file, probe.args, { signal: budget, timeout: 6000 });
+      const values = JSON.parse(stdout);
+      assert.ok(Array.isArray(values) && values.length === 3 && values.every(value => Number.isFinite(value) && value > 0),
+        "Invalid fixture UDP round-trip measurements.");
+      assert.equal(await exited, 0, "The UDP echo did not finish cleanly.");
+      return values;
+    } finally {
+      lines.close();
+      // The echo has its own socket timeout, including when no donor starts.
+      await exited;
+    }
+  }
+
+  function donorCommand(executable, args = []) {
+    assert.ok(!closing, "The delay fixture is closing.");
+    assert.ok(typeof executable === "string" && executable && !executable.startsWith("-") &&
+      Array.isArray(args) && args.every(arg => typeof arg === "string"), "Expected a fixture executable and arguments.");
+    return namespaceCommand(names.donor, executable, args);
   }
 
   async function teardown() {
@@ -233,16 +305,21 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     return { ok: workersClean && namespacesRemoved === owned.length && issues.length === 0, workersClean, workerExits, namespacesRemoved, issues };
   }
 
-  const close = () => closing ??= teardown();
+  const close = () => closing ??= symmetricDelay ? delayWork.then(teardown) : teardown();
   try {
     startSignal.throwIfAborted();
     root = await scope();
     assert.ok(Buffer.byteLength(join(root, "audience.sock")) < 104, "Unix-socket path exceeds system capacity.");
     await createNetwork(names, owned, startSignal);
-    donorInode = (await sudo("stat", "-Lc", "%i", `/run/netns/${names.donor}`)).trim();
-    assert.match(donorInode, /^[1-9][0-9]*$/u);
-    const profile = await readQdisc("apply");
-    assert.equal(profile.ok, true, "Could not install the calibrated donor link cap.");
+    donorInode = await namespaceInode(names.donor);
+    if (symmetricDelay) {
+      delayInodes.donor = donorInode;
+      delayInodes.audience = await namespaceInode(names.audience);
+      await readDelayLinks("apply", 0);
+    } else {
+      const profile = await readQdisc("apply");
+      assert.equal(profile.ok, true, "Could not install the calibrated donor link cap.");
+    }
     const routes = [];
     for (const [index, port] of ports.entries()) {
       const path = join(root, `${index}.sock`);
@@ -267,10 +344,19 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     const parent = String((await stat("/proc/self/ns/net", { bigint: true })).ino);
     assert.equal(new Set([parent, ...Object.values(namespaceInodes)]).size, 3, "Expected separate Chromium network namespaces.");
     assert.equal(namespaceInodes.donor, donorInode, "The donor browser missed its calibrated interface.");
+    if (symmetricDelay) assert.equal(namespaceInodes.audience, delayInodes.audience, "The audience browser missed its delayed interface.");
     const browserVersions = Object.fromEntries(Object.entries(browsers).map(([role, browser]) => [role, browser.version()]));
     assert.equal(new Set(Object.values(browserVersions)).size, 1, "The two seats used different Chrome builds.");
     return { browsers, browserVersions, namespaceInodes, close, packetSnapshot: () => packetSnapshot(names),
-      snapshot: async () => ({ qdisc: await readQdisc("readback") }) };
+      ...(symmetricDelay ? {
+        setDelay(ms) {
+          assert.ok(ms === 0 || ms === 12, "Expected 0 or 12 ms of fixture link delay.");
+          return takeDelaySlot(() => readDelayLinks("change", ms));
+        },
+        delaySnapshot: () => takeDelaySlot(() => readDelayLinks("readback")),
+        udpRoundTrips: () => takeDelaySlot(udpRoundTrips),
+        donorCommand,
+      } : { snapshot: async () => ({ qdisc: await readQdisc("readback") }) }) };
   } catch (error) {
     const result = await close();
     if (!result.ok) throw new Error(`${error.message} Owned Chrome fixture cleanup failed.`, { cause: error });

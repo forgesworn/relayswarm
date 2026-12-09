@@ -1,4 +1,4 @@
-// Serves deterministic fixture objects over loopback WebTransport and optional HTTP/2.
+// Serves deterministic fixture objects over loopback or an isolated WebTransport peer path.
 package main
 
 import (
@@ -43,7 +43,11 @@ const (
 	shutdownTimeout     = 3 * time.Second
 )
 
-var loopbackIP = net.IPv4(127, 0, 0, 1)
+var (
+	loopbackIP     = net.IPv4(127, 0, 0, 1)
+	donorSeatIP    = net.IPv4(192, 0, 2, 1)
+	audienceSeatIP = net.IPv4(192, 0, 2, 2)
+)
 
 type connectionKey struct{}
 type httpsConnectionKey struct{}
@@ -53,20 +57,27 @@ type connection struct {
 	used atomic.Bool
 }
 
-func run(origin string, originComparison bool) (runErr error) {
+func run(origin string, originComparison, peerSeat bool) (runErr error) {
+	if originComparison && peerSeat {
+		return errors.New("peer seat and HTTP/2 origin comparison are mutually exclusive")
+	}
 	if err := checkOrigin(origin); err != nil {
 		return err
 	}
 	if err := checkVersions(); err != nil {
 		return err
 	}
-	cert, err := makeCertificate()
-	if err != nil {
-		return fmt.Errorf("create ephemeral loopback certificate: %w", err)
+	localIP, remoteIP := loopbackIP, loopbackIP
+	if peerSeat {
+		localIP, remoteIP = donorSeatIP, audienceSeatIP
 	}
-	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: loopbackIP})
+	cert, err := makeCertificate(localIP)
 	if err != nil {
-		return fmt.Errorf("bind WebTransport loopback socket: %w", err)
+		return fmt.Errorf("create ephemeral fixture certificate: %w", err)
+	}
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP})
+	if err != nil {
+		return fmt.Errorf("bind WebTransport fixture socket: %w", err)
 	}
 	defer socket.Close()
 	timeout, maxStreams := sessionTimeout, 1
@@ -116,7 +127,7 @@ func run(origin string, originComparison bool) (runErr error) {
 			return
 		}
 		conn, ok := r.Context().Value(connectionKey{}).(*connection)
-		if !ok || !conn.isFreshLoopback() || !server.CheckOrigin(r) {
+		if !ok || !conn.isFreshPath(localIP, remoteIP) || !server.CheckOrigin(r) {
 			http.Error(w, "fixture connection or origin rejected", http.StatusForbidden)
 			return
 		}
@@ -250,19 +261,19 @@ func newHTTPSOrigin(config *tls.Config, authority, origin string, objects map[ui
 	}
 }
 
-func (c *connection) isFreshLoopback() bool {
+func (c *connection) isFreshPath(localIP, remoteIP net.IP) bool {
 	state := c.quic.ConnectionState()
 	if state.Version != quic.Version1 || state.Used0RTT || state.TLS.DidResume ||
 		!state.TLS.HandshakeComplete || state.TLS.NegotiatedProtocol != http3.NextProtoH3 {
 		return false
 	}
-	for _, addr := range []net.Addr{c.quic.LocalAddr(), c.quic.RemoteAddr()} {
-		endpoint, ok := addr.(*net.UDPAddr)
-		if !ok || !endpoint.IP.Equal(loopbackIP) {
-			return false
-		}
-	}
-	return true
+	return matchesUDPPath(c.quic.LocalAddr(), c.quic.RemoteAddr(), localIP, remoteIP)
+}
+
+func matchesUDPPath(local, remote net.Addr, localIP, remoteIP net.IP) bool {
+	from, remoteUDP := remote.(*net.UDPAddr)
+	to, localUDP := local.(*net.UDPAddr)
+	return localUDP && remoteUDP && to.IP.Equal(localIP) && from.IP.Equal(remoteIP)
 }
 
 func serve(session *webtransport.Session, objects map[uint32][]byte, timeout time.Duration, maxStreams int, originComparison bool) {
@@ -367,7 +378,7 @@ func checkVersions() error {
 	return nil
 }
 
-func makeCertificate() (tls.Certificate, error) {
+func makeCertificate(ip net.IP) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, err
@@ -385,7 +396,7 @@ func makeCertificate() (tls.Certificate, error) {
 		NotAfter:     now.Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{loopbackIP},
+		IPAddresses:  []net.IP{ip},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -396,12 +407,13 @@ func makeCertificate() (tls.Certificate, error) {
 
 func main() {
 	originComparison := flag.Bool("origin-comparison", false, "enable the HTTP/2 origin and bounded WebTransport reuse")
+	peerSeat := flag.Bool("peer-seat", false, "serve the isolated donor seat (192.0.2.1) for the audience seat (192.0.2.2)")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: webtransport-loopback [--origin-comparison] http://127.0.0.1:<fixture-port>")
+		fmt.Fprintln(os.Stderr, "usage: webtransport-loopback [--origin-comparison | --peer-seat] http://127.0.0.1:<fixture-port>")
 		os.Exit(1)
 	}
-	if err := run(flag.Arg(0), *originComparison); err != nil {
+	if err := run(flag.Arg(0), *originComparison, *peerSeat); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
