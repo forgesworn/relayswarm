@@ -1301,8 +1301,8 @@ test("late, aborted and destroyed peer loads never emit a delivery observation",
 function virtualClock(t, fraction = 0) {
   const realSetTimeout = setTimeout;
   // Integer by default; a fraction deliberately exercises shell rounding.
-  let clock = Math.ceil(performance.now()) + fraction;
-  t.mock.method(performance, "now", () => clock);
+  let clock = Math.ceil(performance.now()) + fraction, performanceOffset = 0;
+  t.mock.method(performance, "now", () => clock + performanceOffset);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const step = async () => { await new Promise((resolve) => realSetTimeout(resolve, 1)); clock += 1; t.mock.timers.tick(1); };
   const advanceUntil = async (predicate, limitMs) => {
@@ -1319,7 +1319,8 @@ function virtualClock(t, fraction = 0) {
     if (outcome.error) throw outcome.error;
     return outcome.value;
   };
-  return { now: () => clock, step, advance, advanceUntil, settle, restore: () => { t.mock.timers.reset(); t.mock.restoreAll(); } };
+  return { now: () => clock, setPerformanceOffset: (offset) => { performanceOffset = offset; },
+    step, advance, advanceUntil, settle, restore: () => { t.mock.timers.reset(); t.mock.restoreAll(); } };
 }
 
 test("a peer request is skipped for origin when the time left is below the fastest completed transfer", async () => {
@@ -12789,10 +12790,10 @@ for (const untrained of [false, true]) test('buffered mixed verifies a pre-cap '
 
 for (const engine of ['main', 'worker']) for (const offset of [-0.25, 0.25]) test(
   `buffered mixed ${engine} follow-up WANT ${offset < 0 ? 'before' : 'after'} the floored peer deadline`, async t => {
+  const realNow = performance.now;
   const bridge = engine === 'worker' ? transferWorkerFixture(t) : null, clock = virtualClock(t, 0.5);
-  let f, shift = 0, boundary = null;
+  let f, boundary = null;
   try {
-    t.mock.method(performance, 'now', () => clock.now() + shift);
     f = await bufferedMixedFixture(t, clock, { originDelayMs: bridge ? 3000 : 1500,
       swarmOptions: bridge ? { transferWorkerUrl: 'https://worker.example/transfer.js', WorkerImpl: bridge.WorkerImpl } : {} });
     const channel = f.channels[0], before = f.swarm.metrics(), wholeBefore = f.wholeLoads.length;
@@ -12813,8 +12814,9 @@ for (const engine of ['main', 'worker']) for (const offset of [-0.25, 0.25]) tes
       assert(state.verified > 0);
       assert(state.commands.some(command => command.t === 'request'), 'actual Core work includes a follow-up WANT');
       boundary = timing;
-      shift = boundary.floor + offset - clock.now();
+      const shift = boundary.floor + offset - clock.now();
       assert(shift > 0);
+      clock.setPerformanceOffset(shift);
       assert.equal(performance.now(), boundary.floor + offset);
       assert(performance.now() < boundary.limit);
     };
@@ -12859,7 +12861,11 @@ for (const engine of ['main', 'worker']) for (const offset of [-0.25, 0.25]) tes
     const finished = f.swarm.trace().rows.find(row => row.k === 'xferFinish' && row.load === boundary.entry.load);
     assert(finished.recoveryRemainingMs > 0, 'the original recovery reserve survives the peer boundary');
     assert.equal(wantedAt.length, offset < 0 ? 2 : 1, 'recovery cannot issue more WANTs');
-  } finally { if (f) await clock.settle(f.close()); clock.restore(); }
+  } finally {
+    try { if (f) await clock.settle(f.close()); }
+    finally { clock.restore(); }
+    assert.equal(performance.now, realNow, 'the fractional fixture restores the performance clock');
+  }
 });
 
 for (const headroomMs of [10000, 14000]) test('buffered mixed discards physical peer completion after its cap while keeping source recovery (' + headroomMs + 'ms buffered)', async t => {
