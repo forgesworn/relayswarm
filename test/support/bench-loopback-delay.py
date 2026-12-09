@@ -11,6 +11,7 @@ test/support/webtransport-loopback Go helper. Run on an isolated Linux runner:
 
 For the Chrome-only 32/96 KiB refill comparison use --compare-chrome-drain
 in place of --webtransport-binary and run --trace-chrome-drain separately.
+Use --compare-chrome-raw-datachannel to compare the two 32 KiB implementations.
 
 The baseline also uses netem, with zero delay. The other profile adds 12 ms
 at each loopback egress. Exit 1 means invalid evidence or incomplete cleanup.
@@ -37,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SIZES = (200_000, 670_000, 6 * 1024 * 1024)
 ARMS = ("chromeWebRtc", "chromeWebTransport")
 REFILL_THRESHOLDS = {"chromeWebRtc": 32 * 1024, "chromeEarlierRefill": 96 * 1024}
+RAW_THRESHOLDS = {"chromeWebRtc": 32 * 1024, "chromeRawDataChannel": 32 * 1024}
 PROFILE = (0, 12, 12, 0)
 PRIVATE_ADDRESS = "192.0.2.1"
 ISOLATED_PATH = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -111,14 +113,20 @@ def arm_order(samples, arms):
             for arm in (arms if trial % 2 else arms[::-1])]
 
 
-def check_refill_samples(report, trace):
+def check_datachannel_samples(report, thresholds, trace):
     if report.get("chromeDrainTrace") is not trace or any(
             arm in report for arm in ("chromeWebTransport", "hyperDht", "nativeQuic")):
-        raise RuntimeError("Invalid Chrome refill comparison or trace mode")
+        raise RuntimeError("Invalid Chrome DataChannel comparison or trace mode")
+    if "chromeRawDataChannel" in thresholds:
+        profile = report["chromeRawDataChannel"]
+        expected = {"chunkBytes": 16 * 1024, "highWaterBytes": 128 * 1024,
+                    "lowThresholdBytes": 32 * 1024, "order": "alternating", "ordered": True, "reliable": True}
+        if any(profile.get(key) != value for key, value in expected.items()):
+            raise RuntimeError("Invalid raw DataChannel control profile")
     for row in report["loopbackSamples"]:
         arm, sample = row["arm"], row["sample"]
-        threshold = REFILL_THRESHOLDS[arm]
-        if sample["senderLowThresholdBytes"] != threshold or ("drainTrace" in sample) != trace:
+        threshold = thresholds[arm]
+        if sample["senderLowThresholdBytes"] != threshold or ("drainTrace" in sample) != bool(trace):
             raise RuntimeError(f"Invalid threshold or trace presence in {arm} sample")
         if trace:
             drain = sample["drainTrace"]
@@ -130,20 +138,21 @@ def check_refill_samples(report, trace):
                 raise RuntimeError(f"Inconsistent drain and transfer observations in {arm} sample")
 
 
-def compare(runs, samples, refill_trace=None):
+def compare(runs, samples, thresholds=None, trace=None):
     if tuple(run["delayMs"] for run in runs) != PROFILE:
         raise RuntimeError("Incomplete or misordered delay profiles")
-    expected_order = arm_order(samples, ARMS if refill_trace is None else tuple(REFILL_THRESHOLDS))
+    expected_order = arm_order(samples, ARMS if thresholds is None else tuple(thresholds))
     first = None
     for index, run in enumerate(runs):
         report = run["report"]
         if (report["deadlineMs"] != 3000 or report["syntheticMicrophoneGranted"] is not True
                 or [(row["size"], row["trial"], row["arm"]) for row in report["loopbackSamples"]] != expected_order):
             raise RuntimeError(f"Invalid time budget, synthetic browser setup or arm order in run {index + 1}")
-        if refill_trace is not None:
-            check_refill_samples(report, refill_trace)
-        helper = report["chromeWebTransport"] if refill_trace is None else None
-        identity = [report["chrome"], report["node"], helper, [(row["size"], row["sha256"]) for row in report["measurements"]]]
+        if thresholds is not None:
+            check_datachannel_samples(report, thresholds, trace)
+        helper = report["chromeWebTransport"] if thresholds is None else None
+        identity = [report["chrome"], report["node"], helper, report.get("chromeRawDataChannel"),
+                    [(row["size"], row["sha256"]) for row in report["measurements"]]]
         if first is not None and identity != first:
             raise RuntimeError("Browser, helper or object identity changed between profiles")
         first = identity
@@ -203,6 +212,7 @@ def main():
     comparison = parser.add_mutually_exclusive_group(required=True)
     comparison.add_argument("--webtransport-binary")
     comparison.add_argument("--compare-chrome-drain", action="store_true")
+    comparison.add_argument("--compare-chrome-raw-datachannel", action="store_true")
     parser.add_argument("--trace-chrome-drain", action="store_true")
     parser.add_argument("--samples", type=int, choices=(2, 4, 6), default=2)
     args = parser.parse_args()
@@ -224,11 +234,17 @@ def main():
     name = f"rs-object-{secrets.token_hex(6)}"
     receipt = {"v": 1, "scope": "Comparison of local Chrome implementations with synthetic verified objects",
                "profileDelayPerPacketMs": PROFILE, "runs": [], "failures": [], "cleanup": {"namespaceRemoved": False}}
+    thresholds, trace = None, None
     if args.compare_chrome_drain:
+        thresholds, trace = REFILL_THRESHOLDS, args.trace_chrome_drain
         mode_args = ["--compare-chrome-drain"]
-        if args.trace_chrome_drain:
+        if trace:
             mode_args.append("--trace-chrome-drain")
-        receipt["chromeDrainTrace"] = args.trace_chrome_drain
+        receipt["chromeDrainTrace"] = trace
+    elif args.compare_chrome_raw_datachannel:
+        thresholds = RAW_THRESHOLDS
+        mode_args = ["--compare-chrome-raw-datachannel"]
+        receipt["chromeRawDataChannel"] = True
     else:
         helper, = helpers
         with helper.open("rb") as binary:
@@ -288,7 +304,7 @@ def main():
                     raise RuntimeError("Browser comparison failed: " + result.stderr.strip()[-2000:])
             if namespace_pids(name):
                 raise RuntimeError("Final profile left processes in the namespace")
-        receipt["comparison"] = compare(receipt["runs"], args.samples, args.trace_chrome_drain if args.compare_chrome_drain else None)
+        receipt["comparison"] = compare(receipt["runs"], args.samples, thresholds, trace)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         receipt["failures"].append(str(error))
     finally:

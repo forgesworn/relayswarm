@@ -14,13 +14,17 @@ on:
         description: Compare Chrome WebRTC refill thresholds with fixed Linux loopback delay
         type: boolean
         default: false
+      chromeRawDataChannelDelay:
+        description: Compare WASM PeerLink and the raw DataChannel control with fixed Linux loopback delay
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   native-realtime:
-    if: ${{ !inputs.objectTransportDelay && !inputs.chromeRefillDelay }}
+    if: ${{ !inputs.objectTransportDelay && !inputs.chromeRefillDelay && !inputs.chromeRawDataChannelDelay }}
     name: Native realtime (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -111,8 +115,8 @@ jobs:
           retention-days: 14
 
   chrome-refill-delay:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.chromeRefillDelay && github.ref_type == 'branch' && github.repository == 'forgesworn/RelaySwarm' }}
-    name: Chrome WebRTC refill thresholds with fixed Linux loopback delay
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.chromeRefillDelay || inputs.chromeRawDataChannelDelay) && github.ref_type == 'branch' && github.repository == 'forgesworn/RelaySwarm' }}
+    name: Chrome WebRTC controls with fixed Linux loopback delay
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -126,22 +130,38 @@ jobs:
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
       - name: Compare verified request times without tracing
+        if: ${{ inputs.chromeRefillDelay }}
         run: |
           sudo -n python3 -B test/support/bench-loopback-delay.py \
             --node "$(command -v node)" --chrome /opt/google/chrome/chrome \
             --compare-chrome-drain --samples 6 > "$RUNNER_TEMP/chrome-refill-timing.json"
       - name: Record refill and delivery diagnostics in a separate comparison
+        if: ${{ inputs.chromeRefillDelay }}
         run: |
           sudo -n python3 -B test/support/bench-loopback-delay.py \
             --node "$(command -v node)" --chrome /opt/google/chrome/chrome \
             --compare-chrome-drain --trace-chrome-drain --samples 2 > "$RUNNER_TEMP/chrome-refill-trace.json"
       - name: Retain timing, drain, route and qdisc evidence
-        if: ${{ always() }}
+        if: ${{ always() && inputs.chromeRefillDelay }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: chrome-refill-loopback-delay
           path: |
             ${{ runner.temp }}/chrome-refill-timing.json
             ${{ runner.temp }}/chrome-refill-trace.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Compare WASM and the raw DataChannel control
+        if: ${{ inputs.chromeRawDataChannelDelay }}
+        run: |
+          sudo -n python3 -B test/support/bench-loopback-delay.py \
+            --node "$(command -v node)" --chrome /opt/google/chrome/chrome \
+            --compare-chrome-raw-datachannel --samples 6 > "$RUNNER_TEMP/chrome-raw-datachannel.json"
+      - name: Retain timing, route and qdisc evidence for the DataChannel control
+        if: ${{ always() && inputs.chromeRawDataChannelDelay }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: chrome-raw-datachannel-loopback-delay
+          path: ${{ runner.temp }}/chrome-raw-datachannel.json
           if-no-files-found: warn
           retention-days: 14

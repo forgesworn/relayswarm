@@ -109,6 +109,34 @@ during the transfer and credited zero bytes. The trace cannot identify why
 Chrome's native queue stayed above its low threshold. A separate 55 ms
 control delivered 1,835,008 B and also credited zero bytes.
 
+### Chrome DataChannel control
+
+Run `node scripts/bench-loopback-object.mjs --compare-chrome-raw-datachannel --samples 30`
+to alternate the committed WASM PeerLink with a minimal JavaScript sender and
+receiver on the same Chrome WebRTC path. Both use ordered, reliable channels,
+fresh connections, the same synthetic objects, 16 KiB chunks and 128/32 KiB
+send-buffer thresholds. The measured request includes independent SHA-256
+verification. An incomplete or late object earns zero verified bytes.
+
+On 9 December 2026, exact `47d313c` used Chrome 158.0.8127.108 and Node
+24.21.0 on an Apple M1. Each arm made 30 attempts per size, alternating which
+arm started each pair. The deadline was 3,000 ms from the object request
+on each open channel.
+
+| Object | On time, WASM / control | Median successful request, WASM / control | p90 successful request, WASM / control |
+|---|---:|---:|---:|
+| 200,000 B | 30 / 30 | 13.3 / 13.2 ms | 18.4 / 17.6 ms |
+| 670,000 B | 30 / 29 | 32.1 / 36.8 ms | 44.1 / 48.9 ms |
+| 6 MiB | 29 / 28 | 336.8 / 327.7 ms | 408.3 / 403.5 ms |
+
+In the 6 MiB misses, the WASM arm received 4,767,744 B and the control
+received 5,210,112 B and 4,390,912 B. The control's 670,000 B miss stopped
+before its sender observed the request. In a separate 1 ms deadline check,
+all 12 attempts credited zero bytes. The control preserves the normal
+request, metadata and EOF geometry with a smaller test-only receive path.
+This same-renderer run measures two implementations over Chrome WebRTC.
+Comparative behaviour under fixed delay, loss and separate hosts remains open.
+
 ### Chrome low-buffer threshold comparison
 
 Run `node scripts/bench-loopback-object.mjs --compare-chrome-drain --samples 30`

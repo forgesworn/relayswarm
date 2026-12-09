@@ -43,8 +43,8 @@ assert(!(compareChromeDrain && (values["quic-binary"] || compareWebTransport)), 
 assert(!(compareWebTransport && values["quic-binary"]), "--webtransport-binary compares the two Chrome transports only");
 assert(!compareRawDataChannel || !(compareChromeDrain || traceChromeDrain || compareWebTransport || values["quic-binary"]),
   "--compare-chrome-raw-datachannel compares Chrome WASM and raw DataChannel only");
-assert(!loopbackWitness || process.platform === "linux" && (compareWebTransport || compareChromeDrain),
-  "--linux-loopback-witness requires Linux and either the WebTransport or Chrome refill comparison");
+assert(!loopbackWitness || process.platform === "linux" && (compareWebTransport || compareChromeDrain || compareRawDataChannel),
+  "--linux-loopback-witness requires Linux and a Chrome-only comparison");
 const require = createRequire(import.meta.url);
 const localAddresses = new Set(Object.values(networkInterfaces()).flat().map(({ address }) => address));
 const sizes = [200_000, 670_000, 6 * 1024 * 1024];
