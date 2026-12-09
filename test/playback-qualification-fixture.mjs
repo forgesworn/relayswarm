@@ -15,7 +15,7 @@ const renditions = [
   { name: "uhd", width: 3840, height: 2160, bitrate: 25000000 },
 ];
 
-function encode({ name, width, height, bitrate }, durationSeconds) {
+function encode({ width, height, bitrate }, durationSeconds) {
   const keyInterval = String(frameRate * segmentSeconds);
   return ["-hide_banner", "-loglevel", "error",
     "-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=${frameRate}`,
@@ -23,9 +23,21 @@ function encode({ name, width, height, bitrate }, durationSeconds) {
     "-t", String(durationSeconds), "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
     "-b:v", String(bitrate), "-minrate", String(bitrate), "-maxrate", String(bitrate), "-bufsize", String(bitrate * 2),
     "-x264-params", "nal-hrd=cbr:force-cfr=1", "-g", keyInterval, "-sc_threshold", "0",
-    "-c:a", "aac", "-b:a", "96000", "-f", "hls", "-hls_time", String(segmentSeconds),
+    "-c:a", "aac", "-b:a", "96000"];
+}
+
+function encodeHls(rendition, durationSeconds) {
+  const { name } = rendition;
+  return [...encode(rendition, durationSeconds), "-f", "hls", "-hls_time", String(segmentSeconds),
     "-hls_playlist_type", "vod", "-hls_flags", "independent_segments",
     "-hls_segment_filename", `${name}/segment-%05d.ts`, `${name}/index.m3u8`];
+}
+
+// A seekable intermediate supplies codec configuration before FLV media tags.
+export function encodeUhdPlaybackQualificationMp4({ ffmpegPath, output, durationSeconds, maxBytes, signal }) {
+  const uhd = renditions.find(({ name }) => name === "uhd");
+  return run(ffmpegPath, [...encode(uhd, durationSeconds), "-nostdin", "-n",
+    "-fs", String(maxBytes), "-f", "mp4", output], { signal, timeout: 180_000 });
 }
 
 export function fixturePlaylistSegments(playlist) {
@@ -71,7 +83,7 @@ export async function createPlaybackQualificationFixture({ durationSeconds = 48,
     for (const [level, rendition] of renditions.entries()) {
       const { name } = rendition;
       await mkdir(join(directory, name));
-      await run(ffmpeg, encode(rendition, durationSeconds), { cwd: directory, signal, timeout: encodeTimeout });
+      await run(ffmpeg, encodeHls(rendition, durationSeconds), { cwd: directory, signal, timeout: encodeTimeout });
       const playlistPath = join(directory, name, "index.m3u8");
       const playlist = await readFile(playlistPath, "utf8");
       const segments = fixturePlaylistSegments(playlist);

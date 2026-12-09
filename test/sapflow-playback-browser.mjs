@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,6 +19,8 @@ import { measureHttp } from "./support/playback-http-body.mjs";
 
 const senderOutageMs = 3900;
 const donorUploadLimit = 1_250_000;
+const MiB = 1024 * 1024;
+const maxSegmentBytes = 8 * MiB;
 const hash = value => createHash("sha256").update(value).digest("hex");
 const epoch = () => performance.timeOrigin + performance.now();
 const { values } = parseArgs({ options: {
@@ -27,12 +30,20 @@ const { values } = parseArgs({ options: {
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
   "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" }, "origin-startup-pages": { type: "string" },
   sustained: { type: "boolean" }, "transmux-worker": { type: "string" },
-  "browser-processes": { type: "string" },
+  "browser-processes": { type: "string" }, "uhd-measured-probe": { type: "string" }, "input-sha256": { type: "string" },
 } });
+const measuredProbe = values["uhd-measured-probe"];
+const uhd = measuredProbe === undefined ? null : {
+  setting: measuredProbe, resolution: "3840x2160", segmentSeconds: 2, inputSeconds: 64, prerollSegments: 8,
+  targetSeconds: { donor: 8, audience: 11 }, forwardBufferSeconds: { donor: [20, 30], audience: [6, 6] },
+  audienceOriginPacing: { path: "/media/*.mp4", latencyMs: 10, downloadBytesPerSecond: 3_700_000 },
+  minSegmentBytes: 1.5 * MiB, maxSegmentBytes, traceCapacity: 32768, donorUploadLimit,
+};
 const sustained = values.sustained === true;
 const observationMs = sustained ? 300_000 : 30_000;
-const fixtureSha = sustained ? "fb1a427a95400ddb0ec0efa0d68de0325c4cec253fdcc368c72388da2f650842" :
+const fixtureSha = uhd ? values["input-sha256"] : sustained ? "fb1a427a95400ddb0ec0efa0d68de0325c4cec253fdcc368c72388da2f650842" :
   "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
+const segmentSeconds = uhd?.segmentSeconds ?? 1;
 const referenceFfmpeg = values["reference-ffmpeg"];
 const required = referenceFfmpeg === undefined ? ["sapflow", "rtmp-publish", "input", "chrome"] : ["reference-ffmpeg", "input", "chrome"];
 for (const flag of required) assert.ok(values[flag], `--${flag} is required`);
@@ -41,7 +52,12 @@ const startupPages = values["origin-startup-pages"];
 const packetProbe = values["packet-probe"];
 const transmuxWorker = values["transmux-worker"];
 const browserProcesses = values["browser-processes"];
-const measureStartup = startupPages !== undefined || sustained;
+const measureStartup = startupPages !== undefined || sustained || Boolean(uhd);
+assert.ok(!uhd || ["off", "on"].includes(measuredProbe), "--uhd-measured-probe must be off or on");
+assert.ok(uhd ? /^[a-f0-9]{64}$/u.test(fixtureSha) && packetProbe : values["input-sha256"] === undefined,
+  "The measured UHD profile requires --input-sha256 and --packet-probe");
+assert.ok(!uhd || (!sustained && startupPages === undefined && receiverLiveSync === undefined && !values["restart-sender"]),
+  "The measured UHD profile fixes the steady-playback window and viewer targets");
 assert.ok(receiverLiveSync === undefined || ["8", "11"].includes(receiverLiveSync), "--receiver-live-sync must be 8 or 11");
 assert.ok(receiverLiveSync === undefined || !values["restart-sender"], "Compare audience lag in steady playback");
 assert.ok(startupPages === undefined || ["1", "4"].includes(startupPages), "--origin-startup-pages must be 1 or 4");
@@ -54,10 +70,10 @@ assert.ok(browserProcesses === undefined || (startupPages === "4" && transmuxWor
   "Use --browser-processes shared or separate with four origin-only viewers, the worker enabled and packet probing");
 assert.ok(!sustained || (startupPages === undefined && receiverLiveSync === undefined && !values["restart-sender"]),
   "The sustained test compares steady peer-first and origin-only playback at the same receiver target");
-assert.ok(referenceFfmpeg === undefined || ((startupPages !== undefined || sustained) && !values.sapflow && !values["rtmp-publish"]),
-  "Use --reference-ffmpeg for origin-only startup or sustained playback with a single packager");
+assert.ok(referenceFfmpeg === undefined || ((startupPages !== undefined || sustained || uhd) && !values.sapflow && !values["rtmp-publish"]),
+  "Use --reference-ffmpeg for origin-only startup, sustained playback, or measured UHD with a single packager");
 assert.ok(packetProbe === undefined || (packetProbe && measureStartup),
-  "Packet probing requires --origin-startup-pages or --sustained");
+  "Packet probing requires --origin-startup-pages, --sustained, or --uhd-measured-probe");
 await mkdir(dirname(values.receipt), { recursive: true });
 const receiptFile = await open(values.receipt, "wx", 0o600);
 const interruption = new AbortController();
@@ -65,6 +81,50 @@ const interrupt = () => interruption.abort(new Error("Sapflow playback interrupt
 process.once("SIGINT", interrupt);
 process.once("SIGTERM", interrupt);
 const pause = ms => sleep(ms, undefined, { signal: interruption.signal });
+
+async function inspectUhdInput(input, probe, profile, evidence) {
+  const limit = profile.inputSeconds / profile.segmentSeconds * profile.maxSegmentBytes;
+  const digest = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of createReadStream(input, { signal: interruption.signal })) {
+    bytes += chunk.length;
+    assert.ok(bytes <= limit, "The shared UHD FLV exceeded its input bound");
+    digest.update(chunk);
+  }
+  evidence.fixtureSha256 = digest.digest("hex");
+  assert.equal(evidence.fixtureSha256, fixtureSha, "The shared UHD FLV did not match --input-sha256");
+  const output = execFileSync(resolve(probe), ["-v", "error", "-show_packets", "-show_data_hash", "sha256", "-show_streams", "-show_format",
+    "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,width,height:packet=stream_index,dts_time,flags,data_hash,size",
+    "-of", "json", resolve(input)], { encoding: "utf8", timeout: 20_000, maxBuffer: 4 * MiB });
+  const { format, streams, packets } = JSON.parse(output);
+  const durationSeconds = Number(format?.duration);
+  const video = streams.find(stream => stream.codec_type === "video"), audio = streams.find(stream => stream.codec_type === "audio");
+  assert.ok(format?.format_name === "flv" && Math.abs(durationSeconds - profile.inputSeconds) <= 0.25 &&
+    streams.length === 2 && video?.codec_name === "h264" && `${video.width}x${video.height}` === profile.resolution && audio?.codec_name === "aac",
+  "Expected the fixed-duration UHD H.264/AAC FLV");
+  const keyframes = new Map(), lastDts = new Map();
+  let videoPackets = 0, audioPackets = 0, previousKeyframe, peakMediaTagBytes = 0;
+  for (const packet of packets) {
+    const isVideo = packet.stream_index === video.index, dtsSeconds = Number(packet.dts_time);
+    const tagBytes = Number(packet.size) + (isVideo ? 5 : 2);
+    assert.ok(Number.isFinite(dtsSeconds) && dtsSeconds >= (lastDts.get(packet.stream_index) ?? 0) &&
+      Number.isSafeInteger(tagBytes) && tagBytes > (isVideo ? 5 : 2) && tagBytes <= 4 * MiB,
+    "UHD input has invalid DTS or an oversized RTMP media tag");
+    lastDts.set(packet.stream_index, dtsSeconds);
+    peakMediaTagBytes = Math.max(peakMediaTagBytes, tagBytes);
+    if (!isVideo) { audioPackets++; continue; }
+    const index = videoPackets++;
+    if (!packet.flags?.includes("K")) continue;
+    const sha256 = /^SHA256:([a-f0-9]{64})$/iu.exec(packet.data_hash)?.[1].toLowerCase();
+    assert.ok(sha256 && !keyframes.has(sha256) && (previousKeyframe === undefined ? index === 0 && dtsSeconds <= 0.25 :
+      Math.abs(dtsSeconds - previousKeyframe - profile.segmentSeconds) <= 0.01), "UHD input needs distinct key packets on the two-second cadence");
+    keyframes.set(sha256, { index, dtsSeconds, sha256 });
+    previousKeyframe = dtsSeconds;
+  }
+  assert.ok(audioPackets > 0 && keyframes.size === profile.inputSeconds / profile.segmentSeconds, "Unexpected UHD source packet inventory");
+  evidence.uhdMeasuredProbe.source = { bytes, durationSeconds, videoPackets, audioPackets, keyframes: keyframes.size, peakMediaTagBytes };
+  return keyframes;
+}
 
 async function loopbackPorts() {
   const sockets = [createServer(), createServer()];
@@ -118,7 +178,8 @@ async function readOrigin(origin, name, maxBytes, { optional = false } = {}) {
 }
 
 function referenceReader(directory) {
-  const master = Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nstream.m3u8\n");
+  const bandwidth = uhd ? Math.ceil(uhd.maxSegmentBytes * 8 / uhd.segmentSeconds) : 2_500_000;
+  const master = Buffer.from(`#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${uhd?.resolution ?? "1280x720"}\nstream.m3u8\n`);
   return async (name, maxBytes, { optional = false } = {}) => {
     const bytes = await readFile(join(directory, name === "index.m3u8" ? "stream.m3u8" : name)).catch(error => {
       if (optional && error.code === "ENOENT") return null;
@@ -139,18 +200,19 @@ function referenceReader(directory) {
     const mapTag = /^#EXT-X-MAP:[^\n]+\n/mu;
     assert.match(playlist, mapTag);
     return Buffer.from(playlist.replace(sequenceTag, `#EXT-X-MEDIA-SEQUENCE:${7 - gaps}`)
-      .replace(mapTag, tag => tag + "#EXT-X-GAP\n#EXTINF:1.000000,\ngap.mp4\n".repeat(gaps)));
+      .replace(mapTag, tag => tag + `#EXT-X-GAP\n#EXTINF:${segmentSeconds.toFixed(6)},\ngap.mp4\n`.repeat(gaps)));
   };
 }
 
-async function bindFirstVideoPackets(receipt, directory, probe) {
+async function bindFirstVideoPackets(receipt, directory, probe, sourceKeyframes) {
   const initialisations = receipt.media.objects.filter(object => object[1] === null);
   assert.equal(initialisations.length, 1, "The startup media must have one initialisation");
   const init = await readFile(join(directory, initialisations[0][4].slice(7)));
   receipt.packetProbeSha256 = hash(await readFile(probe));
   const packets = new Map();
   const viewers = receipt.rooms.flatMap(room => room.viewers);
-  for (const { firstRenderedFragment: fragment } of viewers) {
+  const fragments = viewers.flatMap(viewer => sourceKeyframes ? [viewer.firstAcceptedFragment, viewer.firstRenderedFragment] : [viewer.firstRenderedFragment]);
+  for (const fragment of fragments) {
     if (!fragment?.sha256) continue;
     if (!packets.has(fragment.path)) {
       const media = await readFile(join(directory, fragment.path.slice(7)));
@@ -162,12 +224,18 @@ async function bindFirstVideoPackets(receipt, directory, probe) {
       packets.set(fragment.path, first.data_hash.slice(7).toLowerCase());
     }
     fragment.firstVideoPacketSha256 = packets.get(fragment.path);
+    if (sourceKeyframes) {
+      fragment.sourcePacket = sourceKeyframes.get(fragment.firstVideoPacketSha256) ?? null;
+    }
   }
 }
 
 function mirror(readPublication, directory, checkProcesses) {
   const init = /^[a-f0-9]{12}_init[0-9]*\.mp4$/u, segment = /^[a-f0-9]{12}_seg[0-9]+\.mp4$/u;
   const objectIdsByPath = new Map(), objectIdsByFragment = new Map(), media = { objects: [] };
+  const publications = [];
+  const maxObjects = uhd ? uhd.inputSeconds / uhd.segmentSeconds + 1 : sustained ? 360 : 100;
+  const maxBytes = uhd ? (maxObjects - 1) * maxSegmentBytes + MiB : 64 * MiB;
   const digest = path => media.objects[objectIdsByPath.get(path)]?.[3] ?? null;
   let lastSequence = -1, discontinuity = 0, lastAsset, segments = 0, playlistPolls = 0, totalBytes = 0, masterBytes, failure, stopped = false;
   async function publish(name, bytes) {
@@ -192,22 +260,34 @@ function mirror(readPublication, directory, checkProcesses) {
         assert.ok(nextSequence >= lastSequence, "Live publication sequence regressed");
         if (nextSequence > lastSequence) {
           const recordsByPath = new Map(completed.map(record => [record.path, record]));
+          const newPublications = [];
+          const durations = uhd && [...text.matchAll(/^#EXTINF:(\d+(?:\.\d+)?),/gmu)].map(match => Number(match[1]));
+          assert.ok(!uhd || durations.length === records.length, "UHD playlist durations lost their media identities");
           for (const path of assets) {
             const name = path.slice(7);
             if (name === "gap.mp4" || objectIdsByPath.has(path)) continue;
             assert.ok(init.test(name) || segment.test(name), `Unexpected live media object ${name}`);
-            const bytes = await readPublication(name, 8 * 1024 * 1024);
+            const record = recordsByPath.get(path);
+            const bytes = await readPublication(name, uhd && !record ? MiB : maxSegmentBytes);
             totalBytes += bytes.length;
-            assert.ok(media.objects.length < (sustained ? 360 : 100) && totalBytes <= 64 * 1024 * 1024,
-              "Live test media exceeded its bounds");
+            assert.ok(media.objects.length < maxObjects && totalBytes <= maxBytes, "Live test media exceeded its bounds");
             await publish(name, bytes);
-            const id = media.objects.length, record = recordsByPath.get(path);
+            const id = media.objects.length;
             media.objects.push([record?.level ?? null, record?.sequence ?? null, bytes.length, hash(bytes), path, record?.discontinuity ?? null]);
             objectIdsByPath.set(path, id);
             if (record) objectIdsByFragment.set(JSON.stringify([record.playlist, record.level, record.sequence, record.discontinuity]), id);
+            if (uhd && record) {
+              const durationSeconds = durations[records.indexOf(record)];
+              assert.ok(record.rangeStart === null && record.rangeEnd === null && !record.encryption && record.map &&
+                bytes.length >= uhd.minSegmentBytes && Math.abs(durationSeconds - uhd.segmentSeconds) <= 0.1,
+              `Expected a whole two-second UHD fMP4 object at sequence ${record.sequence}`);
+              newPublications.push({ id, sequence: record.sequence, durationSeconds });
+            }
           }
           await publish("stream.m3u8", playlist);
           if (!masterBytes?.equals(master)) await publish("index.m3u8", master);
+          const publishedEpochMs = epoch();
+          for (const object of newPublications) publications.push({ ...object, publishedEpochMs });
           masterBytes = master;
           lastSequence = nextSequence;
           discontinuity = last.discontinuity;
@@ -221,12 +301,12 @@ function mirror(readPublication, directory, checkProcesses) {
   })().catch(error => { failure = error; });
   return {
     state() { assert.ifError(failure); return { lastSequence, discontinuity, lastAsset, segments, playlistPolls }; },
-    digest, media, objectIdsByPath, objectIdsByFragment,
+    digest, media, publications, objectIdsByPath, objectIdsByFragment,
     async close() { stopped = true; await settled; },
   };
 }
 
-function probeFrames({ measureLiveLag, measureStartup, transmuxWorker }) {
+function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBuffer }) {
   let activeFragment;
   const bufferedEnd = new Map();
   const bufferedVideo = new Map();
@@ -244,6 +324,12 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker }) {
     target.set(path, sample);
   }
   window.observeQualificationStartup = (hls, events) => {
+    if (forwardBuffer) {
+      [hls.config.maxBufferLength, hls.config.maxMaxBufferLength] = forwardBuffer;
+      window.sapflowUhdGeometry = () => ({ liveSyncDuration: hls.config.liveSyncDuration,
+        maxBufferLength: hls.config.maxBufferLength, maxMaxBufferLength: hls.config.maxMaxBufferLength,
+        workerEnabled: hls.config.enableWorker === true, autoLevel: hls.autoLevelEnabled, levels: hls.levels.length });
+    }
     if (transmuxWorker !== undefined) {
       hls.config.enableWorker = transmuxWorker === "on";
       window.sapflowTransmuxWorkerEnabled = () => hls.config.enableWorker === true;
@@ -386,21 +472,57 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker }) {
   }, { capture: true });
 }
 
+function measuredActivation(trace, accepted, publication) {
+  const byLoad = new Map();
+  for (const row of trace?.rows ?? []) {
+    if (!Number.isSafeInteger(row.load)) continue;
+    const load = byLoad.get(row.load) ?? {};
+    if (row.k === "load") load.entry = row;
+    if (row.k === "xfer" && row.op === "start" && row.exclusiveOrigin === true) load.start = row;
+    if (row.k === "request" && Array.isArray(row.range)) load.request ??= row;
+    if (row.k === "mixedScope" && row.reason === "origin-invoked") load.origin ??= row;
+    if (row.k === "xferFinish") load.finish = row;
+    byLoad.set(row.load, load);
+  }
+  const acceptedIds = new Set((accepted ?? []).map(([id]) => id)), starts = [];
+  for (const [load, { entry, start, request, origin, finish }] of byLoad) {
+    if (!start) continue;
+    const range = start.out?.c?.find(command => command.t === "request")?.p ?? null;
+    const objectId = entry && publication.objectIdsByFragment.get(JSON.stringify(["/media/stream.m3u8", entry.level, entry.sn, entry.cc]));
+    const selectedPieces = range && range[1] - range[0];
+    const requestWitness = Boolean(range && request?.range[0] === range[0] && request.range[1] === range[1]);
+    starts.push({ load, objectId: objectId ?? null, sequence: entry?.sn ?? null, pieceSize: start.pieceSize,
+      proposedPieces: start.initialProbePieces ?? null, selectedPieces, range, requestWitness,
+      originInvocationMs: origin?.ms ?? null, requestOutcome: requestWitness ? request.outcome : null,
+      receivedBytes: requestWitness ? request.receivedBytes : null, delivered: finish?.delivered ?? null,
+      acceptedByCutoff: acceptedIds.has(objectId) });
+  }
+  return { starts, count: starts.filter(row => row.proposedPieces >= 2 && row.selectedPieces >= 2 && row.requestWitness).length,
+    acceptedCount: starts.filter(row => row.proposedPieces >= 2 && row.selectedPieces >= 2 && row.requestWitness &&
+      row.delivered && row.acceptedByCutoff).length };
+}
+
 async function viewer({ browser, processId }, demo, mode, role, publication, windowEnd) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
   const page = await context.newPage();
   const transmuxWorkers = [];
-  if (transmuxWorker !== undefined) page.on("worker", worker => {
-    const path = new URL(worker.url()).pathname;
-    if (/^\/hls-transmuxer-[^/]+\.js$/u.test(path)) transmuxWorkers.push(path);
+  if (transmuxWorker !== undefined || uhd) page.on("worker", worker => {
+    const { origin, pathname } = new URL(worker.url());
+    if ((!uhd || origin === new URL(demo.base).origin) && /^\/hls-transmuxer-[^/]+\.js$/u.test(pathname)) transmuxWorkers.push(pathname);
   });
   await page.addInitScript(installPlaybackFrameDrops);
-  await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained, measureStartup, transmuxWorker });
+  await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained || Boolean(uhd), measureStartup,
+    transmuxWorker, forwardBuffer: uhd?.forwardBufferSeconds[role] });
   const url = new URL(demo.base), responses = {}, errors = [];
-  const observeHttp = await measureHttp(context, page, url.origin, null, () => null, publication.objectIdsByPath, windowEnd);
-  url.searchParams.set("qualificationLiveSync", role === "receiver" ? receiverLiveSync ?? "8" : "8");
+  const pacing = uhd && role === "audience" ? uhd.audienceOriginPacing : null;
+  const observeHttp = await measureHttp(context, page, url.origin, pacing, () => null, publication.objectIdsByPath, windowEnd);
+  url.searchParams.set("qualificationLiveSync", uhd ? String(uhd.targetSeconds[role]) : role === "receiver" ? receiverLiveSync ?? "8" : "8");
   url.searchParams.set("qualificationWarmAhead", "0");
   url.searchParams.set("steadyPeerWindow", "0");
+  if (uhd) {
+    url.searchParams.set("qualificationMeasuredProbe", uhd.setting);
+    url.searchParams.set("trace", String(uhd.traceCapacity));
+  }
   page.on("pageerror", error => { if (errors.length < 16) errors.push(error.message); });
   page.on("response", response => {
     const location = new URL(response.url());
@@ -423,7 +545,7 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
     await page.locator("#upload").check();
   }
   return { page, role, async sample() {
-    const { acceptance, ...decoded } = await page.evaluate(() => {
+    const { acceptance, ...decoded } = await page.evaluate(captureUhd => {
       const { player, current, totals } = window.relaySwarmDemo.report();
       const video = document.querySelector("video"), { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
       const qualitySampleEpochMs = performance.timeOrigin + performance.now();
@@ -437,8 +559,15 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
         isLive: player.isLive, paused: player.paused, visible: document.visibilityState === "visible",
         mode: current?.mode, effectiveMode: current?.metrics.mode, serving: current?.metrics.serving,
         peerBytes: totals.peerFirstBytes, uploadedBytes: current?.metrics.bytes.uploaded, uploadLimit: current?.uploadLimit,
+        ...(captureUhd && { measuredProbe: {
+          configuration: { ...window.sapflowUhdGeometry?.(), enabled: current?.metrics.config.measuredBufferedProbe,
+            warmAhead: current?.warmAhead, steadyPeerWindow: current?.steadyPeerWindow,
+            bufferedMixedRanges: current?.metrics.config.bufferedMixedRanges, coreState: current?.metrics.core.state,
+            wasmLinks: current?.metrics.core.links.wasm }, trace: current?.trace ?? null,
+          traceCapturedEpochMs: qualitySampleEpochMs, peerEligibility: current?.metrics.peerEligibilityDiagnostics,
+        } }),
         peers: current?.metrics.peers.connected };
-    });
+    }, Boolean(uhd));
     const http = observeHttp(undefined, true);
     const after = await page.evaluate(() => ({ count: window.relaySwarmDemo.report().player.fragmentsLoaded,
       timeOrigin: performance.timeOrigin, capturedEpochMs: performance.timeOrigin + performance.now() }));
@@ -449,10 +578,11 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
         { cutoffEpochMs: windowEnd(), matchDiscontinuities: true });
       const first = publication.media.objects[firstAccepted?.[0]?.[0]];
       decoded.firstAcceptedFragment = first ? { level: first[0], sequence: first[1], bytes: first[2], sha256: first[3],
-        discontinuity: first[5], atEpochMs: acceptance.fragments[0].acceptedEpochMs } : null;
+        ...(uhd && { path: first[4] }), discontinuity: first[5], atEpochMs: acceptance.fragments[0].acceptedEpochMs } : null;
       if (decoded.firstRenderedFragment) decoded.firstRenderedFragment.sha256 = publication.digest(decoded.firstRenderedFragment.path);
     }
-    return { role, ...decoded, ...http, ...(transmuxWorker !== undefined && { transmuxWorkers }),
+    if (uhd) decoded.measuredProbe.activation = measuredActivation(decoded.measuredProbe.trace, accepted, publication);
+    return { role, ...decoded, ...http, ...((transmuxWorker !== undefined || uhd) && { transmuxWorkers }),
       ...(processId !== undefined && { browserPid: processId }),
       matchedMedia: { ...http.matchedMedia, accepted, acceptedBefore: accepted?.length, acceptedAfter: accepted?.length },
       responses: { ...responses }, errors: [...errors] };
@@ -460,8 +590,9 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
 }
 
 const receipt = { version: 2, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs,
-  scenario: startupPages !== undefined ? "origin-startup" : values["restart-sender"] ? "sender-reconnect" : "steady", ok: false };
+  scenario: uhd ? "uhd-measured-probe" : startupPages !== undefined ? "origin-startup" : values["restart-sender"] ? "sender-reconnect" : "steady", ok: false };
 if (referenceFfmpeg !== undefined) receipt.kind = "relayswarm-ffmpeg-reference-playback";
+if (uhd) receipt.uhdMeasuredProbe = { ...uhd, packager: referenceFfmpeg === undefined ? "sapflow" : "ffmpeg" };
 if (startupPages !== undefined) receipt.startup = { concurrentPages: Number(startupPages), targetSeconds: 8,
   ...(transmuxWorker !== undefined && { transmuxWorker }), ...(browserProcesses !== undefined && { browserProcesses }) };
 const cleanup = [];
@@ -469,8 +600,14 @@ try {
   const git = (...args) => execFileSync("git", args, { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 }).trim();
   receipt.relaySwarm = { gitCommit: git("rev-parse", "HEAD"), dirty: Boolean(git("status", "--porcelain")) };
   receipt.platform = { os: process.platform, arch: process.arch, node: process.version };
-  receipt.fixtureSha256 = hash(await readFile(values.input));
-  assert.equal(receipt.fixtureSha256, fixtureSha, "Expected the pinned continuity-checked Sapflow fixture");
+  let sourceKeyframes;
+  if (uhd) {
+    receipt.uhdMeasuredProbe.wasmSha256 = hash(await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url)));
+    sourceKeyframes = await inspectUhdInput(values.input, packetProbe, uhd, receipt);
+  } else {
+    receipt.fixtureSha256 = hash(await readFile(values.input));
+    assert.equal(receipt.fixtureSha256, fixtureSha, "Expected the pinned continuity-checked Sapflow fixture");
+  }
   const directory = await mkdtemp(join(tmpdir(), "relayswarm-sapflow-playback-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, TMPDIR: directory };
@@ -483,7 +620,7 @@ try {
     await mkdir(source);
     readPublication = referenceReader(source);
     sender = child(encoder, ["-nostdin", "-hide_banner", "-loglevel", "error", "-readrate", "1", "-copyts", "-i", resolve(values.input),
-      "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_segment_type", "fmp4",
+      "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "hls", "-hls_time", String(segmentSeconds), "-hls_segment_type", "fmp4",
       "-hls_list_size", "24", "-start_number", "7", "-hls_fmp4_init_filename", "000000000000_init.mp4",
       "-hls_flags", "independent_segments+temp_file+omit_endlist", "-hls_segment_filename", join(source, "000000000000_seg%d.mp4"),
       join(source, "stream.m3u8")], env, directory);
@@ -546,17 +683,19 @@ try {
   let cutoffEpochMs;
   const windowEnd = () => cutoffEpochMs ?? Infinity;
   const rooms = [];
-  for (const mode of startupPages === undefined ? ["peer-first", "off"] : ["off"]) {
+  for (const mode of uhd ? ["peer-first"] : startupPages === undefined ? ["peer-first", "off"] : ["off"]) {
     const demo = await startDemoServer({ mediaDir: directory, manifest: "index.m3u8", iceServers: [], playbackQualification: true, pieceCommitments: true });
     cleanup.push(() => demo.close());
-    const roles = startupPages === undefined ? ["donor", "receiver"] :
+    const roles = uhd ? ["donor", "audience"] : startupPages === undefined ? ["donor", "receiver"] :
       Array.from({ length: Number(startupPages) }, (_, index) => `viewer-${index + 1}`);
     rooms.push({ mode, demo, viewers: await Promise.all(roles.map((role, index) =>
       viewer(browsers[index % browsers.length], demo, mode, role, publication, windowEnd))) });
   }
-  const armed = await waitForSegments(17);
+  const armed = await waitForSegments(uhd?.prerollSegments ?? 17);
+  if (uhd) assert.equal(armed.segments, uhd.prerollSegments, "The room missed its fixed publication preroll");
   const start = epoch() + 1500;
   cutoffEpochMs = start + observationMs;
+  if (uhd) Object.assign(receipt.uhdMeasuredProbe, { startEpochMs: start, cutoffEpochMs, armedSequence: armed.lastSequence });
   if (sustained) receipt.sustained = { startEpochMs: start, cutoffEpochMs, receiverTargetSeconds: 8 };
   if (receiverLiveSync !== undefined) receipt.delay = { receiverTargetSeconds: Number(receiverLiveSync), startEpochMs: start, cutoffEpochMs };
   if (receipt.startup) Object.assign(receipt.startup, { startEpochMs: start, cutoffEpochMs, armedSequence: armed.lastSequence });
@@ -596,10 +735,11 @@ try {
   while (epoch() < cutoffEpochMs) await pause(Math.ceil(cutoffEpochMs - epoch()));
   receipt.liveSequenceEnd = publication.state().lastSequence;
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
-    viewers: await Promise.all(room.viewers.map(entry => entry.sample())) })));
+    viewers: await Promise.all(room.viewers.map(entry => uhd ? entry.sample().catch(error => ({ role: entry.role, sampleFailure: error.message })) : entry.sample())) })));
   receipt.media = { columns: ["level", "sequence", "bytes", "sha256", "path", "discontinuity"], objects: publication.media.objects.slice() };
-  if (packetProbe) await bindFirstVideoPackets(receipt, directory, packetProbe);
-  if (!receipt.startup) {
+  if (uhd) receipt.media.publications = publication.publications.filter(row => row.publishedEpochMs <= cutoffEpochMs);
+  if (packetProbe) await bindFirstVideoPackets(receipt, directory, packetProbe, sourceKeyframes);
+  if (!receipt.startup && !uhd) {
     const [peerRoom, originRoom] = receipt.rooms;
     receipt.matchedMedia = compareMatchedMedia(originRoom, peerRoom, ["donor", "receiver"], receipt.media.objects.map(object => object[2]));
   }
@@ -609,7 +749,7 @@ try {
     for (const { fragment } of frames) if (fragment) fragment.sha256 = publication.digest(fragment.path);
     for (const fragment of renderedSegments ?? []) fragment.sha256 = publication.digest(fragment.path);
   }
-  const minimumAdvance = receipt.restart ? 23 : observationMs / 1000 - 2;
+  const minimumAdvance = receipt.restart ? 23 : (observationMs / 1000 - 2) / segmentSeconds;
   assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Live publication stalled");
   const starts = observations.map(item => item.start);
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
@@ -618,6 +758,7 @@ try {
       new Set(observations.map(({ browserPid }) => browserPid)).size === browsers.length, "Viewer browser processes did not match the trial");
   }
   for (const result of observations) {
+    assert.ok(!result.sampleFailure, result.sampleFailure);
     assert.equal(result.mode, result.expectedMode);
     assert.equal(result.effectiveMode, result.expectedMode);
     assert.ok(Number.isFinite(result.firstFrameMs) && result.firstFrameMs < 3000, "First decoded frame missed the 3s limit");
@@ -631,7 +772,7 @@ try {
       assert.ok(result.transmuxWorkerEnabled === enabled && (result.transmuxWorkers.length > 0) === enabled,
         "Observed Chrome transmux worker differed from the trial configuration");
     }
-    assert.deepEqual(result.resolutions, ["1280x720"]);
+    assert.deepEqual(result.resolutions, [uhd?.resolution ?? "1280x720"]);
     assert.ok(result.isLive && !result.paused && result.visible, "Expected visible, active live playback");
     assert.ok(result.presented >= 500 * (observationMs / 30_000) && result.decodedAudioBytes > 0 &&
       result.lastMediaTime - result.firstMediaTime >= observationMs / 1000 - 4 &&
@@ -658,12 +799,35 @@ try {
     assert.equal(result.serving, result.mode === "peer-first" && result.role === "donor");
     if (result.serving) {
       assert.equal(result.uploadLimit, donorUploadLimit);
-      assert.ok(result.uploadedBytes > 0, "Peer donor did not upload media");
+      if (!uhd) assert.ok(result.uploadedBytes > 0, "Peer donor did not upload media");
     } else assert.equal(result.uploadedBytes, 0);
     if (result.mode === "peer-first" && result.role === "receiver") assert.ok(result.peerBytes > 0, "Receiver obtained no verified peer media");
     if (result.mode === "off") { assert.equal(result.peerBytes, 0); assert.equal(result.peers, 0); }
+    if (uhd) {
+      const { configuration, trace, activation } = result.measuredProbe;
+      const [maxBufferLength, maxMaxBufferLength] = uhd.forwardBufferSeconds[result.role];
+      assert.deepEqual(configuration, { liveSyncDuration: uhd.targetSeconds[result.role], maxBufferLength, maxMaxBufferLength,
+        workerEnabled: true, autoLevel: true, levels: 1, enabled: measuredProbe === "on", warmAhead: false,
+        steadyPeerWindow: false, bufferedMixedRanges: true, coreState: "ready", wasmLinks: configuration.wasmLinks });
+      assert.ok(result.transmuxWorkers.length > 0, "Expected the actual hls.js transmux worker");
+      assert.ok(result.peers === 1 && configuration.wasmLinks > 0, "Expected the native pair and a WASM link");
+      assert.ok(trace?.capacity === uhd.traceCapacity && trace.dropped === 0 && trace.rows.some(row => row.k === "load"),
+        "The complete measured-probe trace was unavailable");
+      assert.ok(measuredProbe === "on" || activation.starts.every(row => row.proposedPieces === null), "The off room proposed a measured probe");
+      assert.ok(result.firstAcceptedFragment.sourcePacket && result.firstRenderedFragment.sourcePacket,
+        "The first accepted and first native rendered key packets must match the shared FLV");
+      assert.ok(result.liveLagSamples.length >= 15 && result.liveLagSamples.every(sample => sample[2] === uhd.targetSeconds[result.role]),
+        "Expected steady visible live-lag samples at the configured target");
+      assert.ok(result.matchedMedia.accepted?.length && Array.isArray(result.matchedMedia.http) && result.originUnlocatedBodyBytes === 0,
+        "Expected cutoff-aligned accepted objects and attributable physical HTTP bytes");
+      if (result.role === "audience") {
+        const pacing = result.originMediaPacing;
+        assert.ok(pacing?.witness && pacing.pacedBodyRequests > 0 && pacing.missingRuleRequests === 0 && pacing.otherRuleRequests === 0,
+          "Expected Chrome to pace only the audience's origin media requests");
+      }
+    }
   }
-  if (!receipt.startup) {
+  if (!receipt.startup && !uhd) {
     assert.equal(receipt.matchedMedia.status, "complete", "HTTP accounting requires attributable bytes and common accepted media in both rooms");
   }
   interruption.signal.throwIfAborted();

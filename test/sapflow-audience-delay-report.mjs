@@ -27,7 +27,7 @@ function provenance(receipt, target) {
     platform.os, platform.arch, platform.node, receipt.chrome];
 }
 
-function catalogue(media, shared) {
+export function catalogue(media, shared) {
   if (!Array.isArray(media?.columns) || media.columns.length !== columns.length ||
       !columns.every((name, index) => media.columns[index] === name) || !Array.isArray(media.objects)) return null;
   const ids = [], coordinates = new Set(), paths = new Set();
@@ -50,7 +50,7 @@ function catalogue(media, shared) {
   return hasInit && ids.length > 1 ? ids : null;
 }
 
-function castRows(rows, ids, length) {
+export function castRows(rows, ids, length) {
   if (!Array.isArray(rows) || rows.some(row => !Array.isArray(row) || row.length !== length ||
       !count(row[0]) || ids[row[0]] === undefined)) return null;
   return rows.map(([id, ...values]) => [ids[id], ...values]);
