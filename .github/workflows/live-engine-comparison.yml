@@ -34,13 +34,17 @@ on:
         description: Compare four-viewer Sapflow and stock FFmpeg startup on the same Linux runner
         type: boolean
         default: false
+      sapflow_sustained:
+        description: Compare five-minute delivery under Sapflow and stock FFmpeg on the same Linux runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -58,10 +62,10 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.sapflow_sustained && 40 || 20 }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
@@ -87,7 +91,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: inputs.sapflow_reference
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained }}
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
         working-directory: artifacts/sapflow-checkouts/sapflow
@@ -211,6 +215,26 @@ jobs:
           node test/sapflow-startup-packager-report.mjs "${receipts[@]}" > artifacts/sapflow-playback/packager-report.json || comparison=$?
           cat artifacts/sapflow-playback/packager-report.json
           test "$result" -eq 0 && test "$comparison" -eq 0
+      - name: Compare sustained native and stock delivery
+        if: ${{ !cancelled() && steps.sapflow-input.outcome == 'success' && inputs.sapflow_sustained }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          input="$RUNNER_TEMP/sapflow-sustained-input.flv"
+          python3 test/support/prepare-sapflow-browser-input.py --sustained \
+            --source-checkout artifacts/sapflow-checkouts/fixture-source --output "$input"
+          common=(--sustained --input "$input" --chrome /opt/google/chrome/chrome --packet-probe /usr/bin/ffprobe)
+          result=0 index=0
+          for packager in sapflow ffmpeg ffmpeg sapflow; do
+            index=$((index + 1))
+            if [[ "$packager" == sapflow ]]; then
+              args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish")
+            else
+              args=(--reference-ffmpeg /usr/bin/ffmpeg)
+            fi
+            npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" \
+              --receipt "artifacts/sapflow-playback/sustained-$index-$packager.json" || result=$?
+          done
+          test "$result" -eq 0
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

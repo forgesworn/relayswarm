@@ -323,7 +323,8 @@ function mountPlayer({ reloadNative = false } = {}) {
           source: networkDetails ? "origin" : activeConfig.mode === "peer-first" ? "peer" : "unknown", statsLoaded: stats.loaded,
           loadingMs: stats.loading.end - stats.loading.start,
           // hls.js's estimate as this fragment arrives, before it samples this fragment's throughput.
-          bandwidthEstimate: Number.isFinite(hls.bandwidthEstimate) ? Math.round(hls.bandwidthEstimate) : null });
+          bandwidthEstimate: Number.isFinite(hls.bandwidthEstimate) ? Math.round(hls.bandwidthEstimate) : null },
+        fieldOptions.liveSyncDuration === undefined ? 256 : 512);
         render();
       });
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => { if (hls === mountedHls) push(player.levelChanges, { atMs: elapsed(), level: data.level }); });

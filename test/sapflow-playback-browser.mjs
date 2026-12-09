@@ -16,8 +16,6 @@ import { compareMatchedMedia, projectAcceptedMedia } from "./playback-qualificat
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { measureHttp } from "./support/playback-http-body.mjs";
 
-const fixtureSha = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
-const observationMs = 30_000;
 const senderOutageMs = 3900;
 const donorUploadLimit = 1_250_000;
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -28,21 +26,30 @@ const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
   "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" }, "origin-startup-pages": { type: "string" },
+  sustained: { type: "boolean" },
 } });
+const sustained = values.sustained === true;
+const observationMs = sustained ? 300_000 : 30_000;
+const fixtureSha = sustained ? "fb1a427a95400ddb0ec0efa0d68de0325c4cec253fdcc368c72388da2f650842" :
+  "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const referenceFfmpeg = values["reference-ffmpeg"];
 const required = referenceFfmpeg === undefined ? ["sapflow", "rtmp-publish", "input", "chrome"] : ["reference-ffmpeg", "input", "chrome"];
 for (const flag of required) assert.ok(values[flag], `--${flag} is required`);
 const receiverLiveSync = values["receiver-live-sync"];
 const startupPages = values["origin-startup-pages"];
 const packetProbe = values["packet-probe"];
+const measureStartup = startupPages !== undefined || sustained;
 assert.ok(receiverLiveSync === undefined || ["8", "11"].includes(receiverLiveSync), "--receiver-live-sync must be 8 or 11");
 assert.ok(receiverLiveSync === undefined || !values["restart-sender"], "Compare audience lag in steady playback");
 assert.ok(startupPages === undefined || ["1", "4"].includes(startupPages), "--origin-startup-pages must be 1 or 4");
 assert.ok(startupPages === undefined || (receiverLiveSync === undefined && !values["restart-sender"]),
   "Compare origin-only startup separately from receiver lag and sender restart");
-assert.ok(referenceFfmpeg === undefined || (startupPages !== undefined && !values.sapflow && !values["rtmp-publish"]),
-  "Use --reference-ffmpeg with --origin-startup-pages and a single packager");
-assert.ok(packetProbe === undefined || (packetProbe && startupPages !== undefined), "Packet probing requires --origin-startup-pages");
+assert.ok(!sustained || (startupPages === undefined && receiverLiveSync === undefined && !values["restart-sender"]),
+  "The sustained test compares steady peer-first and origin-only playback at the same receiver target");
+assert.ok(referenceFfmpeg === undefined || ((startupPages !== undefined || sustained) && !values.sapflow && !values["rtmp-publish"]),
+  "Use --reference-ffmpeg for origin-only startup or sustained playback with a single packager");
+assert.ok(packetProbe === undefined || (packetProbe && measureStartup),
+  "Packet probing requires --origin-startup-pages or --sustained");
 await mkdir(dirname(values.receipt), { recursive: true });
 const receiptFile = await open(values.receipt, "wx", 0o600);
 const interruption = new AbortController();
@@ -134,7 +141,8 @@ async function bindFirstVideoPackets(receipt, directory, probe) {
   const init = await readFile(join(directory, initialisations[0][4].slice(7)));
   receipt.packetProbeSha256 = hash(await readFile(probe));
   const packets = new Map();
-  for (const { firstRenderedFragment: fragment } of receipt.rooms[0].viewers) {
+  const viewers = receipt.rooms.flatMap(room => room.viewers);
+  for (const { firstRenderedFragment: fragment } of viewers) {
     if (!fragment?.sha256) continue;
     if (!packets.has(fragment.path)) {
       const media = await readFile(join(directory, fragment.path.slice(7)));
@@ -182,7 +190,8 @@ function mirror(readPublication, directory, checkProcesses) {
             assert.ok(init.test(name) || segment.test(name), `Unexpected live media object ${name}`);
             const bytes = await readPublication(name, 8 * 1024 * 1024);
             totalBytes += bytes.length;
-            assert.ok(media.objects.length < 100 && totalBytes <= 64 * 1024 * 1024, "Live test media exceeded its bounds");
+            assert.ok(media.objects.length < (sustained ? 360 : 100) && totalBytes <= 64 * 1024 * 1024,
+              "Live test media exceeded its bounds");
             await publish(name, bytes);
             const id = media.objects.length, record = recordsByPath.get(path);
             media.objects.push([record?.level ?? null, record?.sequence ?? null, bytes.length, hash(bytes), path, record?.discontinuity ?? null]);
@@ -352,7 +361,7 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
   const page = await context.newPage();
   await page.addInitScript(installPlaybackFrameDrops);
-  await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined, measureStartup: startupPages !== undefined });
+  await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained, measureStartup });
   const url = new URL(demo.base), responses = {}, errors = [];
   const observeHttp = await measureHttp(context, page, url.origin, null, () => null, publication.objectIdsByPath, windowEnd);
   url.searchParams.set("qualificationLiveSync", role === "receiver" ? receiverLiveSync ?? "8" : "8");
@@ -399,7 +408,7 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
     const after = await page.evaluate(() => ({ count: window.relaySwarmDemo.report().player.fragmentsLoaded,
       timeOrigin: performance.timeOrigin, capturedEpochMs: performance.timeOrigin + performance.now() }));
     const accepted = projectAcceptedMedia(acceptance, after, publication, { cutoffEpochMs: windowEnd(), matchDiscontinuities: true });
-    if (startupPages !== undefined) {
+    if (measureStartup) {
       const firstOnly = acceptance.count === acceptance.fragments.length ? acceptance.fragments.slice(0, 1) : [];
       const firstAccepted = projectAcceptedMedia({ ...acceptance, count: firstOnly.length, fragments: firstOnly }, after, publication,
         { cutoffEpochMs: windowEnd(), matchDiscontinuities: true });
@@ -495,6 +504,7 @@ try {
   const armed = await waitForSegments(17);
   const start = epoch() + 1500;
   cutoffEpochMs = start + observationMs;
+  if (sustained) receipt.sustained = { startEpochMs: start, cutoffEpochMs, receiverTargetSeconds: 8 };
   if (receiverLiveSync !== undefined) receipt.delay = { receiverTargetSeconds: Number(receiverLiveSync), startEpochMs: start, cutoffEpochMs };
   if (receipt.startup) Object.assign(receipt.startup, { startEpochMs: start, cutoffEpochMs, armedSequence: armed.lastSequence });
   const viewers = rooms.flatMap(room => room.viewers);
@@ -546,7 +556,7 @@ try {
     for (const { fragment } of frames) if (fragment) fragment.sha256 = publication.digest(fragment.path);
     for (const fragment of renderedSegments ?? []) fragment.sha256 = publication.digest(fragment.path);
   }
-  const minimumAdvance = receipt.restart ? 23 : 28;
+  const minimumAdvance = receipt.restart ? 23 : observationMs / 1000 - 2;
   assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Live publication stalled");
   const starts = observations.map(item => item.start);
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
@@ -554,14 +564,15 @@ try {
     assert.equal(result.mode, result.expectedMode);
     assert.equal(result.effectiveMode, result.expectedMode);
     assert.ok(Number.isFinite(result.firstFrameMs) && result.firstFrameMs < 3000, "First decoded frame missed the 3s limit");
-    if (receipt.startup) {
+    if (measureStartup) {
       assert.ok(!result.hiddenDuringObservation && [result.firstFrameVisibility, result.terminalVisibility].every(sample =>
         sample?.state === "visible" && sample.intersection > 0), "Expected visible video at startup and through the observation");
       assert.ok(result.firstAcceptedFragment?.sha256 && result.firstRenderedFragment?.sha256, "First accepted and rendered media must be attributable");
     }
     assert.deepEqual(result.resolutions, ["1280x720"]);
     assert.ok(result.isLive && !result.paused && result.visible, "Expected visible, active live playback");
-    assert.ok(result.presented >= 500 && result.decodedAudioBytes > 0 && result.lastMediaTime - result.firstMediaTime >= 26 &&
+    assert.ok(result.presented >= 500 * (observationMs / 30_000) && result.decodedAudioBytes > 0 &&
+      result.lastMediaTime - result.firstMediaTime >= observationMs / 1000 - 4 &&
       Number.isFinite(result.lastFrameAgeMs) && result.lastFrameAgeMs < 1000, "Continuous video and decoded audio are required");
     assert.equal(result.droppedVideoFrames, 0, `Chrome dropped video frames in ${result.expectedMode}/${result.role}`);
     assert.equal(result.stallEvents, 0);

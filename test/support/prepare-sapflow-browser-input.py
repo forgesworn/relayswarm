@@ -21,16 +21,18 @@ SOURCE_DIGESTS = {
     "rtmp/stream.m3u8": "48dea7cd51f9a817fd0f286de7b6e587ffd60efd810236399cb7c753f5ed912a",
 }
 CLIP_SECONDS = 17
-REPEATS = 4
 FLV_HEADER = bytes.fromhex("464c5601050000000900000000")
 AAC_CONFIG = bytes.fromhex("1190")
 # One AAC-LC stereo access unit originally produced by Apple's afconvert.
 # The source check decoded 16 copies at 48 kHz to 16,384 all-zero sample frames.
 AAC_SILENCE = bytes.fromhex("21000340681c")
 AAC_SILENCE_SHA256 = "f2aea2282532501bfae0dcf2d57fdb43182bc98062380606917feb7856aec23a"
-ORIGINAL_SHA256 = "dacd861fab92ac81540eb200ee7b4c1093dd20567fa515477428eb4efb355f13"
-OUTPUT_SHA256 = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b"
-OUTPUT_BYTES = 11565393
+FIXTURES = {
+    4: (27, 11565393, "dacd861fab92ac81540eb200ee7b4c1093dd20567fa515477428eb4efb355f13",
+        "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b"),
+    20: (139, 57826673, "c65a11c86ba485bfadb7f847ff4af73fa631fdc0ec1f8b8d5ff7e2ed8475acc6",
+         "fb1a427a95400ddb0ec0efa0d68de0325c4cec253fdcc368c72388da2f650842"),
+}
 
 
 def sha256(data):
@@ -130,11 +132,11 @@ def add_silence(timestamps):
         for index in range(1, count + 1):
             at_ms = before + (index * 1024 + 24) // 48
             additions.append((at_ms, flv_tag(8, at_ms, b"\xaf\x01" + AAC_SILENCE)))
-    require(len(additions) == 27, "Unexpected AAC gap inventory")
     return additions
 
 
-def prepare(checkout):
+def prepare(checkout, repeats):
+    insertions, output_bytes, original_sha, output_sha = FIXTURES[repeats]
     blobs = {path: git_blob(checkout, path, digest) for path, digest in SOURCE_DIGESTS.items()}
     manifest = json.loads(blobs["manifest.json"])
     catalogue = json.loads(blobs["rtmp/segments.json"])["segments"]
@@ -159,21 +161,22 @@ def prepare(checkout):
     setup = (flv_tag(9, 0, b"\x17\x00\x00\x00\x00" + avc_config(blobs["rtmp/init.mp4"]))
              + flv_tag(8, 0, b"\xaf\x00" + AAC_CONFIG))
     records, audio = [], []
-    for repeat in range(REPEATS):
+    for repeat in range(repeats):
         for at_ms, track_id, payload in rows:
             at_ms += repeat * CLIP_SECONDS * 1000
             records.append((at_ms, flv_tag(9 if track_id == 1 else 8, at_ms, payload)))
             if track_id == 2:
                 audio.append(at_ms)
     original = FLV_HEADER + setup + b"".join(record for _, record in records)
-    require(sha256(original) == ORIGINAL_SHA256, "Codec-copy FLV differs from the original pinned remux")
+    require(sha256(original) == original_sha, "Codec-copy FLV differs from the pinned reconstruction")
     require(sha256(AAC_SILENCE) == AAC_SILENCE_SHA256, "AAC silence payload differs from its native source")
     additions = add_silence(audio)
+    require(len(additions) == insertions, "Unexpected AAC gap inventory")
     # Stable sort keeps the original records first at matching timestamps.
     records.extend(additions)
     records.sort(key=lambda record: record[0])
     output = FLV_HEADER + setup + b"".join(record for _, record in records)
-    require(len(output) == OUTPUT_BYTES and sha256(output) == OUTPUT_SHA256, "Final FLV SHA-256 or length differs")
+    require(len(output) == output_bytes and sha256(output) == output_sha, "Final FLV SHA-256 or length differs")
     return output, len(additions), records[-1][0]
 
 
@@ -181,11 +184,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-checkout", type=Path, required=True, help="local forgesworn.dev checkout with the pinned Git blobs")
     parser.add_argument("--output", type=Path, required=True, help="new FLV file in an existing directory")
+    parser.add_argument("--sustained", action="store_true", help="replay enough input for the five-minute playback test")
     args = parser.parse_args()
+    repeats = 20 if args.sustained else 4
+    _, _, original_sha, output_sha = FIXTURES[repeats]
     try:
         require(not os.path.lexists(args.output), "Output already exists")
         require(args.output.parent.is_dir(), "Output requires an existing directory")
-        output, insertions, last_ms = prepare(args.source_checkout)
+        output, insertions, last_ms = prepare(args.source_checkout, repeats)
         with tempfile.NamedTemporaryFile(dir=args.output.parent, prefix=".sapflow-input-") as tmp:
             tmp.write(output)
             tmp.flush()
@@ -193,10 +199,10 @@ def main():
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     print(json.dumps({
-        "ok": True, "sha256": OUTPUT_SHA256, "bytes": len(output), "lastTagDtsMs": last_ms,
-        "addedAacPackets": insertions, "originalSha256": ORIGINAL_SHA256, "aacSilenceSha256": AAC_SILENCE_SHA256,
+        "ok": True, "sha256": output_sha, "bytes": len(output), "lastTagDtsMs": last_ms,
+        "addedAacPackets": insertions, "originalSha256": original_sha, "aacSilenceSha256": AAC_SILENCE_SHA256,
         "source": {"commit": SOURCE_COMMIT, "path": f"{SOURCE_PATH}/rtmp", "sapflowCaptureCommit": CAPTURE_COMMIT,
-                   "completeSegmentsReplayed": CLIP_SECONDS, "repeats": REPEATS, "sha256": SOURCE_DIGESTS},
+                   "completeSegmentsReplayed": CLIP_SECONDS, "repeats": repeats, "sha256": SOURCE_DIGESTS},
     }))
 
 

@@ -263,6 +263,14 @@ live target. The report checks that all viewers started on the same source
 video packet, independently of the zero-drop playback check. The four raw
 receipts and the report are uploaded even when playback fails.
 
+Set `sapflow_sustained=true` to repeat the packager order with a five-minute
+observation per trial. Each trial starts a peer-first room and an HTTP-only
+room with identical eight-second live targets, two viewers each and the same
+pinned H.264/AAC input. The receipts include live-lag samples, startup media
+identity and origin bytes for the objects accepted in both rooms. Evaluate
+strict playback separately from origin savings. For a local trial, pass
+`--sustained` to both the fixture builder and the playback command.
+
 ## Use separate devices and networks
 
 Remote browsers need an HTTPS address trusted by the devices. Configure an
