@@ -704,6 +704,36 @@ The overall zero-drop gate still failed across the matched rooms.
 
 [Hosted full-window diagnostics and playback receipts](https://github.com/forgesworn/relayswarm/actions/runs/48370321987/artifacts/16320066455)
 
+### Repair of one refused UHD peer piece in Chrome
+
+At `33eacda`, the pinned Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1
+packaged the same encoded input. Chrome 159.0.8154.58 ran one control
+room and one refusal room per packager. The 30-second advancing 720p/UHD
+profile kept both live targets at eight seconds and capped the donor link
+at 10 Mbit/s. The qualification hook refused only the preselected first
+98,304-byte piece of UHD sequence 15. Each donor was ready to serve that
+exact range, and each audience received a real Core link refusal carrying
+zero media bytes.
+
+Both control audiences accepted the verified peer piece and fetched the
+remaining bytes in one HTTP 206 response. In each refusal room, the same
+HTTP complement started before the donor's decision. Chrome started one
+extra 206 request for `[0, 98304)` after the refusal and accepted the
+complete signed object once. The two HTTP bodies covered it without
+overlap or a whole-object retry. The receipts retain the response status,
+parsed byte range and counted body bytes, with exclusive upper bounds below.
+
+| Packager | Object size | Control HTTP range | Refusal to repair request |
+|----------|------------:|-------------------|--------------------------:|
+| Sapflow | 6,065,678 B | `[98304, 6065678)` | 8 ms |
+| Stock FFmpeg | 6,063,165 B | `[98304, 6063165)` | 7 ms |
+
+All four audiences passed the strict playback check. The Sapflow control
+donor dropped eight frames and the FFmpeg refusal donor dropped one.
+All eight viewers recorded zero stalls and fatal errors. The targeted
+range proof passed in all four rooms. The full playback gate failed.
+[Hosted Chrome repair receipts](https://github.com/forgesworn/relayswarm/actions/runs/48408700089/artifacts/16335334947)
+
 ### Chrome software-decoder thread comparison
 
 At `493636c`, two reversed 30-second plain-HLS pairs per packager
