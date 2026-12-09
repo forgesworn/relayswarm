@@ -40,10 +40,22 @@ test("the first playable live fragment uses the boundary once, even with a neste
   assert.equal(hls.listenerCount(events.FRAG_LOADING), 0);
 });
 
+test("the video codec identifies a Sapflow rendition without a declared resolution", () => {
+  const { hls, manifest, load, emit, install } = fixture();
+  Object.assign(hls.levels[0], { height: 0, videoCodec: "avc1.640033", audioCodec: "mp4a.40.2" });
+  install();
+  emit(events.MANIFEST_LOADED, manifest);
+  emit(events.FRAG_LOADING, load);
+  assert.equal(hls.config.startOnSegmentBoundary, true);
+  hls.hasEnoughToStart = true;
+  emit(events.FRAG_BUFFERED, load);
+  assert.equal(hls.config.startOnSegmentBoundary, false);
+});
+
 test("an unqualified first demand cannot activate this option later", async (t) => {
   const cases = [
     ["VOD", ({ details }) => { details.live = false; }],
-    ["no video rendition", ({ hls }) => { hls.levels[0].height = 0; }],
+    ["audio-only rendition", ({ hls }) => Object.assign(hls.levels[0], { height: 0, audioCodec: "mp4a.40.2" })],
     ["adaptive ladder", ({ hls }) => { hls.levels.push({ height: 720 }); }],
     ["master start offset of zero", ({ manifest }) => { manifest.startTimeOffset = 0; }],
     ["media start offset", ({ details }) => { details.startTimeOffset = -1; }],

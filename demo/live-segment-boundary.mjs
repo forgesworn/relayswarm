@@ -33,9 +33,10 @@ export function useLiveSegmentBoundary(hls, events, media) {
     hls.off(events.FRAG_LOADING, onFirstLoad);
     const { config, levels } = hls;
     const level = levels[frag.level], details = level?.details;
+    const hasVideo = Boolean(level?.videoCodec) || level?.height > 0;
     if (!manifestReady || hls.media !== media || hls.hasEnoughToStart || media.currentTime !== 0 || media.seeking || media.error ||
         document.visibilityState !== "visible" || config.startPosition !== -1 || config.startOnSegmentBoundary || config.progressive ||
-        levels.length !== 1 || !(level?.height > 0) || details?.live !== true || details.startTimeOffset !== null ||
+        levels.length !== 1 || !hasVideo || details?.live !== true || details.startTimeOffset !== null ||
         details.partTarget > 0 || details.partList?.length || details.fragmentHint ||
         !Number.isSafeInteger(frag.sn) || part || frag.gap || frag.encrypted || !frag.initSegment) {
       stop();

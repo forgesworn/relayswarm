@@ -3716,6 +3716,20 @@ submitted, and recorded only 1× playback. Decoder output times for those
 frames were unavailable. The startup setting remains in the harness.
 [Hosted UHD native trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48311414896/artifacts/16290566449)
 
+At `d520622`, all eight starts used a trusted click and synchronous
+`video.play()`. The stock FFmpeg audience gained 1.00 s of playable buffer,
+rendered its first frame 251 ms sooner and cleared a 743 ms opening stall.
+Its median lag increased by 0.26 s. The candidate donor dropped one frame
+and the candidate audience dropped 101, so strict playback failed.
+
+The first player implementation required a declared resolution. Sapflow
+`4518a19` advertises its video codec in the master playlist and omits the
+resolution, so the option left the Sapflow audience at its default start
+position. Both Sapflow arms stalled at the opening segment boundary. The
+player now accepts either a video codec or a declared height as evidence of
+the single video rendition.
+[Hosted normal Start receipts](https://github.com/forgesworn/relayswarm/actions/runs/48316186263/artifacts/16291977654)
+
 ## Capped UHD delivery (9 December 2026)
 
 The integrated source `e478451` completed two matched 300-second pairs per
