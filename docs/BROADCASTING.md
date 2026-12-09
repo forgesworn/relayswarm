@@ -29,6 +29,33 @@ The launcher first binds a waiting listener and prints its address, normally `ht
 
 An already-open visible demo player can retry its same-origin live rendition playlist when the restarted listener has yet to accept a connection. These failures share the existing playback retry window for transient gateway errors.
 
+## Native Sapflow source
+
+For one already-encoded H.264/AAC presentation, run Sapflow on the same host
+with `SAPFLOW_HLS_MODE=whole` and bind its HTTP listener to loopback. Publish
+the event through Sapflow’s authenticated RTMP or SRT input, then start the
+experimental broadcaster with the corresponding event URL.
+
+```sh
+npm run broadcast -- \
+  --sapflow-origin http://127.0.0.1:8888/live/event-pilot/ \
+  --state-dir artifacts/broadcast-sapflow
+```
+
+Use a dedicated state directory for the Sapflow event. RelaySwarm copies
+complete fMP4 objects before it publishes the playlist. Its normal publisher
+serves range requests and signs the copied bytes against the local playlist.
+The last complete publication stays available during an upstream outage.
+Publisher identity and the publication sequence persist across restarts.
+The operator status shows the last published time and current cache use.
+
+This source accepts one muxed rendition at an explicit `127.0.0.1` or
+`[::1]` HTTP port. The local source window is capped at 512 MiB with a 1 GiB
+cache for the current and incoming windows plus retained objects. Use the
+FFmpeg source workflow above for local rendition encoding or RTMPS forwarding.
+
+## Network access and admission
+
 An external OBS workstation can use an authorised SSH tunnel rather than a public plaintext RTMP listener:
 
 ```sh

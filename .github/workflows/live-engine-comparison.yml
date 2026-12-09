@@ -6,6 +6,8 @@ on:
       - .github/workflows/live-engine-comparison.yml
       - scripts/qualify-live-ffmpeg-builds.sh
       - demo/client.mjs
+      - scripts/broadcast.mjs
+      - src/sapflow-*.mjs
       - demo/server.mjs
       - test/*qualification*.mjs
       - test/live-*-report*.mjs
@@ -111,13 +113,17 @@ on:
         description: Compare default and bandwidth-tested adaptive startup with both packagers
         type: boolean
         default: false
+      sapflow_broadcast:
+        description: Qualify native Sapflow through the broadcaster against stock FFmpeg
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery && !inputs.sapflow_adaptive_probe && !inputs.sapflow_adaptive_peer_window && !inputs.sapflow_adaptive_frame_drops && !inputs.sapflow_decoder_threads && !inputs.sapflow_startup_probe }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery && !inputs.sapflow_adaptive_probe && !inputs.sapflow_adaptive_peer_window && !inputs.sapflow_adaptive_frame_drops && !inputs.sapflow_decoder_threads && !inputs.sapflow_startup_probe && !inputs.sapflow_broadcast }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -132,10 +138,10 @@ jobs:
       - run: npm ci
       - run: npm run test:playback:qualification:report
       - run: node --test test/playback-frame-drops.test.mjs test/sapflow-audience-delay-report.test.mjs
-      - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
+      - run: node --test test/qualify-live-ffmpeg-builds.test.mjs test/sapflow-broadcast-pipeline.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_broadcast }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (inputs.sapflow_sustained || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe) && 40 || (inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery) && 30 || 20 }}
@@ -157,7 +163,7 @@ jobs:
           path: artifacts/sapflow-checkouts/sapflow
           persist-credentials: false
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes }}
+        if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_broadcast }}
         with:
           repository: forgesworn/forgesworn.dev
           ref: 6335ec480ada5cf0e9716654dd53112fa41d5f3c
@@ -165,7 +171,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_broadcast }}
         id: media-tools
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
@@ -177,11 +183,20 @@ jobs:
           cargo build --locked -p sapflow-rtmp --example rtmp-publish
       - name: Reconstruct the pinned input
         id: sapflow-input
-        if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes }}
+        if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_broadcast }}
         run: |
           python3 test/support/prepare-sapflow-browser-input.py \
             --source-checkout artifacts/sapflow-checkouts/fixture-source \
             --output "$RUNNER_TEMP/sapflow-playback-input.flv"
+      - name: Qualify native broadcaster and the stock packaging reference
+        if: ${{ inputs.sapflow_broadcast }}
+        run: |
+          node --test test/sapflow-broadcast-pipeline.test.mjs
+          mkdir -p artifacts/sapflow-playback
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          node test/sapflow-broadcast-qualification.mjs --sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish" \
+            --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe --input "$RUNNER_TEMP/sapflow-playback-input.flv" \
+            --chrome /opt/google/chrome/chrome --receipt artifacts/sapflow-playback/broadcast-pair.json
       - name: Run steady playback and sender reconnect
         if: ${{ inputs.sapflow }}
         run: |

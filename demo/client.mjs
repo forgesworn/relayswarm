@@ -316,7 +316,13 @@ function mountPlayer({ reloadNative = false, initialStart = false } = {}) {
       initialLoader = hls.config.fLoader;
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (hls !== mountedHls) return;
-        hls.levels.forEach((level, index) => { const option = document.createElement("option"); option.value = String(index); option.textContent = `${level.height}p · ${Math.round(level.bitrate / 1000)} kbps`; byId("quality").append(option); });
+        hls.levels.forEach((level, index) => {
+          const option = document.createElement("option");
+          const bitrate = `${Math.round(level.bitrate / 1000)} kbps`;
+          option.value = String(index);
+          option.textContent = level.height > 0 ? `${level.height}p · ${bitrate}` : bitrate;
+          byId("quality").append(option);
+        });
         if (/^\d+$/u.test(selectedQuality) && Number(selectedQuality) < hls.levels.length) {
           hls.loadLevel = Number(selectedQuality); byId("quality").value = selectedQuality;
         } else byId("quality").value = "-1";
