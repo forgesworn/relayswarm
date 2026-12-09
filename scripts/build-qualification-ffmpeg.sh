@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# != 1 )) || [[ "$(uname -sm)" != "Linux x86_64" ]]; then
+  echo 'Usage on Linux x86_64: scripts/build-qualification-ffmpeg.sh NEW_BUILD_DIRECTORY' >&2
+  exit 2
+fi
+
+source_url=https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+source_sha=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+signer=FCF986EA15E6E293A5644F10B4322F04D67658D8
+image=ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+snapshot=20261208T000000Z
+
+mkdir -- "$1"
+build=$(realpath -- "$1")
+mkdir "$build/provenance"
+provenance=$build/provenance
+curl_options=(--fail --silent --show-error --location --retry 2 --max-time 90)
+curl "${curl_options[@]}" "$source_url" -o "$build/ffmpeg-source.tar.xz"
+curl "${curl_options[@]}" "$source_url.asc" -o "$build/release-signature.asc"
+curl "${curl_options[@]}" https://ffmpeg.org/ffmpeg-devel.asc -o "$build/signer.asc"
+printf '%s  %s\n' "$source_sha" "$build/ffmpeg-source.tar.xz" | sha256sum --check
+gpg --batch --no-options --dearmor -o "$build/signer.gpg" "$build/signer.asc"
+gpgv --keyring "$build/signer.gpg" --status-fd 1 "$build/release-signature.asc" "$build/ffmpeg-source.tar.xz" \
+  > "$provenance/release-signature-verification.txt"
+awk -v signer="$signer" '
+  $1 == "[GNUPG:]" && $2 == "GOODSIG" { good++ }
+  $1 == "[GNUPG:]" && $2 == "VALIDSIG" && $3 == signer { valid++; timestamp = $5 }
+  END {
+    if (good != 1 || valid != 1 || timestamp !~ /^[0-9]+$/) exit 1
+    print timestamp
+  }
+' "$provenance/release-signature-verification.txt" > "$build/source-date-epoch"
+
+printf '%s\n' "deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/$snapshot/ noble main universe" \
+  "deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/$snapshot/ noble-updates main universe" \
+  "deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/$snapshot/ noble-security main universe" \
+  > "$provenance/ubuntu.list"
+
+docker run --rm --platform linux/amd64 --interactive \
+  --mount "type=bind,src=$build,dst=/work" \
+  --mount type=bind,src=/etc/ssl/certs/ca-certificates.crt,dst=/etc/ssl/certs/ca-certificates.crt,readonly \
+  "$image" bash -se <<'BUILD'
+set -o pipefail
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C TZ=UTC
+apt_options=(-o Dir::Etc::sourcelist=/work/provenance/ubuntu.list -o Dir::Etc::sourceparts=-
+  -o Acquire::Retries=2 -o Acquire::https::Timeout=25)
+apt-get "${apt_options[@]}" update -qq
+apt-get "${apt_options[@]}" install -y --no-install-recommends \
+  gcc libc6-dev make nasm pkg-config xz-utils libx264-dev libgnutls28-dev
+dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > /work/provenance/packages.tsv
+export SOURCE_DATE_EPOCH
+SOURCE_DATE_EPOCH=$(cat /work/source-date-epoch)
+mkdir /build
+tar -xJf /work/ffmpeg-source.tar.xz --strip-components=1 -C /build
+cd /build
+./configure --disable-autodetect --disable-doc --disable-debug --enable-gpl --enable-libx264 --enable-gnutls
+make -j"$(nproc)" ffmpeg ffprobe > /work/compile.log 2>&1 || {
+  tail -n 80 /work/compile.log
+  exit 1
+}
+install -m 0555 ffmpeg ffprobe /work/
+BUILD
+
+(cd "$build" && sha256sum ffmpeg ffprobe) > "$provenance/SHA256SUMS"
+"$build/ffmpeg" -hide_banner -version > "$provenance/ffmpeg-version.txt"
+"$build/ffprobe" -hide_banner -version > "$provenance/ffprobe-version.txt"
+"$build/ffmpeg" -hide_banner -encoders > "$provenance/encoders.txt"
+"$build/ffmpeg" -hide_banner -muxers > "$provenance/muxers.txt"
+grep -Eq '^[[:space:]]+V[^ ]+[[:space:]]+libx264[[:space:]]' "$provenance/encoders.txt"
+grep -Eq '^[[:space:]]+A[^ ]+[[:space:]]+aac[[:space:]]' "$provenance/encoders.txt"
+grep -Eq '^[[:space:]]+E[[:space:]]+hls[[:space:]]' "$provenance/muxers.txt"
+ldd "$build/ffmpeg" > "$provenance/ffmpeg-runtime-links.txt"
+if grep -q 'not found' "$provenance/ffmpeg-runtime-links.txt"; then
+  cat "$provenance/ffmpeg-runtime-links.txt" >&2
+  exit 1
+fi
+awk '/=> \// {print $3}' "$provenance/ffmpeg-runtime-links.txt" | sort -u | xargs -r sha256sum \
+  > "$provenance/ffmpeg-runtime-libraries.sha256"
+jq -n --arg source "$source_url" --arg signer "$signer" \
+  --arg image "$image" --arg aptSnapshot "$snapshot" --arg archiveSha256 "$source_sha" \
+  --arg buildRecipeSha256 "$(sha256sum "$0" | cut -d ' ' -f 1)" \
+  --arg ffmpegSha256 "$(awk '$2 == "ffmpeg" {print $1}' "$provenance/SHA256SUMS")" \
+  '{source: {url: $source, version: "9.1", openPgpSigner: $signer, patches: [], archiveSha256: $archiveSha256},
+    build: {image: $image, aptSnapshot: $aptSnapshot, recipeSha256: $buildRecipeSha256},
+    ffmpegSha256: $ffmpegSha256}' > "$provenance/build.json"
+cat "$provenance/build.json"
