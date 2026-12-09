@@ -5,12 +5,18 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      swift_transport_only:
+        description: Check Swift schema-3 transport with Chrome using synthetic bytes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   native-realtime:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.swift_transport_only }}
     name: Native realtime (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -61,5 +67,41 @@ jobs:
             target/realtime-native/
             target/native-turn-lifecycle.json
             target/native-browser.json
+          if-no-files-found: error
+          retention-days: 14
+
+  swift-transport-only:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.swift_transport_only }}
+    name: Swift SDK and Chrome schema-3 transport
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: forgesworn/relayswarm-kit
+          ref: f312c0a0229397050dd115aa4c854d31477f665d
+          path: .interop-sdk
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install chrome
+      - name: Transfer a verified object from two Chrome holders
+        run: npm run test:interop:kit -- --pieces --transport-only --evidence artifacts/current-sdk-pieces-transport-ci.json
+        env:
+          RELAYSWARM_KIT_DIR: .interop-sdk
+      - name: Retain the Swift transport receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: current-sdk-browser-transport-only
+          path: |
+            artifacts/current-sdk-pieces-transport-ci.json
+            artifacts/current-sdk-pieces-transport-ci-failure.json
           if-no-files-found: error
           retention-days: 14
