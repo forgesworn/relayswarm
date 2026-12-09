@@ -164,9 +164,17 @@ function probeFrames() {
     if (!event.target.closest("#start")) return;
     const video = document.querySelector("video"), start = performance.now();
     const probe = { start: performance.timeOrigin + start, firstFrameMs: null, firstMediaTime: null, lastFrameAt: null, lastMediaTime: null,
-      presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {} };
+      presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {}, dropObservations: [] };
     window.sapflowFrameProbe = probe;
+    let lastDropCount = 0;
     function frame(now, metadata) {
+      const fragment = activeFragment;
+      const { droppedVideoFrames } = video.getVideoPlaybackQuality();
+      if (droppedVideoFrames > lastDropCount && probe.dropObservations.length < 32) {
+        probe.dropObservations.push({ epochMs: performance.timeOrigin + now, mediaTime: metadata.mediaTime,
+          precedingMediaTime: probe.lastMediaTime, droppedVideoFrames, sequence: fragment?.sequence, discontinuity: fragment?.cc });
+      }
+      lastDropCount = droppedVideoFrames;
       probe.firstFrameMs ??= now - start;
       probe.firstMediaTime ??= metadata.mediaTime;
       if (probe.lastFrameAt !== null) probe.maxFrameGapMs = Math.max(probe.maxFrameGapMs, now - probe.lastFrameAt);
@@ -175,7 +183,6 @@ function probeFrames() {
       probe.presented = metadata.presentedFrames;
       const resolution = `${metadata.width}x${metadata.height}`;
       if (!probe.resolutions.includes(resolution)) probe.resolutions.push(resolution);
-      const fragment = activeFragment;
       const previousEnd = fragment && bufferedEnd.get(fragment.cc - 1);
       if (fragment && metadata.mediaTime >= fragment.start && metadata.mediaTime < fragment.end &&
           (previousEnd === undefined || metadata.mediaTime > previousEnd)) {
@@ -184,6 +191,7 @@ function probeFrames() {
           decodedAudioAtFirstFrame: video.webkitAudioDecodedByteCount, frames: 0 };
         entry.frames++;
         entry.lastMediaTime = metadata.mediaTime;
+        entry.lastFrameEpochMs = performance.timeOrigin + now;
       }
       video.requestVideoFrameCallback(frame);
     }
@@ -342,18 +350,18 @@ try {
     assert.ok(result.isLive && !result.paused && result.visible, "Expected visible, active live playback");
     assert.ok(result.presented >= 500 && result.decodedAudioBytes > 0 && result.lastMediaTime - result.firstMediaTime >= 26 &&
       Number.isFinite(result.lastFrameAgeMs) && result.lastFrameAgeMs < 1000, "Continuous video and decoded audio are required");
-    assert.equal(result.droppedVideoFrames, 0);
+    assert.equal(result.droppedVideoFrames, 0, `Chrome dropped video frames in ${result.expectedMode}/${result.role}`);
     assert.equal(result.stallEvents, 0);
     assert.equal(result.stallMs, 0);
     assert.equal(result.fatalErrors, 0);
     assert.equal(result.nativeError, null);
     assert.deepEqual(result.errors, []);
     if (receipt.restart) {
-      const { beforeKill, afterReconnect, restartedAt } = receipt.restart;
+      const { beforeKill, afterReconnect, stoppedAt, restartedAt } = receipt.restart;
       const earlier = result.discontinuities[beforeKill.discontinuity];
       const resumed = result.discontinuities[afterReconnect.discontinuity];
       assert.ok(result.maxFrameGapMs < 500, "The sender restart interrupted frame presentation");
-      assert.ok(earlier?.frames > 0, "Viewer did not render the first sender's video");
+      assert.ok(earlier?.frames > 0 && earlier.firstFrameEpochMs < stoppedAt, "Viewer must render the first sender's video before it is killed");
       assert.ok(resumed?.firstSequence >= afterReconnect.lastSequence && resumed.firstFrameEpochMs >= restartedAt &&
         Number.isFinite(resumed.previousBufferedEnd) && resumed.firstMediaTime > resumed.previousBufferedEnd &&
         resumed.frames >= 100 && resumed.lastMediaTime - resumed.firstMediaTime >= 5 &&
