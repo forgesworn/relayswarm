@@ -35,10 +35,12 @@ const deadlineMs = integer(values["deadline-ms"], "--deadline-ms", 30_000);
 const compareChromeDrain = values["compare-chrome-drain"];
 const compareWebTransport = values["webtransport-binary"];
 const loopbackWitness = values["linux-loopback-witness"];
+const traceChromeDrain = values["trace-chrome-drain"] === true;
+const refillComparison = loopbackWitness && compareChromeDrain ? { chromeDrainTrace: traceChromeDrain } : {};
 assert(!(compareChromeDrain && (values["quic-binary"] || compareWebTransport)), "--compare-chrome-drain compares Chrome thresholds only");
 assert(!(compareWebTransport && values["quic-binary"]), "--webtransport-binary compares the two Chrome transports only");
-assert(!loopbackWitness || process.platform === "linux" && compareWebTransport,
-  "--linux-loopback-witness requires the Linux WebTransport comparison");
+assert(!loopbackWitness || process.platform === "linux" && (compareWebTransport || compareChromeDrain),
+  "--linux-loopback-witness requires Linux and either the WebTransport or Chrome refill comparison");
 const require = createRequire(import.meta.url);
 const localAddresses = new Set(Object.values(networkInterfaces()).flat().map(({ address }) => address));
 const sizes = [200_000, 670_000, 6 * 1024 * 1024];
@@ -116,7 +118,7 @@ try {
   if (loopbackWitness) readNetem();
   if (values["quic-binary"]) quic = await openQuicObjectBenchmark(values["quic-binary"]);
   if (!compareChromeDrain && !compareWebTransport) native = await openNativeBenchmark();
-  browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: values["trace-chrome-drain"], loopbackWitness });
+  browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: traceChromeDrain, loopbackWitness });
   if (compareWebTransport) {
     webTransport = await openWebTransportObjectBenchmark(compareWebTransport, browser.origin);
     assert.equal(await browser.verifyWebTransportPin(webTransport.endpoint), true);
@@ -156,7 +158,7 @@ try {
             await delay(35);
             observation.after = readNetem();
             observation.traffic = netemDelta(observation.before, observation.after, row.verifiedBytes);
-            observation.route = transportRoute(name, row, webTransport.endpoint);
+            observation.route = transportRoute(name, row, webTransport?.endpoint);
           }
           assert.equal(row.verifiedBytes, row.deadlineMet ? size : 0);
           rows.push(row);
@@ -182,13 +184,13 @@ try {
     ...(webTransport ? { chromeWebTransport: { implementation: "webtransport-go", version: webTransport.webTransportVersion,
       quicGoVersion: webTransport.quicGoVersion, goVersion: webTransport.goVersion, wrongCertificateHashRejected: true } } : {}),
     scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
-    ...(loopbackWitness ? { syntheticMicrophoneGranted: true, loopbackSamples } : {}),
+    ...(loopbackWitness ? { syntheticMicrophoneGranted: true, loopbackSamples, ...refillComparison } : {}),
     measurements,
   };
   console.log(JSON.stringify(receipt, null, 2));
 } catch (error) {
   if (loopbackWitness) console.log(JSON.stringify({ deadlineMs, chrome: browser?.version ?? null,
-    syntheticMicrophoneGranted: Boolean(browser), loopbackSamples, failure: error.message }));
+    syntheticMicrophoneGranted: Boolean(browser), loopbackSamples, ...refillComparison, failure: error.message }));
   throw error;
 } finally {
   try { await Promise.all([native?.close(), browser?.close(), quic?.close()]); }

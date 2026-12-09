@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Compare the existing Chrome object arms inside one disposable Linux netns.
 
-Build the project's pinned test/support/webtransport-loopback Go helper and
-install the locked Node dependencies and Google Chrome before entering the
-namespace. Run this trusted script on an isolated Linux runner:
+Install the locked Node dependencies and Google Chrome before entering the
+namespace. To compare WebTransport, also build the project's pinned
+test/support/webtransport-loopback Go helper. Run on an isolated Linux runner:
 
   sudo -n python3 -B test/support/bench-loopback-delay.py \
     --node "$(command -v node)" --chrome /opt/google/chrome/chrome \
     --webtransport-binary /absolute/path/to/webtransport-loopback > receipt.json
+
+For the Chrome-only 32/96 KiB refill comparison use --compare-chrome-drain
+in place of --webtransport-binary and run --trace-chrome-drain separately.
 
 The baseline also uses netem, with zero delay. The other profile adds 12 ms
 at each loopback egress. Exit 1 means invalid evidence or incomplete cleanup.
@@ -33,6 +36,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 SIZES = (200_000, 670_000, 6 * 1024 * 1024)
 ARMS = ("chromeWebRtc", "chromeWebTransport")
+REFILL_THRESHOLDS = {"chromeWebRtc": 32 * 1024, "chromeEarlierRefill": 96 * 1024}
 PROFILE = (0, 12, 12, 0)
 PRIVATE_ADDRESS = "192.0.2.1"
 ISOLATED_PATH = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -100,25 +104,46 @@ def confirm_links(name):
             raise RuntimeError(f"No local dev lo route for {address}")
 
 
-def arm_order(samples):
+def arm_order(samples, arms):
     return [(size, trial, arm)
             for size in SIZES
             for trial in range(1, samples + 1)
-            for arm in (ARMS if trial % 2 else ARMS[::-1])]
+            for arm in (arms if trial % 2 else arms[::-1])]
 
 
-def compare(runs, samples):
+def check_refill_samples(report, trace):
+    if report.get("chromeDrainTrace") is not trace or any(
+            arm in report for arm in ("chromeWebTransport", "hyperDht", "nativeQuic")):
+        raise RuntimeError("Invalid Chrome refill comparison or trace mode")
+    for row in report["loopbackSamples"]:
+        arm, sample = row["arm"], row["sample"]
+        threshold = REFILL_THRESHOLDS[arm]
+        if sample["senderLowThresholdBytes"] != threshold or ("drainTrace" in sample) != trace:
+            raise RuntimeError(f"Invalid threshold or trace presence in {arm} sample")
+        if trace:
+            drain = sample["drainTrace"]
+            sender, receiver = drain["sender"], drain["receiver"]
+            if (sender["lowThresholdBytes"] != threshold
+                    or not 0 <= sender["lowEventsWithRefill"] <= sender["lowEvents"]
+                    or not 0 <= sample["verifiedBytes"] <= receiver["deliveredBinaryBytes"] <= sender["queuedBinaryBytes"] <= row["size"]
+                    or not 0 <= drain["resultMs"] <= sample["requestMs"]):
+                raise RuntimeError(f"Inconsistent drain and transfer observations in {arm} sample")
+
+
+def compare(runs, samples, refill_trace=None):
     if tuple(run["delayMs"] for run in runs) != PROFILE:
         raise RuntimeError("Incomplete or misordered delay profiles")
-    expected_order = arm_order(samples)
+    expected_order = arm_order(samples, ARMS if refill_trace is None else tuple(REFILL_THRESHOLDS))
     first = None
     for index, run in enumerate(runs):
         report = run["report"]
         if (report["deadlineMs"] != 3000 or report["syntheticMicrophoneGranted"] is not True
                 or [(row["size"], row["trial"], row["arm"]) for row in report["loopbackSamples"]] != expected_order):
             raise RuntimeError(f"Invalid time budget, synthetic browser setup or arm order in run {index + 1}")
-        identity = [report["chrome"], report["node"], report["chromeWebTransport"],
-                    [(row["size"], row["sha256"]) for row in report["measurements"]]]
+        if refill_trace is not None:
+            check_refill_samples(report, refill_trace)
+        helper = report["chromeWebTransport"] if refill_trace is None else None
+        identity = [report["chrome"], report["node"], helper, [(row["size"], row["sha256"]) for row in report["measurements"]]]
         if first is not None and identity != first:
             raise RuntimeError("Browser, helper or object identity changed between profiles")
         first = identity
@@ -175,24 +200,40 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--node", required=True)
     parser.add_argument("--chrome", required=True)
-    parser.add_argument("--webtransport-binary", required=True)
+    comparison = parser.add_mutually_exclusive_group(required=True)
+    comparison.add_argument("--webtransport-binary")
+    comparison.add_argument("--compare-chrome-drain", action="store_true")
+    parser.add_argument("--trace-chrome-drain", action="store_true")
     parser.add_argument("--samples", type=int, choices=(2, 4, 6), default=2)
     args = parser.parse_args()
+    if args.trace_chrome_drain and not args.compare_chrome_drain:
+        parser.error("--trace-chrome-drain requires --compare-chrome-drain")
     if platform.system() != "Linux":
         parser.error("This fixture needs Linux iproute2 and a disposable network namespace")
     uid, gid = int(os.environ.get("SUDO_UID", "0")), int(os.environ.get("SUDO_GID", "0"))
     if os.geteuid() != 0 or uid == 0 or gid == 0:
         parser.error("Use sudo from the non-root runner account")
-    executables = [Path(name).resolve(strict=True) for name in (args.node, args.chrome, args.webtransport_binary)]
+    names = [args.node, args.chrome]
+    if args.webtransport_binary is not None:
+        names.append(args.webtransport_binary)
+    executables = [Path(name).resolve(strict=True) for name in names]
     if not all(path.is_file() and os.access(path, os.X_OK) for path in executables):
-        parser.error("Node, Chrome and the already built Go helper must be executable files")
-    with executables[2].open("rb") as helper:
-        helper_digest = file_digest(helper, "sha256").hexdigest()
+        parser.error("Node, Chrome and any supplied Go helper must be executable files")
+    node, chrome, *helpers = executables
 
     name = f"rs-object-{secrets.token_hex(6)}"
     receipt = {"v": 1, "scope": "Comparison of local Chrome implementations with synthetic verified objects",
-               "profileDelayPerPacketMs": PROFILE, "webTransportBinarySha256": helper_digest,
-               "runs": [], "failures": [], "cleanup": {"namespaceRemoved": False}}
+               "profileDelayPerPacketMs": PROFILE, "runs": [], "failures": [], "cleanup": {"namespaceRemoved": False}}
+    if args.compare_chrome_drain:
+        mode_args = ["--compare-chrome-drain"]
+        if args.trace_chrome_drain:
+            mode_args.append("--trace-chrome-drain")
+        receipt["chromeDrainTrace"] = args.trace_chrome_drain
+    else:
+        helper, = helpers
+        with helper.open("rb") as binary:
+            receipt["webTransportBinarySha256"] = file_digest(binary, "sha256").hexdigest()
+        mode_args = ["--webtransport-binary", str(helper)]
     created = False
     inode = None
 
@@ -237,9 +278,8 @@ def main():
                 receipt["runs"].append(run)
                 run["qdisc"] = configure_qdisc(prefix, profile)
                 run["udpRoundTripsMs"] = json.loads(checked(*prefix, *as_runner, sys.executable, "-B", "-c", UDP_PROBE))
-                node, chrome, helper = executables
                 result = subprocess.run((*prefix, *as_runner, *env, str(node), "scripts/bench-loopback-object.mjs",
-                    "--chrome", str(chrome), "--webtransport-binary", str(helper), "--samples", str(args.samples),
+                    "--chrome", str(chrome), *mode_args, "--samples", str(args.samples),
                     "--deadline-ms", "3000", "--linux-loopback-witness"),
                     cwd=ROOT, text=True, capture_output=True, timeout=180)
                 run["exitCode"] = result.returncode
@@ -248,7 +288,7 @@ def main():
                     raise RuntimeError("Browser comparison failed: " + result.stderr.strip()[-2000:])
             if namespace_pids(name):
                 raise RuntimeError("Final profile left processes in the namespace")
-        receipt["comparison"] = compare(receipt["runs"], args.samples)
+        receipt["comparison"] = compare(receipt["runs"], args.samples, args.trace_chrome_drain if args.compare_chrome_drain else None)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         receipt["failures"].append(str(error))
     finally:

@@ -10,13 +10,17 @@ on:
         description: Compare Chrome object transports with and without fixed Linux loopback delay
         type: boolean
         default: false
+      chromeRefillDelay:
+        description: Compare Chrome WebRTC refill thresholds with fixed Linux loopback delay
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   native-realtime:
-    if: ${{ !inputs.objectTransportDelay }}
+    if: ${{ !inputs.objectTransportDelay && !inputs.chromeRefillDelay }}
     name: Native realtime (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -103,5 +107,41 @@ jobs:
         with:
           name: chrome-object-transport-loopback-delay
           path: ${{ runner.temp }}/loopback-delay.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  chrome-refill-delay:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.chromeRefillDelay && github.ref_type == 'branch' && github.repository == 'forgesworn/RelaySwarm' }}
+    name: Chrome WebRTC refill thresholds with fixed Linux loopback delay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chrome
+      - name: Compare verified request times without tracing
+        run: |
+          sudo -n python3 -B test/support/bench-loopback-delay.py \
+            --node "$(command -v node)" --chrome /opt/google/chrome/chrome \
+            --compare-chrome-drain --samples 6 > "$RUNNER_TEMP/chrome-refill-timing.json"
+      - name: Record refill and delivery diagnostics in a separate comparison
+        run: |
+          sudo -n python3 -B test/support/bench-loopback-delay.py \
+            --node "$(command -v node)" --chrome /opt/google/chrome/chrome \
+            --compare-chrome-drain --trace-chrome-drain --samples 2 > "$RUNNER_TEMP/chrome-refill-trace.json"
+      - name: Retain timing, drain, route and qdisc evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: chrome-refill-loopback-delay
+          path: |
+            ${{ runner.temp }}/chrome-refill-timing.json
+            ${{ runner.temp }}/chrome-refill-trace.json
           if-no-files-found: warn
           retention-days: 14

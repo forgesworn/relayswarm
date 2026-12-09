@@ -46,7 +46,7 @@ export function transportRoute(arm, sample, endpoint) {
     // The existing benchmark also rejects a deliberately incorrect certificate pin.
     return { serverPort: Number(url.port), routes: [requireLoopbackRoute(url.hostname, url.hostname)] };
   }
-  assert.equal(arm, "chromeWebRtc");
+  assert(arm === "chromeWebRtc" || arm === "chromeEarlierRefill", "Unexpected loopback transport arm");
   assert.equal(sample.selectedHostUdp?.length, 2, "Missing selected WebRTC host endpoints");
   const [donor, receiver] = sample.selectedHostUdp;
   assert.deepEqual(donor.local, receiver.remote, "WebRTC endpoints are not reciprocal");
