@@ -14,6 +14,7 @@ const observationMs = 30_000;
 const target = { donor: 8, audience: 11 };
 const forward = { donor: [20, 30], audience: [6, 6] };
 const pacing = { path: '/media/*.mp4', latencyMs: 10, downloadBytesPerSecond: 3_700_000 };
+const startBoundaryComparison = process.argv[2] === '--start-boundary';
 
 function inspectTrace(core, trace, acceptedLoads) {
   if (trace?.capacity !== 32768 || trace.dropped !== 0 || !Array.isArray(trace.rows) || trace.rows.length > trace.capacity)
@@ -50,7 +51,8 @@ function inspectViewer(core, viewer, settings) {
   const [maxBufferLength, maxMaxBufferLength] = forward[role] ?? [];
   const configuration = options?.enabled === (settings.setting === 'on') && options.liveSyncDuration === target[role] &&
     options.maxBufferLength === maxBufferLength && options.maxMaxBufferLength === maxMaxBufferLength &&
-    options.warmAhead === false && options.steadyPeerWindow === false && options.bufferedMixedRanges === true && options.coreState === 'ready';
+    options.warmAhead === false && options.steadyPeerWindow === false && options.bufferedMixedRanges === true && options.coreState === 'ready' &&
+    (!startBoundaryComparison || options.startOnSegmentBoundary === (settings.startBoundary === 'on' && role === 'audience'));
   const packet = rendered?.sourcePacket;
   const firstMedia = sha256(accepted?.sha256) && accepted.sha256 === rendered?.sha256 &&
     sha256(packet?.sha256) && rendered.firstVideoPacketSha256 === packet.sha256 &&
@@ -60,8 +62,9 @@ function inspectViewer(core, viewer, settings) {
   const lag = Array.isArray(samples) && samples.length >= 24 && samples.every((row, index) => {
     if (!Array.isArray(row) || row.length !== 3) return false;
     const [at, lag, sync] = row;
+    const expectedSync = target[role] + (startBoundaryComparison && settings.startBoundary === 'off' && role === 'audience' ? stallEvents : 0);
     return finite(at) && at >= viewer.start + 5000 && at <= settings.cutoffEpochMs && (!index || at > samples[index - 1][0]) &&
-      finite(lag) && lag > 0 && sync === target[role];
+      finite(lag) && lag > 0 && sync === expectedSync;
   }) ? samples.map(([, lag]) => lag).sort((a, b) => a - b) : [];
   const visible = viewer.visible === true && viewer.hiddenDuringObservation === false &&
     [viewer.firstFrameVisibility, viewer.terminalVisibility].every(sample => sample?.state === 'visible' && sample.intersection > 0);
@@ -73,8 +76,10 @@ function inspectViewer(core, viewer, settings) {
     qualityOffset >= 0 && qualityOffset <= 1000 &&
     droppedVideoFrames === 0 && stallEvents === 0 && viewer.stallMs === 0 && fatalErrors === 0;
   const topology = viewer.mode === 'peer-first' && viewer.effectiveMode === 'peer-first' &&
-    (role === 'donor' ? viewer.serving === true && viewer.uploadLimit === 1_250_000 && viewer.uploadedBytes > 0 :
-      role === 'audience' && viewer.serving === false && viewer.uploadedBytes === 0 && viewer.peerBytes > 0);
+    (role === 'donor' ? viewer.serving === true && viewer.uploadLimit === 1_250_000 && (startBoundaryComparison || viewer.uploadedBytes > 0) :
+      role === 'audience' && viewer.serving === false && viewer.uploadedBytes === 0 && (startBoundaryComparison || viewer.peerBytes > 0)) &&
+    (!startBoundaryComparison || viewer.peers === 1 && options?.wasmLinks > 0 && options.workerEnabled === true &&
+      viewer.transmuxWorkers?.length > 0 && options.levels === 1 && options.autoLevel === true);
   const http = viewer.originUnlocatedBodyBytes === 0 && viewer.originOverlappingBodyBytes === 0 &&
     viewer.originFailedRequests === 0 && Number.isSafeInteger(originBodyBytes);
   const observedPacing = viewer.originMediaPacing;
@@ -83,9 +88,21 @@ function inspectViewer(core, viewer, settings) {
   const acceptedIds = new Set(viewer.matchedMedia?.accepted?.map(([id]) => id));
   const acceptedLoads = new Set(measuredProbe?.activation?.starts?.filter(row => row.acceptedByCutoff &&
     acceptedIds.has(row.objectId)).map(row => row.load));
+  const startup = startBoundaryComparison ? {
+    firstFrameMs: viewer.firstFrameMs,
+    firstFrameBufferAheadSeconds: viewer.firstFrameBufferAheadSeconds,
+    firstObject: accepted?.sha256,
+    maxFrameGapMs: viewer.maxFrameGapMs,
+    stallMs: viewer.stallMs,
+    openingStall: stallEvents === 1 && viewer.irregularFrames?.some(frame =>
+      frame.atEpochMs - viewer.start <= 5000 && frame.atEpochMs >= viewer.start && frame.wallGapMs >= 500 &&
+      frame.mediaGapMs >= 0 && frame.mediaGapMs <= 150 &&
+      frame.mediaTime - frame.mediaGapMs / 1000 <= rendered?.end + 1 / 30 && frame.mediaTime >= rendered?.end - 1 / 30),
+    firstOriginObjectMs: observedPacing?.witness?.bodyBytes === accepted?.bytes ? observedPacing?.witness?.completeMs : null,
+  } : null;
   return { role, configuration, firstMedia, packet, firstPosition: rendered ? rendered.mediaTime - rendered.start : null,
     strictPlayback, topology, http, paced, start: viewer.start, lagSamples: lag.length, medianLag: lag[Math.ceil(lag.length / 2) - 1] ?? null,
-    originBodyBytes, peerBytes: viewer.peerBytes, droppedVideoFrames, stallEvents, fatalErrors,
+    originBodyBytes, peerBytes: viewer.peerBytes, droppedVideoFrames, stallEvents, fatalErrors, ...(startup && { startup }),
     trace: inspectTrace(core, measuredProbe?.trace, acceptedLoads) };
 }
 
@@ -96,15 +113,18 @@ function inspectArm(core, receipt, wasmDigest, [packager, setting]) {
   const shared = { source: relaySwarm?.gitCommit, fixtureSha256, wasmDigest, packetProbeSha256, chrome, platform };
   const kind = packager === 'sapflow' ? 'relayswarm-sapflow-playback' : 'relayswarm-ffmpeg-reference-playback';
   const identity = receipt.version === 2 && receipt.kind === kind && receipt.network === 'loopback' &&
-    receipt.scenario === 'uhd-measured-probe' && receipt.observationMs === observationMs && relaySwarm?.dirty === false &&
+    receipt.scenario === (startBoundaryComparison ? 'uhd-start-boundary' : 'uhd-measured-probe') &&
+    receipt.observationMs === observationMs && relaySwarm?.dirty === false &&
     /^[0-9a-f]{40}$/u.test(shared.source) && [fixtureSha256, packetProbeSha256, ...pins].every(sha256) &&
-    settings.wasmSha256 === wasmDigest && settings.setting === setting && settings.packager === packager &&
+    settings.wasmSha256 === wasmDigest && settings.packager === packager &&
+    (startBoundaryComparison ? settings.startBoundary === setting && settings.setting === 'off' : settings.setting === setting) &&
     Boolean(chrome && platform?.os && platform?.arch && platform?.node);
   const room = receipt.rooms?.length === 1 && receipt.rooms[0].mode === 'peer-first' ? receipt.rooms[0] : null;
   const viewers = room?.viewers.map(viewer => inspectViewer(core, viewer, settings)) ?? [];
   const exposure = viewers.length === 2 && roles.every(role => viewers.some(viewer => viewer.role === role)) &&
     same([settings.targetSeconds, target]) && same([settings.forwardBufferSeconds, forward]) && same([settings.audienceOriginPacing, pacing]) &&
     finite(settings.startEpochMs) && settings.cutoffEpochMs - settings.startEpochMs === observationMs &&
+    (!startBoundaryComparison || !receipt.cleanupErrors?.length) &&
     receipt.liveSequenceEnd - receipt.liveSequenceStart >= 13 && viewers.every(viewer => viewer.configuration && viewer.topology &&
       viewer.paced && viewer.lagSamples >= 24 && Math.abs(viewer.start - settings.startEpochMs) <= 250);
   const strictPlayback = receipt.ok === true && !receipt.cleanupErrors?.length && viewers.length === 2 &&
@@ -142,10 +162,36 @@ function comparePair(off, on, control, candidate) {
       candidateAudience.peerBytes > controlAudience.peerBytes };
 }
 
+function compareStartupBoundary(off, on) {
+  const matchedStart = off.exposure && on.exposure && roles.every(role => {
+    const control = off.viewers.find(viewer => viewer.role === role);
+    const candidate = on.viewers.find(viewer => viewer.role === role);
+    return control.firstMedia && candidate.firstMedia && control.startup.firstObject === candidate.startup.firstObject &&
+      same([control.packet, candidate.packet]) && (role === 'audience' ||
+        Math.abs(control.firstPosition - candidate.firstPosition) <= 1 / 30 && Math.abs(control.medianLag - candidate.medianLag) <= 0.5);
+  });
+  const control = off.viewers.find(viewer => viewer.role === 'audience');
+  const candidate = on.viewers.find(viewer => viewer.role === 'audience');
+  const before = control?.startup, after = candidate?.startup;
+  const bufferGain = finite(before?.firstFrameBufferAheadSeconds) && finite(after?.firstFrameBufferAheadSeconds)
+    ? after.firstFrameBufferAheadSeconds - before.firstFrameBufferAheadSeconds : null;
+  const firstFrameDeltaMs = finite(before?.firstFrameMs) && finite(after?.firstFrameMs) ? after.firstFrameMs - before.firstFrameMs : null;
+  const medianLagDeltaSeconds = finite(control?.medianLag) && finite(candidate?.medianLag) ? candidate.medianLag - control.medianLag : null;
+  const samePacing = finite(before?.firstOriginObjectMs) && finite(after?.firstOriginObjectMs) &&
+    Math.abs(before.firstOriginObjectMs - after.firstOriginObjectMs) <= 150;
+  const resolvedOpeningStall = matchedStart && samePacing && before?.openingStall === true && candidate.stallEvents === 0 &&
+    after.stallMs === 0 && finite(after.maxFrameGapMs) && after.maxFrameGapMs < 500 &&
+    candidate.firstPosition >= 0 && candidate.firstPosition <= 0.1 && control.firstPosition - candidate.firstPosition >= 0.7 &&
+    bufferGain >= 0.7 && finite(firstFrameDeltaMs) && firstFrameDeltaMs <= 100;
+  return { packager: off.packager, matchedStart, samePacing, bufferGain, firstFrameDeltaMs, medianLagDeltaSeconds,
+    resolvedOpeningStall, candidateStrictPlayback: on.strictPlayback,
+    passes: resolvedOpeningStall && on.strictPlayback && finite(medianLagDeltaSeconds) && medianLagDeltaSeconds <= 0.5 };
+}
+
 const wasmBytes = await readFile(new URL('../src/browser/relayswarm-core.wasm', import.meta.url));
 const wasmDigest = createHash('sha256').update(wasmBytes).digest('hex');
 const core = await loadCore(wasmBytes);
-const files = process.argv.slice(2);
+const files = process.argv.slice(startBoundaryComparison ? 3 : 2);
 const receipts = await Promise.all(order.map(async (_, index) => {
   try { return JSON.parse(await readFile(files[index], 'utf8')); }
   catch (error) { return { failure: error.message }; }
@@ -154,9 +200,10 @@ const arms = receipts.map((receipt, index) => inspectArm(core, receipt, wasmDige
 const identity = files.length === order.length && arms.every(arm => arm.identity) && same(arms.map(arm => arm.shared)) &&
   same(arms.slice(0, 2).map(arm => arm.pins)) && same(arms.slice(2).map(arm => arm.pins)) &&
   arms.every((arm, index) => !index || arm.settings.startEpochMs >= arms[index - 1].settings.cutoffEpochMs);
-const strictPlayback = arms.every(arm => arm.strictPlayback);
+const strictPlayback = arms.every(arm => startBoundaryComparison && arm.setting === 'off' || arm.strictPlayback);
 const sameSource = roles.every(role => arms.every(arm => arm.viewers.find(viewer => viewer.role === role)?.firstMedia) &&
   same(arms.map(arm => arm.viewers.find(viewer => viewer.role === role).packet)));
-const comparedPairs = [comparePair(arms[0], arms[1], receipts[0], receipts[1]), comparePair(arms[3], arms[2], receipts[3], receipts[2])];
+const comparedPairs = startBoundaryComparison ? [compareStartupBoundary(arms[0], arms[1]), compareStartupBoundary(arms[3], arms[2])] :
+  [comparePair(arms[0], arms[1], receipts[0], receipts[1]), comparePair(arms[3], arms[2], receipts[3], receipts[2])];
 console.log(JSON.stringify({ identity, strictPlayback, sameSource, comparedPairs, arms }, null, 2));
 if (!(identity && strictPlayback && sameSource && comparedPairs.every(pair => pair.passes))) process.exitCode = 1;
