@@ -28,10 +28,29 @@ compressed input in the reference trials. The broadcaster experiment exposes
 Sapflow as an [opt-in source](BROADCASTING.md#native-sapflow-source). The default
 supervised broadcaster uses FFmpeg for rendition encoding.
 
-The first hosted broadcaster trial verified the native waiting-page handoff,
-two signed segments and their exact byte ranges on each arm. The two opening
-AVC packet sequences matched across both producers. The test timed out on
-browser visibility and playback in both arms before exercising sender reconnect.
+### Native broadcaster comparison
+
+On Ubuntu loopback, Sapflow `4518a19` and stock FFmpeg 6.1.1 packaged the same
+pinned 720p H.264/AAC input. RelaySwarm's publisher served matching opening
+AVC packet sequences, authenticated whole fMP4 segments and returned exact
+HTTP 206 ranges in both arms. The native path handed the waiting page over to
+the player on the same port. Chrome 159 decoded video and audio on both arms
+with zero stalls, dropped frames or fatal errors during the initial two seconds
+of playback. The first visible frames appeared in 78 ms for Sapflow and 63 ms
+for stock FFmpeg in this single trial.
+
+After the native sender was stopped for 3.98 seconds, RelaySwarm still served
+the last signed segment. The publisher kept its identity while advancing from
+sequence 11 to 12 with a new discontinuity. Chrome fetched the signed new
+segment and continued decoding video and audio. Chrome reported one stall
+during recovery and zero dropped frames or fatal errors. The trial covers one
+pre-encoded rendition, with native RTMP input on Sapflow and a paced file on
+FFmpeg. The receipt records the input and executable SHA-256 values.
+[Passing broadcaster receipt](https://github.com/forgesworn/relayswarm/actions/runs/48390067607/artifacts/16329706726)
+
+The first hosted trial verified both producers' opening signed objects and
+exact byte ranges. The browser check timed out on both arms with the smaller
+test viewport, before exercising sender reconnect.
 [Initial broadcaster receipt](https://github.com/forgesworn/relayswarm/actions/runs/48389275057/artifacts/16328250697)
 
 At the eight-second live target, a 30-second synthetic 720p Chrome run on
