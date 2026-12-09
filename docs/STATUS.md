@@ -20,12 +20,19 @@ prerelease of 21 October 2026, including failures recorded then, is in
 
 ## Native Sapflow playback (9 December 2026)
 
-Sapflow is the candidate to take over native H.264/AAC live ingest and HLS
-packaging. The qualification harness sends an already-encoded stream over
-RTMP with Sapflow's Rust sender, mirrors complete fMP4 segments and plays them
-through RelaySwarm in Chrome. Stock FFmpeg packages the same compressed
-input in the reference trials. The supervised `npm run broadcast` path still
-uses FFmpeg, including for rendition encoding.
+Sapflow is the project's native Rust engine for live ingest and HLS packaging
+of already-encoded H.264/AAC. The qualification harness sends an encoded
+stream over RTMP with Sapflow's Rust sender, mirrors complete fMP4 segments
+and plays them through RelaySwarm in Chrome. Stock FFmpeg packages the same
+compressed input in the reference trials. The broadcaster experiment exposes
+Sapflow as an [opt-in source](BROADCASTING.md#native-sapflow-source). The default
+supervised broadcaster uses FFmpeg for rendition encoding.
+
+The first hosted broadcaster trial verified the native waiting-page handoff,
+two signed segments and their exact byte ranges on each arm. The two opening
+AVC packet sequences matched across both producers. The test timed out on
+browser visibility and playback in both arms before exercising sender reconnect.
+[Initial broadcaster receipt](https://github.com/forgesworn/relayswarm/actions/runs/48389275057/artifacts/16328250697)
 
 At the eight-second live target, a 30-second synthetic 720p Chrome run on
 Ubuntu recorded 12,946,652 B of HTTP media response bodies in the HTTP-only
