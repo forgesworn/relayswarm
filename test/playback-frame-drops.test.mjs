@@ -3,7 +3,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 
-function setup(cutoffEpochMs, baseline = 0) {
+function setup(cutoffEpochMs, baseline = 0, reuseSample = false) {
   let drops = baseline, reads = 0;
   const window = {};
   const video = { currentTime: 10, readyState: 4, buffered: { length: 1, start: () => 9, end: () => 15 },
@@ -14,12 +14,27 @@ function setup(cutoffEpochMs, baseline = 0) {
     observe(now, count, height = 2160) {
       drops = count;
       return witness.observe(now, { mediaTime: now / 1000, width: height === 2160 ? 3840 : 640, height, presentedFrames: now,
-        presentationTime: now - 1, expectedDisplayTime: now + 2, processingDuration: 0.004 });
+        presentationTime: now - 1, expectedDisplayTime: now + 2, processingDuration: 0.004 }, reuseSample ? count : undefined);
     },
     snapshot: terminal => structuredClone(witness.snapshot(terminal)),
     reads: () => reads,
   };
 }
+
+test("reuses a supplied drop-counter sample and accepts the frame exactly at the cutoff", () => {
+  const probe = setup(1100, 0, true);
+  assert.equal(probe.observe(28, 0), undefined);
+  const bracket = probe.observe(100, 2);
+  assert.equal(bracket.before.atEpochMs, 1028);
+  assert.equal(bracket.after.atEpochMs, 1100);
+  assert.equal(bracket.after.droppedFrames, 2);
+  assert.equal(probe.observe(101, 3), undefined);
+  assert.equal(probe.reads(), 1, "only the baseline needs a native read");
+  const sample = probe.snapshot(3);
+  assert.equal(sample.samples, 2);
+  assert.equal(sample.lastSampleEpochMs, 1100);
+  assert.equal(sample.unbracketedTerminalDelta, 1);
+});
 
 test("brackets counter changes using adjacent frames, and keeps post-cutoff counts unbracketed", () => {
   const probe = setup(1100);

@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
 import { SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
-import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
+import { attributeFrameDropSegments, installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
 
 const WINDOW_MS = 30_000;
 const visible = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
@@ -426,7 +426,95 @@ test("audience horizon probe changes the treatment buffer and captures ABR withi
     assert.equal(result.loads[0].averageBitrateBps, 25_000_000);
     assert.equal(result.emergencyAborts.length, 1);
     assert.equal(result.emergencyAborts[0].sequence, frag.sn);
+    assert.equal(result.dropSegments, undefined);
   }
+});
+
+function dropSegmentProbe() {
+  let now = 0;
+  const handlers = new Map();
+  const window = { playbackQualificationBounds: { publicationEpochMs: 1000, cutoffEpochMs: 1100 } };
+  runInNewContext(`(${installLiveAudienceHorizon})(config)`, { window, config: { recordDropSegments: true },
+    performance: { timeOrigin: 1000, now: () => now } });
+  const hls = { config: {}, on: (event, record) => handlers.set(event, data => record(event, data)) };
+  window.observeQualificationStartup(hls, { FRAG_LOADING: "loading", BUFFER_APPENDED: "append", MEDIA_DETACHING: "detach" });
+  return {
+    append(at, frag, spans, type = "video", part) {
+      now = at;
+      const buffered = { length: spans.length, start: index => spans[index][0], end: index => spans[index][1] };
+      handlers.get("append")({ frag, part, type, timeRanges: { [type]: buffered } });
+    },
+    detach(at) { now = at; handlers.get("detach")(); },
+    read: () => structuredClone(window.playbackQualificationAudienceHorizon()),
+  };
+}
+
+const videoFragment = (sn, level, cc, startPTS, endPTS) => ({ type: "main", sn, level, cc,
+  elementaryStreams: { video: { startPTS, endPTS }, audiovideo: { startPTS, endPTS } } });
+const presentedFrame = (mediaTime, presentationEpochMs, atEpochMs = presentationEpochMs + 1) =>
+  ({ mediaTime, presentationEpochMs, atEpochMs });
+
+test("drop diagnostic endpoints resolve only unique video PTS available at frame submission", () => {
+  const probe = dropSegmentProbe();
+  const hd = videoFragment(13, 0, 0, 3.75, 4.5);
+  const uhd = videoFragment(14, 1, 1, 4.25, 5);
+  probe.append(10, hd, [[3, 4.25]]);
+  probe.append(20, hd, [[3.8, 4.25]]); // A second append of the same fragment stays one identity.
+  probe.append(50, uhd, [[4.25, 6]], "audiovideo");
+  probe.append(75, videoFragment(15, 0, 1, 4.9, 5.3), [[4.9, 5.3]]);
+  probe.append(80, uhd, [[4.25, 6]], "audio");
+  probe.append(90, { ...uhd, type: "audio" }, [[4.25, 6]]);
+  probe.append(91, { ...uhd, gap: true }, [[4.25, 6]]);
+  probe.append(92, { ...uhd, sn: "initSegment" }, [[4.25, 6]]);
+  probe.append(93, uhd, [[4.25, 6]], "video", { index: 0 });
+  probe.append(94, uhd, [[5, 6]]);
+  probe.append(101, uhd, [[4.25, 6]]);
+  const horizon = probe.read();
+  assert.deepEqual(horizon.dropSegments.rows.map(({ ranges }) => ranges), [
+    [[3.75, 4.25]], [[3.8, 4.25]], [[4.25, 5]], [[4.9, 5.3]],
+  ]);
+  const frameDropDiagnostics = { samples: 90, unbracketedTerminalDelta: 1, brackets: [
+    { before: presentedFrame(4.23, 1049), after: presentedFrame(4.25, 1055), readyState: 4 },
+    { before: presentedFrame(4.93, 1074, 1077), after: presentedFrame(4.95, 1079) },
+    { before: { atEpochMs: 1010 }, after: presentedFrame(3.6, 1059) },
+    { before: presentedFrame(4.25, 1050, 1053), after: presentedFrame(4.75, 1099, 1101) },
+  ] };
+  const result = attributeFrameDropSegments(frameDropDiagnostics, horizon);
+  const endpoint = point => [point.fragment, point.fragmentAttribution];
+  const hdIdentity = { level: 0, sequence: 13, cc: 0 }, uhdIdentity = { level: 1, sequence: 14, cc: 1 };
+  assert.deepEqual(result.brackets.map(({ before, after }) => [endpoint(before), endpoint(after)]), [
+    [[hdIdentity, "unique"], [uhdIdentity, "unique"]],
+    [[uhdIdentity, "unique"], [null, "ambiguous"]],
+    [[null, "unavailable"], [null, "unavailable"]],
+    [[null, "unavailable"], [null, "unavailable"]],
+  ]);
+  assert.equal(result.samples, 90);
+  assert.equal(result.unbracketedTerminalDelta, 1);
+  assert.equal(result.brackets[0].readyState, 4);
+  assert.equal(frameDropDiagnostics.brackets[0].after.fragment, undefined);
+  assert.equal(attributeFrameDropSegments(frameDropDiagnostics, {}), frameDropDiagnostics);
+  assert.equal(attributeFrameDropSegments(null, horizon), null);
+});
+
+test("drop fragment attribution stays unavailable after append overflow or media detach", () => {
+  const probe = dropSegmentProbe();
+  const fragment = videoFragment(13, 0, 0, 3.75, 4.5);
+  const frameDropDiagnostics = { brackets: [{ before: presentedFrame(4, 1030), after: presentedFrame(4.03, 1060) }] };
+  const attribute = horizon => attributeFrameDropSegments(frameDropDiagnostics, horizon).brackets[0].before.fragmentAttribution;
+  probe.append(10, fragment, [[3, 4.5]]);
+  const complete = probe.read();
+  assert.equal(attribute(complete), "unique");
+  assert.equal(attribute({ ...complete, mounts: 2 }), "unavailable");
+  probe.detach(70);
+  assert.equal(probe.read().dropSegments.detached, true);
+  assert.equal(attribute(probe.read()), "unavailable");
+
+  const overflow = dropSegmentProbe();
+  for (let index = 0; index <= 384; index++) overflow.append(10, fragment, [[3, 4.5]]);
+  const truncated = overflow.read();
+  assert.equal(truncated.dropSegments.rows.length, 384);
+  assert.equal(truncated.dropSegments.omitted, 1);
+  assert.equal(attribute(truncated), "unavailable");
 });
 
 test("scores complete measured stagger pairs independently of receipt ordering", () => {

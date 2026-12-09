@@ -23,7 +23,7 @@ import {
   evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
 } from "./playback-qualification-report.mjs";
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
-import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
+import { attributeFrameDropSegments, installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { isOriginMediaBody, measureHttp } from "./support/playback-http-body.mjs";
 import { installPlaybackStartupTiming } from "./support/playback-startup-timing.mjs";
@@ -106,7 +106,7 @@ const frameDropDiagnostics = values["frame-drop-diagnostics"];
 const startupDiagnostics = values["startup-diagnostics"];
 assert.ok((adaptivePackager === undefined && adaptiveFixture === undefined) ||
   ((liveAudienceDelay || adaptiveDelivery) && Boolean(adaptiveFixture) && ["sapflow", "ffmpeg"].includes(adaptivePackager) &&
-    values.ffmpeg === undefined && !frameDropDiagnostics),
+    values.ffmpeg === undefined && (!frameDropDiagnostics || adaptiveDelivery)),
   "Choose one adaptive packager and its fixture with a live delay or engine comparison.");
 assert.ok(!adaptiveDelivery || (equalPeerEgress && repeats === 2 && !sustained && !startupDiagnostics),
   "Adaptive packager delivery requires two calibrated 30-second engine pairs.");
@@ -166,7 +166,7 @@ const receiptBase = {
     accounting: "CDP media response bodies include bytes observed on unfinished requests. Room capture samples all roles before teardown, after the last observation. Excludes headers, signalling and TURN.",
     mediaTiming: "frame submission callback timestamps; 4K share uses the requested fixed media-time window from the first frame",
     videoVisibility: "Video viewport intersection and document visibility sampled at Start and capture; frame drops are Chromium pipeline counters.",
-    ...(frameDropDiagnostics && { frameDropDiagnostics: "Opt-in per-frame counter reads, bounded brackets for increases. The terminal counter can include changes after the last in-window frame callback." }),
+    ...(frameDropDiagnostics && { frameDropDiagnostics: "Bounded brackets for in-window drop-counter increases. The terminal counter can include changes after the last in-window frame callback." }),
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
@@ -261,7 +261,7 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, 
     };
     const frame = (now, metadata) => {
       if (now > cutoff) return;
-      dropWitness?.observe(now, metadata);
+      if (!strict) dropWitness?.observe(now, metadata);
       const { width, height, mediaTime } = metadata;
       const atEpochMs = bounds ? performance.timeOrigin + now : null;
       if (!firstFrame) {
@@ -276,6 +276,7 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, 
         presentedFrames = metadata.presentedFrames;
         if (strict) {
           const { droppedVideoFrames } = video.getVideoPlaybackQuality();
+          dropWitness?.observe(now, metadata, droppedVideoFrames, atEpochMs);
           dropCounterReset ||= lastDroppedFrames !== null && droppedVideoFrames < lastDroppedFrames;
           lastDroppedFrames = droppedVideoFrames;
           lastFrameEpochMs = atEpochMs;
@@ -392,6 +393,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   if (comparison?.horizon || adaptivePackager) await page.addInitScript(installLiveAudienceHorizon, {
     capAudience: (comparison?.horizon === "audience-6s" || adaptivePackager !== undefined) && role === "audience",
     recordLadder: adaptivePackager !== undefined,
+    recordDropSegments: frameDropDiagnostics && adaptivePackager !== undefined,
   });
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live),
     diagnoseDrops: frameDropDiagnostics, strictLiveWindow: adaptivePackager !== undefined });
@@ -435,7 +437,9 @@ async function captureViewer(viewer) {
     const acquisitionHorizon = window.playbackQualificationAudienceHorizon?.();
     return {
       ...frames, visibility: window.playbackQualification?.visibility(),
-      ...(window.playbackQualification?.frameDrops && { frameDropDiagnostics: window.playbackQualification.frameDrops(frames.droppedFrames) }),
+      ...(window.playbackQualification?.frameDrops && {
+        frameDropDiagnostics: window.playbackQualification.frameDrops(frames.observationQuality?.terminalDroppedFrames ?? frames.droppedFrames),
+      }),
       navigation: window.playbackQualificationNavigation,
       fourKWindow: window.playbackQualification?.fourKWindow(),
       ...(live ? window.playbackQualification?.liveReport() : {}),
@@ -462,6 +466,9 @@ async function captureViewer(viewer) {
     };
   }, { live: Boolean(viewer.live), strictLiveWindow: adaptivePackager !== undefined,
     traceAdaptiveProbe: measuredAdaptiveProbe !== undefined });
+  if (adaptivePackager !== undefined && playback?.frameDropDiagnostics) {
+    playback.frameDropDiagnostics = attributeFrameDropSegments(playback.frameDropDiagnostics, playback.acquisitionHorizon);
+  }
   return { role: viewer.role, ...playback,
     ...(viewer.admissionHold && { admissionHold: viewer.admissionHold }),
     ...(frameDropDiagnostics && !playback?.frameDropDiagnostics && { frameDropDiagnostics: null }),
@@ -472,6 +479,10 @@ async function captureViewer(viewer) {
 function validateViewer(result, mode, warmAhead, live, engine) {
   const peer = mode !== "origin-only";
   assert.ok(result.supportsFrameCallback, result.role + " did not support rendered frame observation");
+  if (adaptiveDelivery && frameDropDiagnostics) {
+    assert.ok(result.frameDropDiagnostics?.samples > 0, result.role + " did not sample frame drops");
+    assert.ok(result.acquisitionHorizon?.dropSegments?.rows?.length > 0, result.role + " did not observe video segment timestamps");
+  }
   if (!adaptivePackager) {
     assert.ok(result.firstFrame, result.role + " did not produce a rendered frame");
     assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");

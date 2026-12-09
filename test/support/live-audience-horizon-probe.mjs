@@ -1,8 +1,10 @@
 // Serialised by Playwright and called by the existing qualification-only hook
 // before hls.js loads its source. Preserve stock ABR and the loader.
-export function installLiveAudienceHorizon({ capAudience, recordLadder }) {
+export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDropSegments }) {
   const limit = 96, loads = [], emergencyAborts = [];
   let player, initial, mounts = 0, dropped = 0, fatalErrors = 0;
+  const appendLimit = 384, rangeLimit = 16, rows = [];
+  let dropBounds, omitted = 0, detached = false;
   const finite = value => Number.isFinite(value) ? value : null;
   const config = hls => ({ maxBufferLength: hls.config.maxBufferLength, maxMaxBufferLength: hls.config.maxMaxBufferLength,
     liveSyncDuration: hls.config.liveSyncDuration, autoLevelEnabled: hls.autoLevelEnabled, enableWorker: hls.config.enableWorker });
@@ -15,6 +17,31 @@ export function installLiveAudienceHorizon({ capAudience, recordLadder }) {
     }
     initial = config(hls);
     const { publicationEpochMs, cutoffEpochMs } = window.playbackQualificationBounds;
+    if (recordDropSegments && typeof events.BUFFER_APPENDED === "string") {
+      dropBounds = { publicationEpochMs, cutoffEpochMs };
+      const inWindow = at => player === hls && publicationEpochMs <= at && at <= cutoffEpochMs;
+      if (typeof events.MEDIA_DETACHING === "string") hls.on(events.MEDIA_DETACHING, () => {
+        if (inWindow(performance.timeOrigin + performance.now())) detached = true;
+      });
+      hls.on(events.BUFFER_APPENDED, (_event, { type, frag, part, timeRanges }) => {
+        if ((type !== "video" && type !== "audiovideo") || frag?.type !== "main" || frag.gap || part ||
+            ![frag.sn, frag.level, frag.cc].every(value => Number.isSafeInteger(value) && value >= 0)) return;
+        const atEpochMs = performance.timeOrigin + performance.now();
+        if (!inWindow(atEpochMs)) return;
+        const buffered = timeRanges?.[type];
+        if (!buffered?.length) return;
+        const timing = frag.elementaryStreams?.[type];
+        const { startPTS, endPTS } = timing ?? {};
+        if (rows.length >= appendLimit || buffered.length > rangeLimit ||
+            !Number.isFinite(startPTS) || !Number.isFinite(endPTS) || startPTS >= endPTS) { omitted++; return; }
+        const ranges = [];
+        for (let index = 0; index < buffered.length; index++) {
+          const start = Math.max(startPTS, buffered.start(index)), end = Math.min(endPTS, buffered.end(index));
+          if (start < end) ranges.push([start, end]);
+        }
+        if (ranges.length) rows.push({ atEpochMs, level: frag.level, sequence: frag.sn, cc: frag.cc, ranges });
+      });
+    }
     if (recordLadder) {
       hls.on(events.ERROR, (_event, error) => {
         const atEpochMs = performance.timeOrigin + performance.now();
@@ -49,5 +76,37 @@ export function installLiveAudienceHorizon({ capAudience, recordLadder }) {
   };
   window.playbackQualificationAudienceHorizon = () => ({ mounts, dropped, initial, terminal: player ? config(player) : null, loads,
     ...(player && recordLadder && { ladder: player.levels.map(({ width, height }) => [width, height]), fatalErrors, emergencyAborts }),
+    ...(dropBounds && { dropSegments: { ...dropBounds, rows, omitted, detached } }),
   });
+}
+
+export function attributeFrameDropSegments(frameDropDiagnostics, acquisitionHorizon) {
+  const evidence = acquisitionHorizon?.dropSegments;
+  if (!evidence || !Array.isArray(frameDropDiagnostics?.brackets)) return frameDropDiagnostics;
+  const { rows, omitted, detached, publicationEpochMs, cutoffEpochMs } = evidence;
+  const inWindow = at => Number.isFinite(at) && publicationEpochMs <= at && at <= cutoffEpochMs;
+  const usable = acquisitionHorizon.mounts === 1 && omitted === 0 && detached === false &&
+    Number.isFinite(publicationEpochMs) && Number.isFinite(cutoffEpochMs) && publicationEpochMs < cutoffEpochMs &&
+    Array.isArray(rows) && rows.every(row => inWindow(row?.atEpochMs) &&
+      [row.level, row.sequence, row.cc].every(value => Number.isSafeInteger(value) && value >= 0) &&
+      Array.isArray(row.ranges) && row.ranges.length > 0 && row.ranges.every(range => Array.isArray(range) &&
+        range.length === 2 && range.every(Number.isFinite) && range[0] < range[1]));
+  function attribute(point) {
+    if (!point || typeof point !== "object") return point;
+    const { mediaTime, presentationEpochMs, atEpochMs } = point;
+    const candidates = new Map();
+    if (usable && inWindow(atEpochMs) && inWindow(presentationEpochMs) && presentationEpochMs <= atEpochMs && Number.isFinite(mediaTime)) {
+      for (const row of rows) {
+        // The append must already have been observed at frame submission, even
+        // when the callback arrived later. Match only actually buffered video PTS.
+        if (row.atEpochMs >= presentationEpochMs || !row.ranges.some(([start, end]) => start <= mediaTime && mediaTime < end)) continue;
+        const { level, sequence, cc } = row;
+        candidates.set(`${level}/${sequence}/${cc}`, { level, sequence, cc });
+      }
+    }
+    return { ...point, fragment: candidates.size === 1 ? candidates.values().next().value : null,
+      fragmentAttribution: candidates.size === 1 ? "unique" : candidates.size > 1 ? "ambiguous" : "unavailable" };
+  }
+  return { ...frameDropDiagnostics, brackets: frameDropDiagnostics.brackets.map(bracket => ({ ...bracket,
+    before: attribute(bracket.before), after: attribute(bracket.after) })) };
 }
