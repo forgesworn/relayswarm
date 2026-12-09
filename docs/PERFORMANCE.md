@@ -222,6 +222,25 @@ and WebTransport ranged from 208.4 to 210.4 ms. This measures a Chrome peer
 sender and a Go server sender with different framing. The link had fixed
 delay and no configured bandwidth cap, packet loss or jitter.
 
+#### Chrome WebRTC refill threshold under fixed delay
+
+The [Chrome-only follow-up](https://github.com/forgesworn/relayswarm/actions/runs/48198224308)
+changed the sender's low-buffer threshold from 32 to 96 KiB. It kept the
+128 KiB queue ceiling, 16 KiB messages, object digest and 3,000 ms deadline.
+The untraced comparison ran six pairs per size and profile in the same
+0/12/12/0 ms sequence. With about 24 ms of added round-trip time, the median
+paired 6 MiB request difference for 96 KiB was 98.9 ms slower in one block
+and 166.9 ms faster in the other. Of 72 requests per threshold, 32 KiB met
+all deadlines and 96 KiB met 71. The one miss was a 6 MiB baseline request
+that received 4,833,280 B and earned zero verified bytes.
+
+The separate trace run collected two pairs per size and profile. For 6 MiB
+with delay, 96 KiB produced 49–57 refills from low-buffer events and 32 KiB
+produced 44–46. The median last enqueue moved 333.4 ms earlier in one
+delayed block and 139.7 ms later in the other. All 48 traced requests met
+their deadlines. The shipping threshold stays at 32 KiB.
+[Timing and trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48198224308/artifacts/16233824084)
+
 ### HTTP/2 and WebTransport origin fan-out
 
 Use the same pinned Go helper to serve an identical 6 MiB object from
