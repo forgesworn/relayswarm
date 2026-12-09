@@ -49,6 +49,15 @@ roughly half a second after playback was requested. The strict playback and
 origin-saving gates both failed.
 [Hosted Sapflow delay receipts](https://github.com/forgesworn/relayswarm/actions/runs/48286642629/artifacts/16275735073)
 
+The inspected init and sequences 16–18 matched the SHA-256 values in all four
+hosted receipts. Each segment began with a video IDR, and decode and
+presentation timestamps were continuous across the three segments on both
+tracks. The two AAC packets added by the fixture filled the original audio
+gap in sequence 17. The two donors had over 8.75 s buffered when each dropped
+one frame on that sequence. All four 11-second receivers reached the exact
+same sequence about 3.37 s after their first playback request and rendered it
+with zero drops. The cause of the cold-start drops remains open.
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s

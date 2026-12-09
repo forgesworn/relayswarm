@@ -38,11 +38,19 @@ The October entries record earlier deployed pilots.
   [Upload backpressure](https://github.com/forgesworn/relayswarm/pull/168)
 - **P02 browser recovery.** Draft `0a50b9a` requires fresh playback evidence
   after a fatal Media Source Extensions reset. The recovery and demo client
-  suites passed 134 cases. Hosted Chrome passed the recovery suite with stock
-  FFmpeg 8.0.1, including VOD and live media repair. Paired recovery
-  qualification remains open pending the in-house build.
+  suites passed 134 cases. The separate integrated source `4e479ac` passed
+  five synthetic recovery cases in Linux Chrome under both Ubuntu FFmpeg
+  6.1.1 and the team build of signed FFmpeg 9.1 release source. Both builds
+  also passed the broadcaster parent-termination trial with the original
+  360p and 720p viewers. Deployed restart and device acceptance remain open.
   [Recovery draft](https://github.com/forgesworn/relayswarm/pull/167) ·
-  [Stock playback job](https://github.com/forgesworn/relayswarm/actions/runs/48211657447/job/147989131839)
+  [Paired recovery and binary identities](https://github.com/forgesworn/relayswarm/actions/runs/48270815588/artifacts/16266384491)
+- **Native Sapflow.** The RTMP sender and Sapflow packager exercised the
+  eight-second live target and sender reconnect in Chrome on loopback.
+  A four-trial comparison found two startup frame drops and no stalls.
+  Moving the audience to the 11-second target increased origin response
+  bytes in both paired orders. The strict playback gate remains open.
+  [Sapflow playback evidence](STATUS.md#native-sapflow-playback-9-december-2026)
 - **P04 admission.** Merged fixes preserve shared request capacity after an
   address refusal and charge completed ticket issuance against the window in
   effect when the ticket completes. Field capacity remains open.
