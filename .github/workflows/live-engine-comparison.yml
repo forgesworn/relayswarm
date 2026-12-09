@@ -15,6 +15,11 @@ on:
       - test/support/novage/**
       - test/support/paced-playback-fixture.mjs
   workflow_dispatch:
+    inputs:
+      paired_projection:
+        description: Compare legacy and size-scoped peer projection under both FFmpeg builds
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,3 +41,101 @@ jobs:
       - run: npm run test:playback:qualification:report
       - run: node --test test/playback-frame-drops.test.mjs
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
+
+  paired-projection:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'forgesworn/relayswarm' &&
+      github.ref_type == 'branch' &&
+      inputs.paired_projection == true
+    name: Paired FFmpeg live projection comparison
+    runs-on: ubuntu-24.04
+    # Eight five-minute rooms and four rendition encodes of up to ten minutes
+    # each, plus the signed-source FFmpeg build, setup and receipt upload.
+    timeout-minutes: 150
+    env:
+      PROJECTION_BASELINE: 7af52cd5b133c339b1f84b4b7c794a41da0baa71
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Verify the tracked projection Core pair before building FFmpeg
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { projectionCorePins, readProjectionCores } from "./test/support/live-projection-core.mjs";
+          import { execFileSync } from "node:child_process";
+          const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+          const source = { commit: git("rev-parse", "HEAD"), dirty: Boolean(git("status", "--porcelain")) };
+          console.log(JSON.stringify(projectionCorePins(await readProjectionCores(process.cwd(), source, process.env.PROJECTION_BASELINE))));
+          JS
+      - name: Set up the pinned Core Rust toolchain
+        working-directory: core
+        shell: bash
+        run: |
+          rustup toolchain install 1.94.1 --profile minimal --target wasm32-unknown-unknown
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.94.1
+          rustup target list --installed | grep -Fx wasm32-unknown-unknown
+      - run: npm ci
+      - run: scripts/ci-install-ffmpeg.sh
+      - run: npx playwright-core install --with-deps chrome
+      - name: Install the peer egress calibration tool
+        shell: bash
+        run: |
+          if ! command -v iperf3 >/dev/null; then
+            sudo -n apt-get update -qq
+            printf '%s\n' 'iperf3 iperf3/start_daemon boolean false' | sudo -n debconf-set-selections
+            sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iperf3
+          fi
+      - name: Verify the Linux qualification prerequisites
+        shell: bash
+        run: |
+          for tool in curl docker gpg gpgv ip iperf3 jq ldd python3 realpath setpriv sha256sum ss sudo tc timeout; do
+            command -v "$tool"
+          done
+          test "$(uname -sm)" = 'Linux x86_64'
+          test -x /usr/bin/ffmpeg
+          test -x /opt/google/chrome/chrome
+          docker info --format '{{.ServerVersion}}'
+          sudo -n true
+      - name: Build FFmpeg from verified source and seal its digest
+        run: bash scripts/build-qualification-ffmpeg.sh artifacts/team-ffmpeg
+      - name: Record FFmpeg and runner provenance
+        id: provenance
+        shell: bash
+        run: |
+          (cd artifacts/team-ffmpeg && sha256sum -c provenance/SHA256SUMS)
+          expected_sha=$(jq -er '.ffmpegSha256' artifacts/team-ffmpeg/provenance/build.json)
+          [[ "$expected_sha" =~ ^[a-f0-9]{64}$ ]]
+          printf 'ffmpeg_sha=%s\n' "$expected_sha" >> "$GITHUB_OUTPUT"
+          /usr/bin/ffmpeg -hide_banner -version > artifacts/team-ffmpeg/provenance/stock-version.txt
+          dpkg-query -W ffmpeg libx264-164 > artifacts/team-ffmpeg/provenance/stock-packages.txt
+          ldd /usr/bin/ffmpeg > artifacts/team-ffmpeg/provenance/stock-runtime-links.txt
+          awk '/=> \// {print $3}' artifacts/team-ffmpeg/provenance/stock-runtime-links.txt | sort -u | xargs -r sha256sum \
+            > artifacts/team-ffmpeg/provenance/stock-runtime-libraries.sha256
+          cat /etc/os-release > artifacts/team-ffmpeg/provenance/runner-os.txt
+          lscpu > artifacts/team-ffmpeg/provenance/runner-cpu.txt
+          printf '%s\n' "${ImageOS:-}" "${ImageVersion:-}" > artifacts/team-ffmpeg/provenance/runner-image.txt
+      - name: Qualify both projection policies under both FFmpeg builds
+        timeout-minutes: 110
+        env:
+          EXPECTED_FFMPEG_SHA: ${{ steps.provenance.outputs.ffmpeg_sha }}
+        run: |
+          scripts/qualify-live-ffmpeg-builds.sh --projection-baseline "$PROJECTION_BASELINE" --in-house-sha256 "$EXPECTED_FFMPEG_SHA" \
+            /usr/bin/ffmpeg artifacts/team-ffmpeg/ffmpeg /opt/google/chrome/chrome artifacts/paired-projection 2
+      - name: Retain build provenance and both projection receipts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: paired-projection
+          path: |
+            artifacts/team-ffmpeg/provenance/
+            artifacts/team-ffmpeg/compile.log
+            artifacts/paired-projection/**/*.json
+          if-no-files-found: warn
+          retention-days: 14
