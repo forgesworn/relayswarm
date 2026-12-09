@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { NativeDhtTransport } from "../src/native-dht-transport.mjs";
 import { requestObject, serveAuthorizedObject, sha256Hex } from "../src/object-transfer.mjs";
 import { startLocalDht } from "../test/support/local-dht.mjs";
-import { openBrowserObjectBenchmark } from "./bench-loopback-browser.mjs";
+import { openBrowserObjectBenchmark, rawDataChannelProfile } from "./bench-loopback-browser.mjs";
 import { openQuicObjectBenchmark, openWebTransportObjectBenchmark } from "./bench-loopback-quic.mjs";
 import { netemDelta, readNetem, transportRoute } from "./bench-loopback-netem.mjs";
 
@@ -19,6 +19,7 @@ const { values } = parseArgs({ options: {
   "quic-binary": { type: "string" },
   "webtransport-binary": { type: "string" },
   "compare-chrome-drain": { type: "boolean" },
+  "compare-chrome-raw-datachannel": { type: "boolean" },
   "trace-chrome-drain": { type: "boolean" },
   "linux-loopback-witness": { type: "boolean" },
   samples: { type: "string", default: "10" },
@@ -33,12 +34,15 @@ function integer(value, name, max) {
 const samples = integer(values.samples, "--samples", 30);
 const deadlineMs = integer(values["deadline-ms"], "--deadline-ms", 30_000);
 const compareChromeDrain = values["compare-chrome-drain"];
+const compareRawDataChannel = values["compare-chrome-raw-datachannel"];
 const compareWebTransport = values["webtransport-binary"];
 const loopbackWitness = values["linux-loopback-witness"];
 const traceChromeDrain = values["trace-chrome-drain"] === true;
 const refillComparison = loopbackWitness && compareChromeDrain ? { chromeDrainTrace: traceChromeDrain } : {};
 assert(!(compareChromeDrain && (values["quic-binary"] || compareWebTransport)), "--compare-chrome-drain compares Chrome thresholds only");
 assert(!(compareWebTransport && values["quic-binary"]), "--webtransport-binary compares the two Chrome transports only");
+assert(!compareRawDataChannel || !(compareChromeDrain || traceChromeDrain || compareWebTransport || values["quic-binary"]),
+  "--compare-chrome-raw-datachannel compares Chrome WASM and raw DataChannel only");
 assert(!loopbackWitness || process.platform === "linux" && (compareWebTransport || compareChromeDrain),
   "--linux-loopback-witness requires Linux and either the WebTransport or Chrome refill comparison");
 const require = createRequire(import.meta.url);
@@ -117,7 +121,7 @@ const loopbackSamples = [];
 try {
   if (loopbackWitness) readNetem();
   if (values["quic-binary"]) quic = await openQuicObjectBenchmark(values["quic-binary"]);
-  if (!compareChromeDrain && !compareWebTransport) native = await openNativeBenchmark();
+  if (!compareChromeDrain && !compareRawDataChannel && !compareWebTransport) native = await openNativeBenchmark();
   browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: traceChromeDrain, loopbackWitness });
   if (compareWebTransport) {
     webTransport = await openWebTransportObjectBenchmark(compareWebTransport, browser.origin);
@@ -129,7 +133,9 @@ try {
     for (let index = 0; index < size; index++) bytes[index] = (index * 31 + 7) & 255;
     const sha256 = sha256Hex(bytes);
     const modes = [{ name: "chromeWebRtc", measure: () => browser.sample(size, sha256, deadlineMs), rows: [] }];
-    if (compareChromeDrain) {
+    if (compareRawDataChannel) {
+      modes.push({ name: "chromeRawDataChannel", measure: () => browser.sample(size, sha256, deadlineMs, { rawDataChannel: true }), rows: [] });
+    } else if (compareChromeDrain) {
       modes.push({ name: "chromeEarlierRefill", measure: () => browser.sample(size, sha256, deadlineMs, { earlierRefill: true }), rows: [] });
     } else if (webTransport) {
       modes.push({ name: "chromeWebTransport", measure: () => browser.sampleWebTransport(webTransport.endpoint, size, sha256, deadlineMs), rows: [] });
@@ -183,6 +189,8 @@ try {
     ...(quic ? { nativeQuic: { implementation: "quic-go", version: quic.version, goVersion: quic.goVersion } } : {}),
     ...(webTransport ? { chromeWebTransport: { implementation: "webtransport-go", version: webTransport.webTransportVersion,
       quicGoVersion: webTransport.quicGoVersion, goVersion: webTransport.goVersion, wrongCertificateHashRejected: true } } : {}),
+    ...(compareRawDataChannel ? { chromeRawDataChannel: { ...rawDataChannelProfile, order: "alternating", ordered: true, reliable: true,
+      scope: "Development-only comparison of WASM PeerLink and a minimal JS fixture on the same native Chrome WebRTC transport." } } : {}),
     scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
     ...(loopbackWitness ? { syntheticMicrophoneGranted: true, loopbackSamples, ...refillComparison } : {}),
     measurements,

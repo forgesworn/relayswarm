@@ -8,10 +8,106 @@ import { chromium } from "playwright-core";
 
 const fixtureRoot = fileURLToPath(new URL("../", import.meta.url));
 const readyTimeoutMs = 10_000;
+export const rawDataChannelProfile = Object.freeze({ chunkBytes: 16 * 1024, highWaterBytes: 128 * 1024, lowThresholdBytes: 32 * 1024 });
 
 async function digestObject(bytes) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return [...hash].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Serialized into the fixture. One request with the control-message and
+// chunk geometry of CorePeerLink, using only Chrome's native DataChannel.
+function prepareRawObjectTransfer(pcs, donor, recipient, source, sha256, failures) {
+  const { chunkBytes, highWaterBytes, lowThresholdBytes } = rawDataChannelProfile;
+  const id = 1;
+  donor.bufferedAmountLowThreshold = lowThresholdBytes;
+  recipient.binaryType = "arraybuffer";
+  const listeners = new AbortController();
+  const { promise, resolve, reject } = Promise.withResolvers();
+  let requestAt, body;
+  let sent = 0, receivedBytes = 0, firstByteMs = null;
+  let holderSawRequest = false, metadataReceived = false, ended = false;
+  function settle(outcome) {
+    resolve({ outcome, receivedBytes, firstByteMs, holderSawRequest, metadataReceived,
+      body: outcome === "payload" ? body : null });
+  }
+  function listen(target, name, handler) {
+    target.addEventListener(name, event => {
+      try { handler(event); }
+      catch (error) {
+        failures.push(error.message);
+        reject(error);
+      }
+    }, { signal: listeners.signal });
+  }
+  function pump() {
+    if (!holderSawRequest || sent === source.length) return;
+    // Like the core, stop before the next chunk when already over high water.
+    while (sent < source.length && donor.bufferedAmount <= highWaterBytes) {
+      const end = Math.min(sent + chunkBytes, source.length);
+      donor.send(source.subarray(sent, end));
+      sent = end;
+    }
+    if (sent === source.length) donor.send(JSON.stringify({ t: "eof", id }));
+  }
+  listen(donor, "message", ({ data }) => {
+    const request = typeof data === "string" ? JSON.parse(data) : null;
+    if (holderSawRequest || request?.t !== "want" || request.id !== id || request.k !== sha256) {
+      throw new Error("Raw DataChannel received an invalid object request");
+    }
+    holderSawRequest = true;
+    donor.send(JSON.stringify({ t: "meta", id, size: source.length }));
+    pump();
+  });
+  listen(donor, "bufferedamountlow", pump);
+  listen(recipient, "message", ({ data }) => {
+    if (ended) throw new Error("Raw DataChannel received a message after the object ended");
+    if (typeof data === "string") {
+      const response = JSON.parse(data);
+      if (response?.id === id && response.t === "meta" && !metadataReceived && response.size === source.length) {
+        metadataReceived = true;
+      } else if (response?.id === id && response.t === "eof" && metadataReceived && receivedBytes === source.length) {
+        ended = true;
+        settle("payload");
+      } else {
+        throw new Error("Raw DataChannel received invalid object metadata or EOF");
+      }
+      return;
+    }
+    if (!metadataReceived || !(data instanceof ArrayBuffer) || receivedBytes >= source.length ||
+        data.byteLength !== Math.min(chunkBytes, source.length - receivedBytes)) {
+      throw new Error("Raw DataChannel received an invalid object chunk");
+    }
+    firstByteMs ??= performance.now() - requestAt;
+    body ??= new Uint8Array(source.length);
+    body.set(new Uint8Array(data), receivedBytes);
+    receivedBytes += data.byteLength;
+  });
+  for (const channel of [donor, recipient]) {
+    listen(channel, "error", () => { throw new Error("Raw DataChannel raised an error"); });
+    listen(channel, "close", () => { throw new Error("Raw DataChannel closed during the sample"); });
+  }
+  for (const pc of pcs) {
+    listen(pc, "connectionstatechange", () => {
+      if (["failed", "closed", "disconnected"].includes(pc.connectionState)) {
+        throw new Error("Raw DataChannel native connection was " + pc.connectionState);
+      }
+    });
+  }
+  return {
+    request(at, signal) {
+      requestAt = at;
+      listen(signal, "abort", () => {
+        if (ended) return; // Finish authenticating an already complete body.
+        ended = true;
+        listeners.abort();
+        settle("abort");
+      });
+      recipient.send(JSON.stringify({ t: "want", id, k: sha256 }));
+      return promise;
+    },
+    close: () => listeners.abort(),
+  };
 }
 
 // Serialized into the fixture. Keep only states, counts and fixture classes.
@@ -59,7 +155,7 @@ async function describeIceFailure(pcs, ice, phase, donorChannel, recipientChanne
 
 // Serialized into the loopback page by esbuild. All measured times use the
 // same renderer's monotonic clock. Compilation and payload creation are outside.
-async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill, loopbackWitness }) {
+async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill, loopbackWitness, rawDataChannel }) {
   const check = (condition, reason) => { if (!condition) throw new Error(reason); };
   const source = Uint8Array.from({ length: bytesLength }, (_, index) => (index * 31 + 7) & 255);
   const pcs = [new RTCPeerConnection({ iceServers: [] }), new RTCPeerConnection({ iceServers: [] })];
@@ -68,7 +164,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     complete: false, offered: 0, accepted: 0, rejected: 0 })) : null;
   const readyFailure = "Native Chrome DataChannels did not open within the readiness watchdog";
   let rtcPhase = "creating-channels", donorChannel, recipientChannel;
-  let holder, receiver, readyTimer, requestTimer;
+  let holder, receiver, raw, readyTimer, requestTimer;
   let holderSawRequest = false;
 
   function forwardIce(from, to, witness) {
@@ -168,6 +264,12 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     clearTimeout(readyTimer);
     check(!failures.length, failures.join(", "));
     rtcPhase = null;
+    if (rawDataChannel) {
+      check([donorChannel, recipientChannel].every(channel =>
+        channel.ordered && channel.maxRetransmits === null && channel.maxPacketLifeTime === null),
+      "Raw DataChannel did not negotiate an ordered reliable channel");
+      raw = prepareRawObjectTransfer(pcs, donorChannel, recipientChannel, source, sha256, failures);
+    }
     // Register before the WASM callbacks so observations use the native queue
     // and message event before the core can refill the queue or handle the frame.
     let requestAt;
@@ -216,16 +318,18 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
         receiver: { ...recipient, channelState: recipientChannel.readyState },
       });
     }
-    const onClose = link => failures.push(link.closeReason);
-    holder = cores[0].peerLink({ pubkey: "recipient", pc: donorPC, channel: donorChannel,
-      maxSegmentBytes: source.length, onRequest: (_link, key) => {
-        holderSawRequest = true;
-        return key === sha256 ? source : null;
-      }, onClose });
-    if (recordLowRefill) donorChannel.addEventListener("bufferedamountlow", recordLowRefill);
-    receiver = cores[1].peerLink({ pubkey: "holder", pc: recipientPC, channel: recipientChannel,
-      maxSegmentBytes: source.length, onClose });
-    check([holder, receiver].every(link => link.kind === "wasm" && !link.closed), "WASM peer links did not initialise");
+    if (!raw) {
+      const onClose = link => failures.push(link.closeReason);
+      holder = cores[0].peerLink({ pubkey: "recipient", pc: donorPC, channel: donorChannel,
+        maxSegmentBytes: source.length, onRequest: (_link, key) => {
+          holderSawRequest = true;
+          return key === sha256 ? source : null;
+        }, onClose });
+      if (recordLowRefill) donorChannel.addEventListener("bufferedamountlow", recordLowRefill);
+      receiver = cores[1].peerLink({ pubkey: "holder", pc: recipientPC, channel: recipientChannel,
+        maxSegmentBytes: source.length, onClose });
+      check([holder, receiver].every(link => link.kind === "wasm" && !link.closed), "WASM peer links did not initialise");
+    }
     // The experiment changes only the native wakeup threshold. CorePeerLink
     // sets the normal threshold in its constructor, before any upload starts.
     if (earlierRefill) donorChannel.bufferedAmountLowThreshold = 96 * 1024;
@@ -236,11 +340,17 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     let report, drainTrace;
     requestAt = performance.now();
     const transfer = async () => {
-      const bytes = await receiver.request(sha256, deadlineMs, { signal: controller.signal,
-        expectedSize: source.length, onResult: result => {
-          report = result;
-          drainTrace = drain?.();
-        } });
+      let bytes;
+      if (raw) {
+        report = await raw.request(requestAt, controller.signal);
+        ({ body: bytes, holderSawRequest } = report);
+      } else {
+        bytes = await receiver.request(sha256, deadlineMs, { signal: controller.signal,
+          expectedSize: source.length, onResult: result => {
+            report = result;
+            drainTrace = drain?.();
+          } });
+      }
       if (bytes === null) {
         check(report?.outcome === "timeout" || report?.outcome === "abort" && controller.signal.aborted,
           "Whole-object transfer failed: " + (report?.outcome ?? "missing result"));
@@ -288,6 +398,7 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
   } finally {
     clearTimeout(readyTimer);
     clearTimeout(requestTimer);
+    raw?.close();
     holder?.close();
     receiver?.close();
     for (const pc of pcs) pc.close();
@@ -378,6 +489,8 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
     import { loadCore } from "./src/browser/core-wasm.mjs";
     const cores = Promise.all([loadCore("/core.wasm"), loadCore("/core.wasm")]);
     const digestObject = ${digestObject.toString()};
+    const rawDataChannelProfile = ${JSON.stringify(rawDataChannelProfile)};
+    const prepareRawObjectTransfer = ${prepareRawObjectTransfer.toString()};
     const describeIceFailure = ${describeIceFailure.toString()};
     window.objectBenchmarkReady = async () => { await cores; };
     window.sampleObjectBenchmark = async input => (${browserSample.toString()})(await cores, input);
@@ -452,10 +565,11 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
     return {
       origin,
       version: browser.version(),
-      async sample(bytesLength, sha256, deadlineMs, { earlierRefill = false } = {}) {
+      async sample(bytesLength, sha256, deadlineMs, { earlierRefill = false, rawDataChannel = false } = {}) {
         validateObject(bytesLength, sha256, deadlineMs);
+        assert(!rawDataChannel || !earlierRefill && !traceDrain, "Raw DataChannel requires the stock queue profile without drain tracing");
         return evaluateSample("sampleObjectBenchmark", { bytesLength, sha256, deadlineMs, readyTimeoutMs,
-          traceDrain, earlierRefill, loopbackWitness }, deadlineMs);
+          traceDrain, earlierRefill, loopbackWitness, rawDataChannel }, deadlineMs);
       },
       async sampleWebTransport(endpoint, bytesLength, sha256, deadlineMs) {
         validateObject(bytesLength, sha256, deadlineMs);
