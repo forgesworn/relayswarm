@@ -138,24 +138,33 @@ jobs:
           done
           node --input-type=module - "${receipts[@]}" > artifacts/sapflow-playback/startup-report.json <<'NODE' || comparison=$?
           import { readFileSync } from "node:fs";
+          const sha256 = value => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
           const arms = process.argv.slice(2).map((file, index) => {
             try {
-              const { startup, ok, liveSequenceStart, rooms } = JSON.parse(readFileSync(file, "utf8"));
+              const { startup, ok, liveSequenceStart, rooms, relaySwarm, fixtureSha256, binaries, chrome } =
+                JSON.parse(readFileSync(file, "utf8"));
+              const identity = { commit: relaySwarm?.gitCommit, fixtureSha256, sapflow: binaries?.sapflowSha256,
+                rtmpPublisher: binaries?.rtmpPublisherSha256, chrome };
               const viewers = rooms?.[0]?.viewers?.map(viewer => ({ role: viewer.role, firstMediaTime: viewer.firstMediaTime,
-                accepted: viewer.firstAcceptedFragment, rendered: viewer.firstRenderedFragment, droppedFrames: viewer.droppedVideoFrames }));
+                accepted: viewer.firstAcceptedFragment, rendered: viewer.firstRenderedFragment, droppedFrames: viewer.droppedVideoFrames,
+                visible: viewer.hiddenDuringObservation === false && [viewer.firstFrameVisibility, viewer.terminalVisibility].every(
+                  sample => sample?.state === "visible" && sample.intersection > 0) }));
               const valid = startup?.concurrentPages === [1, 4, 4, 1][index] && startup.targetSeconds === 8 &&
                 Number.isFinite(startup.startEpochMs) && startup.cutoffEpochMs === startup.startEpochMs + 30_000 &&
                 Number.isSafeInteger(startup.armedSequence) && Number.isSafeInteger(liveSequenceStart) &&
                 rooms?.length === 1 && rooms[0].mode === "off" &&
-                viewers?.length === startup.concurrentPages;
-              return { startup, liveSequenceStart, strictPlayback: ok, valid, viewers };
+                viewers?.length === startup.concurrentPages && viewers.every(viewer => viewer.visible) &&
+                relaySwarm?.dirty === false && /^[0-9a-f]{40}$/u.test(identity.commit) &&
+                [identity.fixtureSha256, identity.sapflow, identity.rtmpPublisher].every(sha256) &&
+                typeof identity.chrome === "string" && identity.chrome.length > 0;
+              return { startup, liveSequenceStart, identity, strictPlayback: ok, valid, viewers };
             } catch {
               return { valid: false, unreadable: index + 1 };
             }
           });
           const viewers = arms.flatMap(arm => arm.viewers ?? []);
           const ready = viewers.every(viewer => ["accepted", "rendered"].every(key =>
-            Number.isSafeInteger(viewer[key]?.sequence) && /^[0-9a-f]{64}$/u.test(viewer[key].sha256)) &&
+            Number.isSafeInteger(viewer[key]?.sequence) && sha256(viewer[key].sha256)) &&
             Number.isFinite(viewer.firstMediaTime) && viewer.firstMediaTime === viewer.rendered.mediaTime);
           const sameObjects = ready && ["accepted", "rendered"].every(key => new Set(viewers.map(viewer =>
             `${viewer[key].sequence}/${viewer[key].discontinuity ?? viewer[key].cc}/${viewer[key].sha256}`)).size === 1);
@@ -164,8 +173,12 @@ jobs:
           const comparable = arms.length === 4 && arms.every((arm, index) => arm.valid &&
             arm.liveSequenceStart === arms[0].liveSequenceStart && arm.startup.armedSequence === arms[0].startup.armedSequence &&
             (!index || arm.startup.startEpochMs >= arms[index - 1].startup.cutoffEpochMs)) &&
-            sameObjects && firstMediaSpreadSeconds <= 1 / 24;
-          console.log(JSON.stringify({ comparable, firstMediaSpreadSeconds, arms }, null, 2));
+            new Set(arms.map(arm => JSON.stringify(arm.identity))).size === 1 && sameObjects && firstMediaSpreadSeconds <= 1 / 24;
+          const priorDropSha = "63d4050f268dc86289cf143e018ee7a7f636406b8719618ab235afef28b35efd";
+          const sameObjectAsPriorDrop = ready && viewers.length > 0 && viewers.every(({ accepted, rendered }) =>
+            accepted.sequence === 17 && accepted.discontinuity === 0 && accepted.sha256 === priorDropSha &&
+            rendered.sequence === 17 && rendered.cc === 0 && rendered.sha256 === priorDropSha);
+          console.log(JSON.stringify({ comparable, sameObjectAsPriorDrop, firstMediaSpreadSeconds, arms }, null, 2));
           if (!comparable) process.exitCode = 1;
           NODE
           cat artifacts/sapflow-playback/startup-report.json
