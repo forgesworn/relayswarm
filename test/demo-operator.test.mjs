@@ -183,6 +183,36 @@ test("existing primitive and array operator state is never seeded over", { skip:
   }
 });
 
+test("opening durable state erases expired reports before becoming ready", { skip: !["darwin", "linux"].includes(process.platform) }, async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "relayswarm-expired-restore-")));
+  const statePath = join(directory, "operator.json");
+  const values = { durationMs: 1, peerBytes: 2, uploadedBytes: 3, originMediaRequests: 4, originMediaBytes: 5, stalls: 6, stallMs: 7, fatalErrors: 8 };
+  const expired = { id: "a".repeat(32), sequence: 1, at: 10000, values };
+  const retained = { id: "b".repeat(32), sequence: 2, at: 10500, values };
+  const snapshot = {
+    v: 1,
+    mode: "peer-first",
+    revision: 7,
+    telemetry: true,
+    origin: { mediaRequests: 12, mediaResponseBytes: 34, commitmentRequests: 5, commitmentResponseBytes: 6 },
+    reports: [expired, retained],
+  };
+  let controls;
+  t.after(async () => {
+    try { await controls?.close(); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  await writeFile(statePath, JSON.stringify(snapshot), { mode: 0o600 });
+  // The report expired while no collector was running. Keep both background
+  // write timers stopped to observe the startup write itself.
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  controls = createOperatorControls({ statePath, telemetry: true, reportTtlMs: 1000, now: () => 11000 });
+  await controls.ready();
+  assert.deepEqual(controls.policy(), { v: 1, mode: "peer-first", revision: 7, telemetry: true });
+  assert.deepEqual(controls.summary().totals, retained.values);
+  assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), { ...snapshot, reports: [retained] });
+});
+
 test("expired durable reports are erased during idle retention and malformed state is never overwritten", { skip: !["darwin", "linux"].includes(process.platform), timeout: 5000 }, async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "relayswarm-retention-"))), statePath = join(directory, "ops.json");
   let controls;
