@@ -17,6 +17,7 @@ on:
       - test/support/prepare-sapflow-uhd-input.mjs
       - test/support/prepare-live-boundary-packagers.mjs
       - test/support/playback-frame-drops.mjs
+      - test/support/broadcast-recovery-frame-probe.mjs
       - test/support/playback-host-cpu.mjs
       - test/support/playback-http-body.mjs
       - test/support/playback-native-media-trace.mjs
@@ -197,6 +198,13 @@ jobs:
           node test/sapflow-broadcast-qualification.mjs --sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish" \
             --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe --input "$RUNNER_TEMP/sapflow-playback-input.flv" \
             --chrome /opt/google/chrome/chrome --receipt artifacts/sapflow-playback/broadcast-pair.json
+      - name: Compare four- and seven-second live targets during producer suspension
+        if: ${{ inputs.sapflow_broadcast }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          node test/sapflow-broadcast-qualification.mjs --buffer-trial --sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish" \
+            --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe --input "$RUNNER_TEMP/sapflow-playback-input.flv" \
+            --chrome /opt/google/chrome/chrome --receipt artifacts/sapflow-playback/buffer-trial.json
       - name: Run steady playback and sender reconnect
         if: ${{ inputs.sapflow }}
         run: |

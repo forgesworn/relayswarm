@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { verifySegmentCommitment } from "../src/browser/segment-commitment.mjs";
 import { parseHlsMaster, parseHlsMedia } from "../src/hls-media-catalogue.mjs";
+import { installBroadcastRecoveryFrameProbe } from "./support/broadcast-recovery-frame-probe.mjs";
 
 const fixtureSha256 = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const fixtureBytes = 11_565_393;
@@ -22,8 +23,11 @@ const senderOutageMs = 3900;
 const project = fileURLToPath(new URL("..", import.meta.url));
 const hash = value => createHash("sha256").update(value).digest("hex");
 const names = ["sapflow", "rtmp-publish", "ffmpeg", "ffprobe", "input", "chrome", "receipt"];
-const { values } = parseArgs({ options: Object.fromEntries(names.map(name => [name, { type: "string" }])) });
+const { values } = parseArgs({ options: { ...Object.fromEntries(names.map(name => [name, { type: "string" }])),
+  "buffer-trial": { type: "boolean", default: false } } });
 for (const name of names) assert.ok(values[name], `--${name} is required`);
+const bufferTrial = values["buffer-trial"];
+const epoch = () => performance.timeOrigin + performance.now();
 
 const interruption = new AbortController();
 const interrupt = () => interruption.abort(new Error("Broadcast qualification interrupted"));
@@ -71,6 +75,9 @@ function child(label, file, args, directory, env) {
       assert.ok(process.exitCode === null && process.signalCode === null, `${label} stopped: ${errors.trim()}`);
     },
     output: () => output,
+    send(signal) {
+      assert.ok(process.exitCode === null && process.signalCode === null && !spawnError && process.kill(signal), `${label} cannot be signalled`);
+    },
     async close(signal = "SIGTERM") {
       if (process.exitCode !== null || process.signalCode !== null || spawnError) return closed;
       process.kill(signal);
@@ -183,33 +190,16 @@ async function verifyObject(origin, session, record, probe, source) {
     firstVideoKeyPacketSha256: compressed.keyPackets[0], audioPackets: compressed.audio.length };
 }
 
-function frameProbe() {
-  const observation = window.broadcastQualification = { start: null, first: null, last: null };
-  document.addEventListener("click", event => {
-    if (!event.isTrusted || event.target.id !== "start" || observation.start !== null) return;
-    observation.start = performance.now();
-    const video = document.querySelector("video");
-    function frame(now, metadata) {
-      const rect = video.getBoundingClientRect();
-      if (document.visibilityState === "visible" && rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight) {
-        const sample = { atMs: now - observation.start, mediaTime: metadata.mediaTime, width: metadata.width, height: metadata.height };
-        observation.first ??= sample;
-        observation.last = sample;
-      }
-      video.requestVideoFrameCallback(frame);
-    }
-    video.requestVideoFrameCallback(frame);
-  }, { capture: true });
-}
-
 function readPlayer() {
-  const { player, totals } = window.relaySwarmDemo.report();
+  const { player, totals, network } = window.relaySwarmDemo.report();
   const video = document.querySelector("video");
   const { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
   const observation = window.broadcastQualification;
   return { first: observation.first, last: observation.last, totalVideoFrames, droppedVideoFrames,
     decodedAudioBytes: video.webkitAudioDecodedByteCount, nativeError: video.error?.code ?? null,
     stalls: player.stalls, stalledMs: player.stallMs + player.activeStallMs, fatalErrors: player.fatalErrors,
+    targetSeconds: player.targetLatencySeconds, liveLagSeconds: player.liveLatencySeconds, bufferAheadSeconds: player.bufferedSeconds,
+    originMediaRequests: network.originMediaRequests, originMediaBytes: network.encodedOriginMediaBytes,
     live: player.isLive, paused: player.paused, peerBytes: totals.peerFirstBytes,
     fragments: player.fragments.filter(fragment => fragment.part === null).map(fragment => ({ sequence: fragment.sequence,
       discontinuity: fragment.discontinuity, source: fragment.source, playlist: fragment.playlist })) };
@@ -223,9 +213,28 @@ function assertPlayback(result) {
   assert.deepEqual([result.nativeError, result.fatalErrors, result.peerBytes, result.droppedVideoFrames], [null, 0, 0, 0]);
 }
 
-async function play(context, origin) {
+async function play(context, origin, arm) {
   const page = await context.newPage();
-  await page.addInitScript(frameProbe);
+  await page.addInitScript(installBroadcastRecoveryFrameProbe);
+  if (arm.targetSeconds) {
+    const url = new URL("/client.js", origin).href;
+    await page.route(url, async route => {
+      try {
+        assert.equal(arm.clientBundle, undefined, "The browser must load exactly one player bundle");
+        const response = await route.fetch({ maxRedirects: 0, timeout: 5000 });
+        const source = await response.text();
+        const config = "liveSyncDurationCount:4";
+        assert.equal(response.status(), 200);
+        assert.equal(source.split(config).length, 2, "Expected exactly one player live target in the served bundle");
+        const trial = source.replace(config, `liveSyncDuration:${arm.targetSeconds}`);
+        arm.clientBundle = { originalSha256: hash(source), trialSha256: hash(trial) };
+        await route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: trial });
+      } catch (error) {
+        arm.failures.push(error.message);
+        await route.abort();
+      }
+    });
+  }
   await page.goto(origin, { timeout: 10_000 });
   await page.waitForFunction(() => window.relaySwarmDemo?.ready() && !document.getElementById("start").disabled, null, { timeout: 10_000 });
   assert.equal(await page.locator("#upload").isChecked(), false);
@@ -249,10 +258,60 @@ async function play(context, origin) {
   return page;
 }
 
+async function suspendPublisher(sender, page, published, arm) {
+  const currentPublication = async () => {
+    const latest = (await published()).at(-1);
+    assert.ok(latest, "The live playlist must retain a complete segment");
+    return { observedEpochMs: epoch(), sequence: latest.sequence, discontinuity: latest.discontinuity };
+  };
+  const initial = await currentPublication();
+  const advances = [initial];
+  const timing = arm.suspension = { plannedPauseMs: senderOutageMs, advances };
+  timing.before = await page.evaluate(readPlayer);
+  assert.equal(timing.before.targetSeconds, arm.targetSeconds, "Chrome did not use the assigned live target");
+  const suspend = (async () => {
+    sender.send("SIGSTOP");
+    timing.pauseEpochMs = epoch();
+    try { await sleep(senderOutageMs, undefined, { signal: interruption.signal }); }
+    finally {
+      sender.send("SIGCONT");
+      timing.resumeEpochMs = epoch();
+    }
+  })();
+  suspend.catch(() => {});
+  try {
+    timing.firstPostResume = await waitFor(async () => {
+      const latest = await currentPublication();
+      const previous = advances.at(-1);
+      assert.equal(latest.discontinuity, initial.discontinuity, "Suspending the live producer must preserve the continuity");
+      if (latest.sequence === previous.sequence) return false;
+      assert.ok(latest.sequence > previous.sequence, "The publication sequence regressed");
+      advances.push(latest);
+      return timing.resumeEpochMs && latest.observedEpochMs > timing.resumeEpochMs && latest;
+    }, "No advancing public playlist after producer resume");
+  } finally { await suspend; }
+  timing.pauseMs = timing.resumeEpochMs - timing.pauseEpochMs;
+  timing.quietPublicationMs = timing.firstPostResume.observedEpochMs - advances.at(-2).observedEpochMs;
+  assert.ok(timing.quietPublicationMs >= 3000, "The producer stop did not yield a comparable publication gap");
+  await page.waitForFunction(({ sequence, discontinuity }) => window.relaySwarmDemo.report().player.fragments.some(fragment =>
+    fragment.sequence >= sequence && fragment.discontinuity === discontinuity && fragment.source === "origin"), timing.firstPostResume, { timeout: 12_000 });
+  const accepted = await page.evaluate(readPlayer);
+  await page.waitForFunction(({ mediaTime, decodedAudioBytes }) => window.broadcastQualification.last?.mediaTime >= mediaTime + 2 &&
+    document.querySelector("video").webkitAudioDecodedByteCount > decodedAudioBytes,
+  { mediaTime: accepted.last.mediaTime, decodedAudioBytes: accepted.decodedAudioBytes }, { timeout: 10_000 });
+  timing.after = await page.evaluate(readPlayer);
+  timing.frames = await page.evaluate(bounds => window.broadcastQualification.snapshotRecovery(bounds),
+    { pauseEpochMs: timing.pauseEpochMs, resumeEpochMs: timing.resumeEpochMs });
+  assertPlayback(timing.after);
+  const { coverage } = timing.frames;
+  assert.ok(timing.frames.continuouslyVisible && coverage.beforePause && coverage.afterResume && coverage.observedThroughCutoff &&
+    !coverage.frameOverflow && !coverage.eventOverflow, "The visible frame record must cover the whole interruption and recovery");
+}
+
 const destination = resolve(values.receipt);
 await mkdir(dirname(destination), { recursive: true });
 const receiptFile = await open(destination, "wx", 0o600);
-const receipt = { v: 1, kind: "relayswarm-paired-sapflow-broadcast", ok: false,
+const receipt = { v: 1, kind: bufferTrial ? "relayswarm-broadcast-buffer-trial" : "relayswarm-paired-sapflow-broadcast", ok: false,
   scope: "loopback, fixed 720p pre-encoded AVC/AAC, native RTMP to Sapflow or paced file to stock FFmpeg, fMP4 stream copy, same signed publisher and Chrome",
   failures: [], arms: [] };
 const cleanup = [];
@@ -281,12 +340,13 @@ try {
   cleanup.push(() => browser.close());
   receipt.binaries.chrome.version = browser.version();
 
-  for (const engine of ["sapflow", "ffmpeg"]) {
-    const arm = { engine, ok: false, objects: [], failures: [] }, owned = [];
+  const cases = bufferTrial ? [["sapflow", 4], ["ffmpeg", 7], ["ffmpeg", 4], ["sapflow", 7]] : [["sapflow"], ["ffmpeg"]];
+  for (const [engine, targetSeconds] of cases) {
+    const arm = { engine, targetSeconds, ok: false, objects: [], failures: [] }, owned = [];
     receipt.arms.push(arm);
     try {
       interruption.signal.throwIfAborted();
-      const cwd = join(directory, engine);
+      const cwd = join(directory, targetSeconds ? `${engine}-${targetSeconds}` : engine);
       await mkdir(cwd);
       const env = { PATH: process.env.PATH, TMPDIR: cwd };
       const launch = (...args) => {
@@ -355,21 +415,23 @@ try {
       for (const record of early.slice(0, 2)) arm.objects.push(await verifyObject(origin, session, record, binary.ffprobe, source));
       const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, serviceWorkers: "block" });
       owned.push(() => context.close());
-      const page = await play(context, origin);
+      if (bufferTrial) await waitFor(async () => (await published()).length >= 14, "The live window did not reach the buffer trial's preroll", 16_000);
+      const page = await play(context, origin, arm);
       arm.playback = await page.evaluate(readPlayer);
       assertPlayback(arm.playback);
       assert.equal(arm.playback.stalls, 0, "Unexpected stall during healthy playback");
 
-      if (startSender) {
+      if (bufferTrial) await suspendPublisher(sender, page, published, arm);
+      else if (startSender) {
         assert.equal((await sender.close("SIGKILL")).signal, "SIGKILL", "The owned RTMP sender must be interrupted");
-        const stoppedAt = performance.now();
+        const stoppedAt = epoch();
         const before = (await published()).at(-1);
         await sleep(senderOutageMs, undefined, { signal: interruption.signal });
         const offline = await published();
         const old = offline.at(-1);
         assert.equal(old.discontinuity, before.discontinuity, "Playlist signalled a restart without a new sender");
         const retained = await verifyObject(origin, session, old, binary.ffprobe, source);
-        const restartAt = performance.now();
+        const restartAt = epoch();
         sender = startSender();
         const post = await waitFor(async () => {
           receiver.check(); sender.check(); broadcast.check();
@@ -391,6 +453,8 @@ try {
           document.querySelector("video").webkitAudioDecodedByteCount > decodedAudioBytes,
         { mediaTime: accepted.last.mediaTime, decodedAudioBytes: accepted.decodedAudioBytes }, { timeout: 10_000 });
         arm.reconnect.playbackAfterAcceptance = await page.evaluate(readPlayer);
+        arm.reconnect.frames = await page.evaluate(bounds => window.broadcastQualification.snapshotRecovery(bounds),
+          { pauseEpochMs: stoppedAt, resumeEpochMs: restartAt });
         assertPlayback(arm.reconnect.playbackAfterAcceptance);
       }
       receiver?.check(); sender.check(); broadcast?.check();
@@ -404,10 +468,14 @@ try {
     arm.ok = arm.failures.length === 0;
   }
   const fingerprints = arm => arm.objects.map(object => [object.firstVideoKeyPacketSha256, object.videoPacketSequenceSha256]);
-  const [native, stock] = receipt.arms;
-  receipt.sharedOpeningVideoPackets = native.objects.length === 2 && stock.objects.length === 2 &&
-    JSON.stringify(fingerprints(native)) === JSON.stringify(fingerprints(stock));
+  const [native] = receipt.arms;
+  receipt.sharedOpeningVideoPackets = receipt.arms.every(arm => arm.objects.length === 2 &&
+    JSON.stringify(fingerprints(arm)) === JSON.stringify(fingerprints(native)));
   assert.ok(receipt.sharedOpeningVideoPackets, "Both publisher paths must expose the same two opening AVC packet sequences");
+  if (bufferTrial) {
+    const expected = receipt.arms[0].clientBundle?.originalSha256;
+    assert.ok(expected && receipt.arms.every(arm => arm.clientBundle?.originalSha256 === expected), "Use one shared base client bundle");
+  }
   assert.equal(await digestFile(input), fixtureSha256, "Input changed during qualification");
 } catch (error) {
   receipt.failures.push(error.message);
@@ -415,11 +483,12 @@ try {
   for (const release of cleanup.reverse()) {
     try { await release(); } catch (error) { receipt.failures.push(`Cleanup: ${error.message}`); }
   }
-  receipt.ok = !interruption.signal.aborted && receipt.failures.length === 0 && receipt.arms.length === 2 && receipt.arms.every(arm => arm.ok);
+  receipt.ok = !interruption.signal.aborted && receipt.failures.length === 0 &&
+    receipt.arms.length === (bufferTrial ? 4 : 2) && receipt.arms.every(arm => arm.ok);
   try { await receiptFile.writeFile(`${JSON.stringify(receipt, null, 2)}\n`); } finally { await receiptFile.close(); }
   process.removeListener("SIGINT", interrupt);
   process.removeListener("SIGTERM", interrupt);
 }
 console.log(JSON.stringify({ ok: receipt.ok, receipt: destination, failures: receipt.failures,
-  arms: receipt.arms.map(({ engine, ok, failures }) => ({ engine, ok, failures })) }));
+  arms: receipt.arms.map(({ engine, targetSeconds, ok, failures }) => ({ engine, targetSeconds, ok, failures })) }));
 if (!receipt.ok) process.exitCode = 1;
