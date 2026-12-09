@@ -290,11 +290,40 @@ Starting at the segment boundary moved its audience first frame from
 removed a 736 ms opening stall. Both Sapflow viewers had zero drops, stalls
 and fatal errors with the option on. Stock FFmpeg also removed its 713 ms
 opening stall and moved the audience first frame from 2.29 s to 2.03 s.
-Its donor failed the strict gate with 136 dropped frames. The native trace
-shows this donor's drops began 2.55 s after Start and continued through the
-observation. Its first bracket had 7.89 s of playable media ahead. The cause
-of the donor drops remains open.
+Its donor failed the strict gate with 136 dropped frames between 2.55 s
+and 16.25 s after Start. The first bracket had 7.89 s of playable media
+ahead and the donor recorded no stalls. During the burst, Chrome's render
+callbacks still ran about every 33 ms, but the selected frame timestamps
+repeated and skipped. The compositor and submitter saw the same selected
+timestamps. The trace has no decoder output events for that window, so the
+cause of the repeated and skipped selection remains open.
 [Hosted UHD replay and native traces](https://github.com/forgesworn/relayswarm/actions/runs/48321287862/artifacts/16295160050)
+
+### UHD Chrome process comparison
+
+At `6a6b0ed`, Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1 each
+packaged the same compressed 3840×2160 source for two shared-process and
+two separate-process Chrome trials in reversed order. Every 30-second
+trial used one donor and one paced audience viewer. The audience used
+segment-boundary startup throughout. All four pairs matched the opening
+source packet, media bytes within each packager, first-frame position and
+HTTP pacing. All 16 windows stayed visible and supplied complete native
+traces, with zero stalls and fatal errors.
+
+| Packager | Shared Chrome drops, first / second | Separate Chrome drops, first / second |
+|---|---:|---:|
+| Sapflow | 12 / 0 | 0 / 5 |
+| Stock FFmpeg | 44 / 1 | 27 / 18 |
+
+Counts are total dropped frames across both viewers in each trial. Every
+Sapflow audience window had zero drops. In the five trials with donor
+drops, the first native drop came 0.58–1.30 s after the donor's Start.
+The donor had 3.91–9.53 s of playable media at its first drop bracket, and
+the drops began before the audience renderer started playback. Chrome
+reported drops in both process configurations, so separation alone did
+not clear the gate. The native traces did not include decoder output
+events. This remains a hosted Chrome loopback comparison.
+[Hosted UHD process comparison](https://github.com/forgesworn/relayswarm/actions/runs/48326783681/artifacts/16297811832)
 
 ### Adaptive startup and quality selection
 
