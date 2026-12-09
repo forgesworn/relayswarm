@@ -3359,12 +3359,24 @@ class HlsSwarm {
     const measuredProbePieces = () => {
       if (!probeScope || holders.length !== 1) return undefined;
       const model = models.get(holders[0]);
-      if (model.rate !== null) return undefined;
-      const samples = model.state.probeSamples?.filter(row => row.scope === probeScope && row.key !== key && this.#probeLinkCurrent(row));
-      return samples && measuredBufferedProbePieces(samples, { at: now(), deadline,
+      const at = now();
+      let samples = model.state.probeSamples;
+      if (model.rate !== null) {
+        if (!(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION && boundedAdaptiveWindow)) return undefined;
+        // A rate that cannot fit two pieces can be challenged by accepted
+        // transfers observed since that rate's newest measurement.
+        const available = Math.max(0, deadline - Math.floor(at) - (model.firstByteMs ?? 0));
+        if (available * model.rate >= 2 * commitment.pieceSize) return undefined;
+        const lastFlowAt = model.state.flows.at(-1).at;
+        samples = samples?.filter(row => row.at > lastFlowAt);
+      }
+      samples = samples?.filter(row => row.scope === probeScope && row.key !== key && this.#probeLinkCurrent(row));
+      return samples && measuredBufferedProbePieces(samples, { at, deadline,
         firstByteMs: model.firstByteMs, pieceSize: commitment.pieceSize });
     };
     const initialAdaptiveProbePieces = adaptiveProbe ? measuredProbePieces() : undefined;
+    const recoveringProbe = typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+      initialAdaptiveProbePieces !== undefined && models.get(holders[0]).rate !== null;
     const exclusiveOrigin = plan.bufferedMixed || initialAdaptiveProbePieces !== undefined;
     const lease = {}, partialSlot = plan[OWNED_HTTP_WINNER];
     let preservePartial = null, preparePartial = null;
@@ -3413,7 +3425,9 @@ class HlsSwarm {
     plan.extend(boundedAdaptiveWindow ? deadline : plan.limit);
     const pieceSize = commitment.pieceSize;
     const bytesOf = ({ start, end }) => [start * pieceSize, Math.min(end * pieceSize, commitment.size)];
-    const peers = [...ids].map(([id, link]) => [id, models.get(link).firstByteMs, models.get(link).rate]);
+    // Treat the single holder as a probe only for this Core transfer. Keep
+    // the measured rate and refresh bookkeeping for subsequent demands.
+    const peers = [...ids].map(([id, link]) => [id, models.get(link).firstByteMs, recoveringProbe ? null : models.get(link).rate]);
     const originMs = plan.peerOnly ? null : percentile(this.#originSamples(context), 0.5);
     // This is a whole HTTP service rate, already including HTTP startup.
     // A null first-byte value would borrow the unrelated peer median again.
@@ -3778,7 +3792,7 @@ class HlsSwarm {
       // link's startup time. Its ordinary fixed floor still bounds the trial.
       const sharedFirstByteMs = [...models.values()].some(model => model.refresh || model.firstByteMs === null)
         ? null : this.peerSelection.firstByteMs();
-      const probePeers = [...ids].filter(([, link]) => models.get(link).rate === null).map(([id]) => id);
+      const probePeers = peers.filter(([, , rate]) => rate === null).map(([id]) => id);
       const estimates = { peers, origin, sharedFirstByteMs, sharedRate: this.peerSelection.rate(), probePeers };
       const widenedProbe = plan.bufferedMixed ? measuredProbePieces() : initialAdaptiveProbePieces;
       if (widenedProbe !== undefined) estimates.initialProbePieces = widenedProbe;
@@ -3789,6 +3803,8 @@ class HlsSwarm {
         ...(boundedAdaptiveWindow && { qualificationAdaptivePeerWindowMs: Math.floor(deadline - plan.loadStartedAt) }),
         ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
           initialAdaptiveProbePieces !== undefined && { qualificationAdaptiveProbe: true }),
+        ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+          recoveringProbe && { qualificationAdaptiveProbeRecovery: true }),
         ...(wholeFitRefresh ? { wholeFitRefresh: { ...wholeFitRefresh } } : {}), ...structuredClone(estimates),
         holders: [...ids].map(([id, link]) => [id, this.#holderLabel(link.pubkey)]) } : null, (at) => transfer.start(at, estimates), started => {
       if (started?.late) this.multiHolder.late += 1;

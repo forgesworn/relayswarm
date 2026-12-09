@@ -65,6 +65,9 @@ function inspectTrace(viewer, configured, peerRoom, start, cutoff, boundedCompar
   const proposals = marked.filter(row => row.k === "xfer" && row.op === "start" &&
     count(row.at) && count(row.load) && row.load > 0 &&
     Number.isSafeInteger(row.initialProbePieces) && row.initialProbePieces >= 2 && row.initialProbePieces <= 4);
+  const recoveryMarkersValid = trace.rows.every(row => row?.qualificationAdaptiveProbeRecovery === undefined ||
+    row.qualificationAdaptiveProbeRecovery === true && windowConfigured && proposals.includes(row) &&
+    Number.isFinite(row.qualificationAdaptivePeerWindowMs));
   const inWindow = row => count(row?.at) && trace.epochAtBaseMs + row.at >= start && trace.epochAtBaseMs + row.at <= cutoff;
   const inWindowProposals = proposals.filter(inWindow);
   const allocations = inWindowProposals.flatMap(row => {
@@ -80,11 +83,13 @@ function inspectTrace(viewer, configured, peerRoom, start, cutoff, boundedCompar
     const outcome = trace.rows.find(event => event?.k === "request" && event.load === row.load && event.at >= row.at &&
       inWindow(event) && same(event.range, want))?.outcome;
     return [{ load: row.load, atEpochMs: trace.epochAtBaseMs + row.at, plannerLate: row.out.late,
-      pieces: row.initialProbePieces, peerRange: want, originRange: origin, requestOutcome: outcome ?? null }];
+      pieces: row.initialProbePieces, peerRange: want, originRange: origin, requestOutcome: outcome ?? null,
+      ...(row.qualificationAdaptiveProbeRecovery === true && { slowRateProbe: true }) }];
   });
   const distinct = new Set(proposals.map(row => row.load)).size === proposals.length;
   const peerWindow = boundedComparison ? inspectPeerWindow(trace, inWindow, windowConfigured) : null;
-  return { valid: proposals.length === marked.length && distinct && (configured || marked.length === 0) && (!peerWindow || peerWindow.valid),
+  return { valid: recoveryMarkersValid && proposals.length === marked.length && distinct &&
+      (configured || marked.length === 0) && (!peerWindow || peerWindow.valid),
     proposals: inWindowProposals.length, proposalsOutsideWindow: proposals.length - inWindowProposals.length,
     allocations, ...(peerWindow && { peerWindow }) };
 }

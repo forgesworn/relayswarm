@@ -11339,6 +11339,96 @@ test('qualification adaptive peer window bounds cold probe and repairs a late pe
     await t.test('bounded late peer', child => checkAdaptivePeerWindow(child, { bounded: true, late: true }));
   });
 
+test('qualification bounded adaptive probe needs three fresh short objects to recover a known one-piece rate',
+  { timeout: 20_000 }, async t => {
+    enablePlaybackQualification(t);
+    const size = 1_572_864, peerWindowMs = 5000;
+    const selectSegmentKey = synchronousFixtureSegmentKey(t), clock = warmFunctionalClock(t, () => false);
+    const wants = [];
+    let f;
+    class ObservedPeer extends PhasedFlowChannel {
+      send(data) {
+        const frame = typeof data === 'string' ? JSON.parse(data) : null;
+        if (frame?.t === 'want') wants.push({ key: frame.k, pieces: frame.p, sourceInvocations: f.rangeLoaders.length });
+        super.send(data);
+      }
+    }
+    const context = (pathname, sn, duration = 2) => {
+      const url = new URL(pathname, multiContext.url).href;
+      return { ...multiContext, url, frag: { ...multiContext.frag, url, sn, start: 10 + (sn - 1) * 2, duration } };
+    };
+    try {
+      f = await clock.settle(multiFixture(t, { size, originFallbackMs: peerWindowMs, wholeOriginDelayMs: 30, originDelayMs: 50,
+        traceRequests: 4096, holders: [{ Channel: ObservedPeer, firstByteMs: 35 }],
+        extraObjects: Array.from({ length: 10 }, (_, i) => ({ pathname: `/media/seg-${i + 2}.ts`, sequence: i + 2, discontinuity: 0 })),
+        rangeMetadata: ({ rangeStart, rangeEnd }) => ({ status: 206,
+          headers: new Headers({ 'content-range': `bytes ${rangeStart}-${rangeEnd - 1}/${size}` }) }),
+        swarmOptions: { bufferedMixedRanges: true, maxPeerWaitMs: peerWindowMs, qualificationAdaptiveProbe: true,
+          qualificationAdaptivePeerWindow: true, ticket: 'fixture-owner', admit: (_, ticket) => ticket === 'fixture-ticket' } }));
+      const [holder] = f.channels, [pc] = f.connections;
+      holder.receive(JSON.stringify({ t: 'have', keys: [] }));
+      f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1, buffered: { length: 0 } };
+      selectSegmentKey('/media/seg.ts');
+      sameBytes(await clock.settle(f.load(context('/media/seg.ts', 1))), f.bytes);
+      assert.deepEqual(wants, []);
+      assert.equal(f.wholeLoads.length, 1);
+      pc.connectionState = 'connected';
+
+      for (const object of f.objects) {
+        const { sequence, pathname, key } = object;
+        const poor = sequence === 2 || sequence === 7;
+        // On the second long reply, make half the fragment too short for a widened probe.
+        const target = context(pathname, sequence, sequence === 7 ? 1.4 : 2);
+        const expectedPieces = sequence === 6 || sequence === 11 ? 2 : 1;
+        holder.flowMs = sequence === 2 ? 500 : sequence === 7 ? 470 : 230;
+        f.hls.media.currentTime = target.frag.start;
+        f.hls.media.buffered = { length: 1, start: () => 0, end: () => target.frag.start + 10 };
+        holder.receive(JSON.stringify({ t: 'have', keys: [key] }));
+        selectSegmentKey(pathname);
+        const wantedBefore = wants.length, originBefore = f.ranges.length, peerBefore = f.swarm.metrics().bytes.peerFirst;
+        const pending = beginCountedMultiLoad(f, target);
+        sameBytes(await clock.settle(pending.response), f.bytes);
+        assert.deepEqual([pending.calls.success.length, pending.calls.error.length, pending.calls.abort.length], [1, 0, 0]);
+        const trace = f.swarm.trace();
+        assert.equal(trace.dropped, 0);
+        const load = trace.rows.find(row => row.k === 'load' && row.sn === sequence);
+        const rows = trace.rows.filter(row => row.load === load?.load);
+        const start = rows.find(row => row.k === 'xfer' && row.op === 'start');
+        const origins = rows.filter(row => row.k === 'origin');
+        const reply = rows.find(row => row.k === 'request');
+        const evidence = JSON.stringify({ sequence, start, origins, reply, wants: wants.slice(wantedBefore) });
+        assert.ok(start && origins.length && reply, evidence);
+        const allowance = start.deadline - load.at;
+        assert.equal(start.qualificationAdaptivePeerWindowMs, allowance);
+        if (sequence > 2 && expectedPieces === 1) {
+          const [, firstByte, rate] = start.peers[0];
+          assert.equal(Math.floor((allowance - firstByte) * rate / f.pieceSize), 1, evidence);
+        }
+        assert.deepEqual(wants.slice(wantedBefore), [{ key, pieces: [0, expectedPieces], sourceInvocations: originBefore + 1 }], evidence);
+        assert.equal(start.qualificationAdaptiveProbeRecovery, expectedPieces === 2 ? true : undefined, evidence);
+        assert.equal(start.initialProbePieces, expectedPieces === 2 ? 2 : undefined, evidence);
+        assert.equal(reply.outcome, 'payload', evidence);
+        assert.equal(reply.receivedBytes, expectedPieces * f.pieceSize, evidence);
+        assert.equal(reply.elapsedMs - reply.firstByteMs >= 300, poor, evidence);
+        assert(origins[0].at - load.at <= 25 && reply.at < start.deadline, evidence);
+        const verifiedPrefix = expectedPieces * f.pieceSize;
+        let nextByte = verifiedPrefix;
+        for (const [from, to] of f.ranges.slice(originBefore)) {
+          assert.equal(from, nextByte, evidence);
+          assert(to >= from, evidence);
+          nextByte = to + 1;
+        }
+        assert.equal(nextByte, size, evidence);
+        assert(origins.every(row => row.outcome === 'payload' && row.httpStatus === 206), evidence);
+        assert.equal(origins.reduce((sum, row) => sum + row.bytes, verifiedPrefix), size, evidence);
+        assert.equal(f.swarm.metrics().bytes.peerFirst - peerBefore, verifiedPrefix, evidence);
+        assert.equal(f.wholeLoads.length, 1, 'only the initial calibration loads the whole object');
+      }
+    } finally {
+      try { if (f) await clock.settle(f.close()); } finally { clock.restore(); }
+    }
+  });
+
 test('functional clock: an idle ten-second logical advance does not depend on native timer granularity', async t => {
   let awaiting = false;
   const realNow = performance.now.bind(performance); // captured before the clock mocks it
