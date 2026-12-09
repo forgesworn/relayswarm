@@ -131,6 +131,59 @@ and
 This is one live rendition on loopback. Adaptive 4K, native restart and
 field acceptance require separate evidence.
 
+### Sapflow audio continuity and visible playback (9 December 2026)
+
+An 8 s control used the same Sapflow and RelaySwarm source and the same
+live media on macOS arm64 Chrome 158.0.8127.108, with two peer-first
+viewers and two HTTP-only viewers. Every viewer reported 35–36 dropped
+frames at overlapping media times. All observed playback rates were 1,
+with no rate changes. The published fMP4 contained recurring 46.667 ms AAC
+holes with continuous video decode timestamps.
+
+A fixture variant inserted 27 verified AAC-LC silence packets into
+15 input gaps. The variant retained all original FLV tags, compressed
+samples and input timestamps. Inspection of the emitted fragments found
+no audio holes over 3 ms. All 46 complete video objects common to the
+control and both variant runs matched per sample in payload, decode
+time, composition offset and duration. Across two 30 s variant runs
+with reversed room order, all eight viewers recorded zero dropped
+frames, stalls and fatal errors. The peer-first receivers obtained
+2,038,059 B and 3,087,207 B of verified peer payload. The HTTP-only
+viewers used origin and had zero peer connections.
+
+The original and variant FLV SHA-256s are respectively
+`dacd861fab92ac81540eb200ee7b4c1093dd20567fa515477428eb4efb355f13`
+and
+`016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b`.
+Apple AudioToolbox generated the added silence. The test ran without
+an FFmpeg process. Gap filling was a fixture intervention. It establishes
+the trigger for this playback failure on the measured route. Real encoder
+and physical-device acceptance remain open.
+
+Two further 30 s pairs used the continuous fixture to compare 8 s and 11 s
+audience targets, with the donor held at 8 s. The rooms started together
+at sequence 24 in each pair, with 0.8 ms and 3.1 ms Start spread. The
+second pair reversed room order. All eight viewers recorded zero stalls,
+dropped frames and fatal errors.
+
+| Pair | Extra median audience lag | Media HTTP bodies for 37 common audience objects, 8 s → 11 s | Whole-room media HTTP bodies, 8 s → 11 s |
+|---|---:|---:|---:|
+| 1 | 2.970 s | 2,693,857 → 2,504,867 B (−7.02%) | 8,998,902 → 9,513,049 B (+5.71%) |
+| 2 | 3.236 s | 2,222,736 → 1,953,965 B (−12.09%) | 8,527,781 → 8,452,782 B (−0.88%) |
+
+The delayed audience requested earlier objects totalling 533,689 B and
+348,566 B of HTTP bodies. Across the two pairs, whole-room media HTTP
+bodies rose by 439,148 B (+2.51%). The delayed room in the reverse-order
+pair recovered from two playlist HTTP 503 responses reporting that media
+changed during reading. Earlier preliminary pairs are excluded from the
+table. One changed its live target after stalling and the other missed
+the simultaneous-start limit.
+
+The final delay receipt SHA-256s are
+`2cd764323c35c62e1f0eddce1558c0bbe5a7d06ddcfea7f1a33a0f6d0ddb7fd3`
+and
+`7bd201e0117769ee7a184d23182a5d6df929d3620ae92e940207d562229a8332`.
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s
