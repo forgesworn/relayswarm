@@ -1,8 +1,8 @@
 // Serialised by Playwright and called by the existing qualification-only hook
 // before hls.js loads its source. Preserve stock ABR and the loader.
-export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDropSegments }) {
+export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDropSegments, startupProbe }) {
   const limit = 96, loads = [], emergencyAborts = [];
-  let player, initial, mounts = 0, dropped = 0, fatalErrors = 0;
+  let player, initial, startupProbeConfig = null, mounts = 0, dropped = 0, fatalErrors = 0;
   const appendLimit = 384, rangeLimit = 16, rows = [];
   let dropBounds, omitted = 0, detached = false;
   const finite = value => Number.isFinite(value) ? value : null;
@@ -14,6 +14,12 @@ export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDr
     if (capAudience) {
       hls.config.maxBufferLength = 6;
       hls.config.maxMaxBufferLength = 6;
+    }
+    if (startupProbe !== undefined) {
+      // Manifest loading resets the per-level override before startup selection.
+      if (startupProbe === "measured") hls.config.startLevel = -1;
+      startupProbeConfig = { configStartLevel: finite(hls.config.startLevel),
+        testBandwidth: hls.config.testBandwidth === true };
     }
     initial = config(hls);
     const { publicationEpochMs, cutoffEpochMs } = window.playbackQualificationBounds;
@@ -70,11 +76,14 @@ export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDr
         loaderStatsStartEpochMs: loaderStart >= publicationEpochMs && loaderStart <= atEpochMs ? loaderStart : null,
         fragmentStart: Number.isFinite(frag.start) ? frag.start : null, currentTime,
         bufferedSeconds: hls.mainForwardBufferInfo?.len ?? null,
+        // hls.js clears this flag while processing FRAG_LOADED.
+        ...(startupProbe !== undefined && { bitrateTest: frag.bitrateTest === true }),
         ...(recordLadder && { autoLevelEnabled: hls.autoLevelEnabled, bandwidthEstimateBps: finite(hls.bandwidthEstimate),
           maxBitrateBps: finite(level?.maxBitrate), averageBitrateBps: finite(level?.averageBitrate) }) });
     });
   };
   window.playbackQualificationAudienceHorizon = () => ({ mounts, dropped, initial, terminal: player ? config(player) : null, loads,
+    ...(startupProbe !== undefined && { startupProbe: { requested: startupProbe, config: startupProbeConfig } }),
     ...(player && recordLadder && { ladder: player.levels.map(({ width, height }) => [width, height]), fatalErrors, emergencyAborts }),
     ...(dropBounds && { dropSegments: { ...dropBounds, rows, omitted, detached } }),
   });
