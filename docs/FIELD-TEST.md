@@ -459,6 +459,15 @@ transfer in the receipts through the committed module and reports holder
 shares, request timing and buffer ahead; `--what-if 1,2,3` adds an estimate
 for other holder limits. Loopback traces test the tool only; they do not set scheduler defaults.
 
+### Live startup at the segment boundary
+
+Add `segmentBoundaryStart=1` to the viewer URL to try starting the initial
+hls.js playback at the beginning of the first playable segment. The option
+is experimental and applies to a single video rendition with regular live
+fMP4 segments. It expires at the first playable buffer. VOD, low-latency
+parts, external audio, playlist start offsets, explicit seeks and Resume
+playback use their existing start positions.
+
 ### Compare provider egress and incremental cost
 
 ```bash

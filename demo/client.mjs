@@ -3,6 +3,7 @@ import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools/pure
 import { createPersistentUploadBudget } from "./upload-budget.mjs";
 import { createMediaRecovery } from "./media-recovery.mjs";
 import { createLivePlaylistRetry } from "./live-playlist-retry.mjs";
+import { useLiveSegmentBoundary } from "./live-segment-boundary.mjs";
 import { segmentMediaContext } from "../src/browser/segment-commitment.mjs";
 import { createHlsSwarm } from "../src/browser/hls-swarm.mjs";
 import { createFetchDiagnostics } from "./fetch-diagnostics.mjs";
@@ -36,10 +37,12 @@ function fragmentPayloadBytes(payload, loaded) {
 const player = { engine: "pending", firstPlayingAtMs: null, startupMs: null, stalls: 0, stallMs: 0, seeks: 0, seekRecoveryMs: [], fatalErrors: 0, errors: {}, fragmentsLoaded: 0, fragments: [], levelChanges: [], errorRecords: [], nativeErrors: [], resumeAttempts: 0, resumeRecords: [] };
 const network = { originMediaRequests: 0, encodedOriginMediaBytes: 0, transferOriginMediaBytes: 0 };
 const sessions = [], snapshots = [];
+const pageQuery = new URLSearchParams(location.search ?? "");
+const segmentBoundaryStart = pageQuery.get("segmentBoundaryStart") === "1";
 // Field-run options, off unless the page URL asks, e.g. ?multiHolder=1&trace=4096&abrIgnorePeers=1.
 // An out-of-range trace count records nothing rather than disabling peer delivery.
 const fieldOptions = (() => {
-  const query = new URLSearchParams(location.search ?? ""), trace = Number(query.get("trace") ?? 0);
+  const query = pageQuery, trace = Number(query.get("trace") ?? 0);
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
     const liveSync = query.get("qualificationLiveSync"), probe = query.get("qualificationMeasuredProbe");
     const traceRequests = (probe === "on" || probe === "off") && Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0;
@@ -287,7 +290,7 @@ async function obtainAdmission(candidateSession, existing, signal) {
   if (credential.issuer !== admission.issuer || credential.epoch !== admission.epoch || credential.swarmId !== candidateSession.swarmId || typeof credential.ticket !== "string" || credential.ticket.length > 2048 || !Number.isSafeInteger(credential.expiresAt) || credential.expiresAt * 1000 <= Date.now()) throw new Error("Invalid peer admission.");
   return credential;
 }
-function mountPlayer({ reloadNative = false } = {}) {
+function mountPlayer({ reloadNative = false, initialStart = false } = {}) {
   const selectedQuality = byId("quality").value;
   byId("quality").length = 1; byId("quality").disabled = true;
   playerHasPlayed = false;
@@ -303,6 +306,7 @@ function mountPlayer({ reloadNative = false } = {}) {
       hls = mountedHls = new Hls({ ...liveSync, maxBufferLength: 20, maxMaxBufferLength: 30,
         workerPath: `/hls-transmuxer-${Hls.version}.js`,
         playlistLoadPolicy: playlistRetry.loadPolicy, pLoader: playlistRetry.Loader, errorController: playlistRetry.ErrorController });
+      if (initialStart && segmentBoundaryStart && session.mediaCapabilities?.parts !== true) useLiveSegmentBoundary(hls, Hls.Events, video);
       if (fieldOptions.liveSyncDuration !== undefined) window.observeQualificationStartup?.(hls, Hls.Events);
       initialLoader = hls.config.fLoader;
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -393,7 +397,7 @@ byId("settings").addEventListener("submit", async (event) => {
     if (first) {
       startRequestedAt = elapsed();
       try {
-        if (!mountPlayer()) { startRequestedAt = null; return; }
+        if (!mountPlayer({ initialStart: true })) { startRequestedAt = null; return; }
       } catch {
         resetFailedStart(submitted.mode);
         return;
