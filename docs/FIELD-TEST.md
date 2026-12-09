@@ -256,6 +256,13 @@ and rendered objects, the source packet hashes, first frame positions and
 visible playback at the same publication sequence. Use a fresh receipt path
 for every run and reverse the packager order for the second pair.
 
+Set `sapflow_reference=true` in the hosted workflow to run this comparison
+on one Ubuntu runner with four simultaneous viewers per trial. It runs
+Sapflow, distro FFmpeg, distro FFmpeg, then Sapflow at the eight-second
+live target. The report checks that all viewers started on the same source
+video packet, independently of the zero-drop playback check. The four raw
+receipts and the report are uploaded even when playback fails.
+
 ## Use separate devices and networks
 
 Remote browsers need an HTTPS address trusted by the devices. Configure an

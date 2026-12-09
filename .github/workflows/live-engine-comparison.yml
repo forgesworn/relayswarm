@@ -30,13 +30,17 @@ on:
         description: Compare one and four simultaneous origin-only Sapflow starts on Linux
         type: boolean
         default: false
+      sapflow_reference:
+        description: Compare four-viewer Sapflow and stock FFmpeg startup on the same Linux runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -54,7 +58,7 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -83,6 +87,8 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
+      - if: inputs.sapflow_reference
+        run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
         working-directory: artifacts/sapflow-checkouts/sapflow
         run: |
@@ -182,6 +188,28 @@ jobs:
           if (!comparable) process.exitCode = 1;
           NODE
           cat artifacts/sapflow-playback/startup-report.json
+          test "$result" -eq 0 && test "$comparison" -eq 0
+      - name: Compare Sapflow and stock FFmpeg under the four-viewer startup load
+        if: ${{ !cancelled() && steps.sapflow-input.outcome == 'success' && inputs.sapflow_reference }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          common=(--input "$RUNNER_TEMP/sapflow-playback-input.flv" --chrome /opt/google/chrome/chrome
+                  --origin-startup-pages 4 --packet-probe /usr/bin/ffprobe)
+          result=0 comparison=0 index=0
+          receipts=()
+          for packager in sapflow ffmpeg ffmpeg sapflow; do
+            index=$((index + 1))
+            receipt="artifacts/sapflow-playback/packager-$index-$packager.json"
+            receipts+=("$receipt")
+            if [[ "$packager" == sapflow ]]; then
+              args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish")
+            else
+              args=(--reference-ffmpeg /usr/bin/ffmpeg)
+            fi
+            npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" --receipt "$receipt" || result=$?
+          done
+          node test/sapflow-startup-packager-report.mjs "${receipts[@]}" > artifacts/sapflow-playback/packager-report.json || comparison=$?
+          cat artifacts/sapflow-playback/packager-report.json
           test "$result" -eq 0 && test "$comparison" -eq 0
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()

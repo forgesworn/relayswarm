@@ -3525,6 +3525,17 @@ one frame on that sequence. All four 11-second receivers reached the exact
 same sequence about 3.37 s after their first playback request and rendered it
 with zero drops. The cause of the cold-start drops remains open.
 
+### Concurrent Linux startup
+
+On Ubuntu x64 with Chrome 159.0.8154.58, origin-only Sapflow playback
+started one, four, four and one viewers at the eight-second live target.
+Both single-viewer trials passed. Five of the eight simultaneous viewers
+dropped one frame each, 117–267 ms after first render, with at least 7.77 s
+buffered. All ten viewers rendered the same sequence 17 object with zero
+stalls, fatal errors or incomplete media fetches. The result reproduces the
+startup drop with peer delivery disabled.
+[Hosted startup receipts](https://github.com/forgesworn/relayswarm/actions/runs/48290538074/artifacts/16277567696)
+
 ### Matched Sapflow and stock FFmpeg startup
 
 On macOS arm64, Chrome 158.0.8127.108 ran four 30-second HTTP-only trials
@@ -5486,6 +5497,13 @@ first video packet in the first rendered object. Compare the first accepted
 and rendered objects, the source packet hashes, first frame positions and
 visible playback at the same publication sequence. Use a fresh receipt path
 for every run and reverse the packager order for the second pair.
+
+Set `sapflow_reference=true` in the hosted workflow to run this comparison
+on one Ubuntu runner with four simultaneous viewers per trial. It runs
+Sapflow, distro FFmpeg, distro FFmpeg, then Sapflow at the eight-second
+live target. The report checks that all viewers started on the same source
+video packet, independently of the zero-drop playback check. The four raw
+receipts and the report are uploaded even when playback fails.
 
 ## Use separate devices and networks
 
