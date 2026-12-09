@@ -245,7 +245,7 @@ reported six drops in the Sapflow control donor, with 5.92–9.73 s playable
 at the observed drops, and two in the stock FFmpeg control audience at its
 opening stall. The Linux trace showed the adjacent frames selected and
 submitted, and recorded only 1× playback. Decoder output times for those
-frames were unavailable. The startup setting remains in the harness.
+frames were unavailable. That run set the option through the harness.
 [Hosted UHD native trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48311414896/artifacts/16290566449)
 
 At `d520622`, all eight starts used a trusted click and synchronous
@@ -261,6 +261,28 @@ position. Both Sapflow arms stalled at the opening segment boundary. The
 player now accepts either a video codec or a declared height as evidence of
 the single video rendition.
 [Hosted normal Start receipts](https://github.com/forgesworn/relayswarm/actions/runs/48316186263/artifacts/16291977654)
+
+At `102ab98`, the corrected player passed the paired gate with Sapflow
+`4518a19` and stock Ubuntu FFmpeg 6.1.1. Both audiences used trusted Start,
+activated the opt-in on the exact first accepted segment and retired it
+when that segment became playable. The two packagers used the same
+compressed UHD source and the same fixed-rendition geometry as above.
+Within each pair, the paced GET for the exact first segment was identified
+and its duration matched within 27 ms.
+
+| Packager | Buffer at first frame | First frame after Start | Opening stall | Change in median audience lag |
+|---|---:|---:|---:|---:|
+| Sapflow | 0.99 → 2.01 s | 2.10 → 1.86 s | 750 → 0 ms | +0.06 s |
+| Stock FFmpeg | 1.00 → 2.00 s | 2.05 → 1.90 s | 726 → 0 ms | +0.19 s |
+
+All four opt-in viewer windows had zero dropped frames, stalls or fatal
+errors in Chrome 159.0.8154.58 on Ubuntu x64. The 101-frame stock FFmpeg
+burst from the previous run did not recur, leaving its cause unresolved.
+Origin bytes for the 16 audience media objects accepted in both arms were
+identical within each packager. The option remains experimental and off by
+default. Adaptive, physical-device and public-network playback were outside
+this comparison.
+[Hosted corrected Start and frame trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48317632851/artifacts/16292109309)
 
 ## Capped UHD delivery (9 December 2026)
 
