@@ -24,11 +24,14 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const epoch = () => performance.timeOrigin + performance.now();
 const { values } = parseArgs({ options: {
   sapflow: { type: "string" }, "rtmp-publish": { type: "string" }, input: { type: "string" },
+  "reference-ffmpeg": { type: "string" },
   chrome: { type: "string", default: process.env.CHROME_PATH },
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
   "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" }, "origin-startup-pages": { type: "string" },
 } });
-for (const flag of ["sapflow", "rtmp-publish", "input", "chrome"]) assert.ok(values[flag], `--${flag} is required`);
+const referenceFfmpeg = values["reference-ffmpeg"];
+const required = referenceFfmpeg === undefined ? ["sapflow", "rtmp-publish", "input", "chrome"] : ["reference-ffmpeg", "input", "chrome"];
+for (const flag of required) assert.ok(values[flag], `--${flag} is required`);
 const receiverLiveSync = values["receiver-live-sync"];
 const startupPages = values["origin-startup-pages"];
 assert.ok(receiverLiveSync === undefined || ["8", "11"].includes(receiverLiveSync), "--receiver-live-sync must be 8 or 11");
@@ -36,6 +39,8 @@ assert.ok(receiverLiveSync === undefined || !values["restart-sender"], "Compare 
 assert.ok(startupPages === undefined || ["1", "4"].includes(startupPages), "--origin-startup-pages must be 1 or 4");
 assert.ok(startupPages === undefined || (receiverLiveSync === undefined && !values["restart-sender"]),
   "Compare origin-only startup separately from receiver lag and sender restart");
+assert.ok(referenceFfmpeg === undefined || (startupPages !== undefined && !values.sapflow && !values["rtmp-publish"]),
+  "Use --reference-ffmpeg with --origin-startup-pages and a single packager");
 await mkdir(dirname(values.receipt), { recursive: true });
 const receiptFile = await open(values.receipt, "wx", 0o600);
 const interruption = new AbortController();
@@ -95,7 +100,33 @@ async function readOrigin(origin, name, maxBytes, { optional = false } = {}) {
   return Buffer.concat(chunks, length);
 }
 
-function mirror(origin, directory, checkProcesses) {
+function referenceReader(directory) {
+  const master = Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nstream.m3u8\n");
+  return async (name, maxBytes, { optional = false } = {}) => {
+    const bytes = await readFile(join(directory, name === "index.m3u8" ? "stream.m3u8" : name)).catch(error => {
+      if (optional && error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!bytes) return null;
+    assert.ok(bytes.length && bytes.length <= maxBytes, `Unexpected reference publication size for ${name}`);
+    if (name === "index.m3u8") return master;
+    if (name !== "stream.m3u8") return bytes;
+    const playlist = bytes.toString();
+    const sequenceTag = /^#EXT-X-MEDIA-SEQUENCE:(\d+)$/mu;
+    const sequence = Number(sequenceTag.exec(playlist)?.[1]);
+    const count = [...playlist.matchAll(/^#EXTINF:/gmu)].length;
+    assert.ok(Number.isSafeInteger(sequence) && sequence >= 7 && count > 0 && count <= 24, "Invalid reference playlist window");
+    // Apply Sapflow's seven initial gaps until real segments fill its 24-entry window.
+    const gaps = sequence === 7 ? Math.min(7, 24 - count) : 0;
+    if (!gaps) return bytes;
+    const mapTag = /^#EXT-X-MAP:[^\n]+\n/mu;
+    assert.match(playlist, mapTag);
+    return Buffer.from(playlist.replace(sequenceTag, `#EXT-X-MEDIA-SEQUENCE:${7 - gaps}`)
+      .replace(mapTag, tag => tag + "#EXT-X-GAP\n#EXTINF:1.000000,\ngap.mp4\n".repeat(gaps)));
+  };
+}
+
+function mirror(readPublication, directory, checkProcesses) {
   const init = /^[a-f0-9]{12}_init[0-9]*\.mp4$/u, segment = /^[a-f0-9]{12}_seg[0-9]+\.mp4$/u;
   const objectIdsByPath = new Map(), objectIdsByFragment = new Map(), media = { objects: [] };
   const digest = path => media.objects[objectIdsByPath.get(path)]?.[3] ?? null;
@@ -107,28 +138,28 @@ function mirror(origin, directory, checkProcesses) {
   const settled = (async () => {
     while (!stopped) {
       checkProcesses();
-      const master = await readOrigin(origin, "index.m3u8", 65_536, { optional: !masterBytes });
+      const master = await readPublication("index.m3u8", 65_536, { optional: !masterBytes });
       if (master) {
         const presentation = parseHlsMaster(master.toString(), "/media/index.m3u8");
         assert.deepEqual(presentation.variants.map(item => item.path), ["/media/stream.m3u8"]);
         assert.equal(presentation.audio.length, 0);
-        const playlist = await readOrigin(origin, "stream.m3u8", 65_536);
+        const playlist = await readPublication("stream.m3u8", 65_536);
         const text = playlist.toString();
         assert.doesNotMatch(text, /#EXT-X-(?:ENDLIST|PART:|SKIP:)/u);
         const { records, assets } = parseHlsMedia(text, "/media/stream.m3u8", 0);
         const completed = records.filter(item => item.part === null && segment.test(item.path.slice(7)));
         const last = completed.at(-1), nextSequence = last?.sequence ?? -1;
         playlistPolls++;
-        assert.ok(nextSequence >= lastSequence, "Sapflow live sequence regressed");
+        assert.ok(nextSequence >= lastSequence, "Live publication sequence regressed");
         if (nextSequence > lastSequence) {
           const recordsByPath = new Map(completed.map(record => [record.path, record]));
           for (const path of assets) {
             const name = path.slice(7);
             if (name === "gap.mp4" || objectIdsByPath.has(path)) continue;
-            assert.ok(init.test(name) || segment.test(name), `Unexpected Sapflow object ${name}`);
-            const bytes = await readOrigin(origin, name, 8 * 1024 * 1024);
+            assert.ok(init.test(name) || segment.test(name), `Unexpected live media object ${name}`);
+            const bytes = await readPublication(name, 8 * 1024 * 1024);
             totalBytes += bytes.length;
-            assert.ok(media.objects.length < 100 && totalBytes <= 64 * 1024 * 1024, "Sapflow test media exceeded its bounds");
+            assert.ok(media.objects.length < 100 && totalBytes <= 64 * 1024 * 1024, "Live test media exceeded its bounds");
             await publish(name, bytes);
             const id = media.objects.length, record = recordsByPath.get(path);
             media.objects.push([record?.level ?? null, record?.sequence ?? null, bytes.length, hash(bytes), path, record?.discontinuity ?? null]);
@@ -361,6 +392,7 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
 
 const receipt = { version: 2, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs,
   scenario: startupPages !== undefined ? "origin-startup" : values["restart-sender"] ? "sender-reconnect" : "steady", ok: false };
+if (referenceFfmpeg !== undefined) receipt.kind = "relayswarm-ffmpeg-reference-playback";
 if (startupPages !== undefined) receipt.startup = { concurrentPages: Number(startupPages), targetSeconds: 8 };
 const cleanup = [];
 try {
@@ -369,27 +401,44 @@ try {
   receipt.platform = { os: process.platform, arch: process.arch, node: process.version };
   receipt.fixtureSha256 = hash(await readFile(values.input));
   assert.equal(receipt.fixtureSha256, fixtureSha, "Expected the pinned continuity-checked Sapflow fixture");
-  receipt.binaries = { sapflowSha256: hash(await readFile(values.sapflow)), rtmpPublisherSha256: hash(await readFile(values["rtmp-publish"])) };
   const directory = await mkdtemp(join(tmpdir(), "relayswarm-sapflow-playback-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
-  const [httpPort, rtmpPort] = await loopbackPorts(), stream = "event-relayswarm-test";
-  const upstream = new URL(`http://127.0.0.1:${httpPort}/live/${stream}/`);
-  // Keep external auth, recording, callbacks and non-loopback listeners out of the test environment.
-  const env = { PATH: process.env.PATH, TMPDIR: directory, SAPFLOW_HTTP_ADDR: `127.0.0.1:${httpPort}`, SAPFLOW_RTMP_ADDR: `127.0.0.1:${rtmpPort}`,
-    SAPFLOW_SRT_ADDR: "127.0.0.1:0", SAPFLOW_OPEN_PUBLISH: "1", SAPFLOW_HTTP_THREADS: "1", SAPFLOW_HLS_MODE: "whole", SAPFLOW_SEGMENT_COUNT: "24" };
-  const receiver = child(values.sapflow, [], env, directory);
-  cleanup.push(() => receiver.close());
-  const readyBy = performance.now() + 5000;
-  for (;;) {
-    receiver.check();
-    try { await readOrigin(upstream, "index.m3u8", 65_536, { optional: true }); break; }
-    catch (error) { if (performance.now() >= readyBy) throw error; }
-    await pause(100);
+  const env = { PATH: process.env.PATH, TMPDIR: directory };
+  let sender, startSender, receiver, readPublication;
+  if (referenceFfmpeg !== undefined) {
+    const encoder = resolve(referenceFfmpeg);
+    receipt.binaries = { ffmpegSha256: hash(await readFile(encoder)),
+      ffmpegVersion: execFileSync(encoder, ["-version"], { encoding: "utf8", timeout: 5000 }).split("\n", 1)[0] };
+    const source = join(directory, "reference");
+    await mkdir(source);
+    readPublication = referenceReader(source);
+    sender = child(encoder, ["-nostdin", "-hide_banner", "-loglevel", "error", "-readrate", "1", "-copyts", "-i", resolve(values.input),
+      "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_segment_type", "fmp4",
+      "-hls_list_size", "24", "-start_number", "7", "-hls_fmp4_init_filename", "000000000000_init.mp4",
+      "-hls_flags", "independent_segments+temp_file+omit_endlist", "-hls_segment_filename", join(source, "000000000000_seg%d.mp4"),
+      join(source, "stream.m3u8")], env, directory);
+  } else {
+    receipt.binaries = { sapflowSha256: hash(await readFile(values.sapflow)), rtmpPublisherSha256: hash(await readFile(values["rtmp-publish"])) };
+    const [httpPort, rtmpPort] = await loopbackPorts(), stream = "event-relayswarm-test";
+    const upstream = new URL(`http://127.0.0.1:${httpPort}/live/${stream}/`);
+    readPublication = (name, maxBytes, opts) => readOrigin(upstream, name, maxBytes, opts);
+    // Keep external auth, recording, callbacks and non-loopback listeners out of the test environment.
+    const nativeEnv = { ...env, SAPFLOW_HTTP_ADDR: `127.0.0.1:${httpPort}`, SAPFLOW_RTMP_ADDR: `127.0.0.1:${rtmpPort}`,
+      SAPFLOW_SRT_ADDR: "127.0.0.1:0", SAPFLOW_OPEN_PUBLISH: "1", SAPFLOW_HTTP_THREADS: "1", SAPFLOW_HLS_MODE: "whole", SAPFLOW_SEGMENT_COUNT: "24" };
+    receiver = child(values.sapflow, [], nativeEnv, directory);
+    cleanup.push(() => receiver.close());
+    const readyBy = performance.now() + 5000;
+    for (;;) {
+      receiver.check();
+      try { await readPublication("index.m3u8", 65_536, { optional: true }); break; }
+      catch (error) { if (performance.now() >= readyBy) throw error; }
+      await pause(100);
+    }
+    startSender = () => child(values["rtmp-publish"], [`127.0.0.1:${rtmpPort}`, "live", stream, resolve(values.input)], nativeEnv, directory);
+    sender = startSender();
   }
-  const startSender = () => child(values["rtmp-publish"], [`127.0.0.1:${rtmpPort}`, "live", stream, resolve(values.input)], env, directory);
-  let sender = startSender();
   cleanup.push(() => sender?.close());
-  const publication = mirror(upstream, directory, () => { receiver.check(); sender?.check(); });
+  const publication = mirror(readPublication, directory, () => { receiver?.check(); sender?.check(); });
   cleanup.push(() => publication.close());
   async function waitForPublication(ready, message, timeout = 20_000) {
     const deadline = performance.now() + timeout;
@@ -401,7 +450,7 @@ try {
     }
     return published;
   }
-  const waitForSegments = count => waitForPublication(published => published.segments >= count, `Sapflow did not publish ${count} completed segments`);
+  const waitForSegments = count => waitForPublication(published => published.segments >= count, `The origin did not publish ${count} completed segments`);
   await waitForSegments(2);
   const browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
     "--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
@@ -474,7 +523,7 @@ try {
     for (const fragment of renderedSegments ?? []) fragment.sha256 = publication.digest(fragment.path);
   }
   const minimumAdvance = receipt.restart ? 23 : 28;
-  assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Sapflow live publication stalled");
+  assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Live publication stalled");
   const starts = observations.map(item => item.start);
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
   for (const result of observations) {
@@ -540,5 +589,5 @@ try {
   finally { await receiptFile.close(); }
   process.off("SIGINT", interrupt);
   process.off("SIGTERM", interrupt);
-  console.log(`Sapflow playback ${receipt.ok ? "passed" : "failed"} (${values.receipt})`);
+  console.log(`${referenceFfmpeg === undefined ? "Sapflow" : "FFmpeg reference"} playback ${receipt.ok ? "passed" : "failed"} (${values.receipt})`);
 }
