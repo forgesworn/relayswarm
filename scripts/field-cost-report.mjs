@@ -57,6 +57,30 @@ function readPair(windows, quality) {
   return { originOnly: origin, peerFirst: peer, viewerMs };
 }
 
+function checkRoomPlan(plan, receipt, windows) {
+  if (plan === undefined) return { status: "unassessed", reason: "missing-room-plan" };
+  requireValid(onlyKeys(plan, ["version", "revision", "mediaSha256", "durationMs", "viewers"]) && plan.version === 1,
+    "Expected a separate v1 room plan");
+  const measured = windows.originOnly;
+  requireValid(plan.revision === receipt.revision && plan.mediaSha256 === measured.mediaSha256,
+    "Room plan source revision or media digest differs from the receipt");
+  requireValid(plan.durationMs === measured.durationMs, "Room window duration differs from the plan");
+  requireValid(Array.isArray(plan.viewers) && plan.viewers.length > 0, "Expected a planned room roster with viewer exposure");
+  const expected = new Map();
+  for (const viewer of plan.viewers) {
+    requireValid(onlyKeys(viewer, ["role", "viewerMs"]) && label(viewer.role) && !expected.has(viewer.role) &&
+      positive(viewer.viewerMs) && viewer.viewerMs <= plan.durationMs, "Invalid planned viewer role or exposure");
+    expected.set(viewer.role, viewer.viewerMs);
+  }
+  // readPair has already matched both arms by role, exposure and duration.
+  requireValid(measured.viewers.size === expected.size && [...expected.keys()].every(role => measured.viewers.has(role)),
+    "Measured viewer roles differ from the room plan");
+  for (const [role, viewerMs] of expected) {
+    requireValid(measured.viewers.get(role).viewerMs === viewerMs, "Measured viewer exposure differs from the room plan");
+  }
+  return { status: "matched-plan", viewerCount: expected.size, durationMs: measured.durationMs };
+}
+
 function readTariff(tariff) {
   if (tariff == null) return null;
   requireValid(typeof tariff.currency === "string" && /^[A-Z]{3}$/u.test(tariff.currency) &&
@@ -140,7 +164,7 @@ function estimateCost(boundaryRows, viewerMs) {
     estimatedMicrosPerViewerHour: metric(3600000n, denominator * viewerMs) };
 }
 
-export function reportFieldCost(receipt) {
+export function reportFieldCost(receipt, roomPlan) {
   requireValid(receipt?.version === 1 && typeof receipt.revision === "string" && /^[a-f0-9]{40}$/u.test(receipt.revision),
     "Expected a v1 field receipt with an exact source revision");
   const quality = receipt.quality;
@@ -149,6 +173,7 @@ export function reportFieldCost(receipt) {
     quality.maxTargetDeltaPermille <= 100 && positive(quality.maxLiveLagP95Ms) && whole(quality.maxLiveLagDeltaMs) &&
     quality.maxLiveLagDeltaMs <= quality.maxLiveLagP95Ms, "Invalid matched playback quality envelope");
   const windows = readPair(receipt.windows, quality);
+  const roomCoverage = checkRoomPlan(roomPlan, receipt, windows);
   const rows = readBoundaries(receipt.boundaries, windows);
   const independent = rows.filter(row => !row.bundled);
   const missingCounters = independent.filter(row => !row.bytes).map(row => row.role);
@@ -162,22 +187,31 @@ export function reportFieldCost(receipt) {
     { status: "assessed", perBoundary, totalBytes: compare(totalBytes("originOnly"), totalBytes("peerFirst")) };
   const incrementalCost = missingCounters.length || missingTariffs.length ? { status: "unassessed", missingCounters, missingTariffs } :
     estimateCost(independent, windows.viewerMs);
-  return { version: 1, revision: receipt.revision, matchedViewerMs: safeNumber(windows.viewerMs), providerEgress, incrementalCost,
-    scope: "Operator-attested provider egress and modelled incremental traffic tariff for one matched pair" };
+  return { version: 1, revision: receipt.revision, roomCoverage, matchedViewerMs: safeNumber(windows.viewerMs), providerEgress, incrementalCost,
+    scope: roomCoverage.status === "matched-plan" ?
+      "Operator-attested provider egress and modelled incremental traffic tariff for one plan-matched room pair" :
+      "Operator-attested provider egress and modelled incremental traffic tariff normalised by reported viewers only" };
+}
+
+async function readJson(path, description) {
+  const raw = await readFile(path, "utf8");
+  try { return JSON.parse(raw); } catch { throw new TypeError(`Invalid JSON ${description}`); }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  if (process.argv.length !== 3) {
-    console.error("Usage: node scripts/field-cost-report.mjs FIELD-RECEIPT.json");
+  const [first, second, ...extra] = process.argv.slice(2);
+  const legacy = first === "--legacy";
+  if (!first || !second || extra.length || (!legacy && first.startsWith("--")) || second.startsWith("--")) {
+    console.error("Usage: node scripts/field-cost-report.mjs FIELD-RECEIPT.json ROOM-PLAN.json\n" +
+      "       node scripts/field-cost-report.mjs --legacy FIELD-RECEIPT.json");
     process.exitCode = 1;
   } else {
     try {
-      const raw = await readFile(process.argv[2], "utf8");
-      let receipt;
-      try { receipt = JSON.parse(raw); } catch { throw new TypeError("Invalid JSON receipt"); }
-      console.log(JSON.stringify(reportFieldCost(receipt), null, 2));
+      const receipt = await readJson(legacy ? second : first, "receipt");
+      const plan = legacy ? undefined : await readJson(second, "room plan");
+      console.log(JSON.stringify(reportFieldCost(receipt, plan), null, 2));
     } catch (error) {
-      console.error(error instanceof TypeError ? error.message : "Could not read field receipt");
+      console.error(error instanceof TypeError ? error.message : "Could not read field receipt or room plan");
       process.exitCode = 1;
     }
   }

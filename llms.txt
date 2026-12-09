@@ -270,7 +270,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 - [Native real-time operator backend](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/NATIVE-REALTIME.md): Optional injected native initiator; the browser verifies remote channel reliability. Separately MPL-2.0 dependency, with macOS loopback evidence and WAN qualification still required.
 - [Goals and agent handover](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/AGENT-GOALS.md): Historical 19 October 2026 handover for the 0.2.0 production work: P01-P12 goals, then-current deployment evidence and local evidence paths. The current position is in STATUS.md.
 - [Production features](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-FEATURES.md): Implemented source features, trust boundaries and native fallback.
-- [Production delivery requirements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md): Full implementation, publication, deployment and real-world acceptance scope.
+- [Production delivery requirements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md): 9 December source checkpoint, open acceptance gates and full production delivery scope.
 - [Protocol draft](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/NIP-DRAFT.md): Session v3, commitments, delegation and independent-client compatibility evidence.
 
 - [Project overview](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md): Scope, transport comparison, demo, release and commands.
@@ -279,7 +279,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 - [hls.js integration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md): Options, verified peer delivery callback, accepted peer connection snapshots, consent, admission, metrics, commitments and stop semantics.
 - [Transfer worker](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/TRANSFER-WORKER.md): Explicit companion packaging, shared Rust verification/scheduling, bounded queues and cancellation; unreleased source with separate field gates.
 - [API reference](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/API.md): Module exports; browser, publisher, relay/session and native primitives. Experimental opt-in peer supply hints allow origin-sustainable ABR ties only. Optional bounded trace rows join whole HTTP starts, first positive payload callbacks, abort requests and observed terminals by numeric load alias; loader statistics are not wire-byte accounting.
-- [Publisher/player field test](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md): Supported HLS subset, demo media worker, HTTPS trials, verified peer payload counters, matched room HTTP measurement, an offline provider egress and tariff comparison, and device/network gates.
+- [Publisher/player field test](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md): Supported HLS subset, demo media worker, HTTPS trials, verified peer payload counters, matched room HTTP measurement, offline provider egress and tariff comparison against a room roster plan, and device/network gates.
 - [Spry TURN interoperability](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/interop/spry-turn.md): Forced relay-only HLS tests with the public v0.2.1 binary and separate viewer credentials. UDP passed; TCP/TLS carried verified media but missed the timing gate; TLS also lacked an active selected path at the final sample. Earlier shared-principal quota errors are documented; loopback only.
 - [Broadcasting](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/BROADCASTING.md): OBS/RTMP bridge, two-rendition HLS, signed live-discovery freshness, persistent identity and separate optional RTMPS forwarding.
 - [Operations](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/OPERATIONS.md): Private state, authenticated policy/status, upload consent, numeric reporting and recovery.
@@ -291,7 +291,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 
 ## Evidence and maintenance
 
-- [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, capped live playback comparisons, crash recovery, reporting, field results and open acceptance gates from 24 October 2026.
+- [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, capped live playback comparisons, hosted Swift and Chrome object transfer, crash recovery, reporting, field results and open acceptance gates from 24 October 2026.
 - [Earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md): Dated checkpoints, CI/soak measurements, distribution proof and failures up to the v0.2.1 prerelease of 21 October 2026.
 - [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md): v0.4.5 ws security pin, v0.4.4 mixed-admission changes and historical release evidence.
 - [Maintaining the docs](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/MAINTAINING-DOCS.md): AI-context generation, link/freshness checks and public metadata.
@@ -299,8 +299,8 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 ## Optional
 
 - [Core signature budget](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-SIGNATURE-BUDGET.md): Dated compressed asset and actual Chrome verification measurements; an isolated prototype, with no production verifier change.
-- [Playback qualification and hot-path performance](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md): Live playback comparisons with stock and in-house FFmpeg, 4K visibility, page readiness, JavaScript body sizes, whole-room HTTP media-body measurements, real-clock setup, field acceptance criteria and dated in-memory benchmarks.
-- [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md): Tag-gated release attachments and dispatch-only native build artefacts, checksums and source verification; source-bound assets and an unchanged local-path Swift package.
+- [Playback qualification and hot-path performance](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md): Live playback comparisons with stock and in-house FFmpeg, paired 4K playback with an optional absolute UHD floor, page readiness, JavaScript body sizes, video visibility, whole-room HTTP media-body measurements, real-clock setup, field acceptance criteria and dated in-memory benchmarks.
+- [Release packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md): Tag-gated release attachment, committed native build inputs, source and package version verification, Apple and Android artefact verification, the local-path Swift package and clean JavaScript installs on Node 24 and 22.13.0.
 
 - [Full documentation context](https://raw.githubusercontent.com/forgesworn/relayswarm/main/llms-full.txt): Generated maintained guides with absolute links; larger than the index.
 - [Landscape](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/LANDSCAPE.md): Primary-source comparison with other rendezvous/media projects.

@@ -2,24 +2,43 @@
 // Corrupt actual fMP4 HTTP payloads, retaining valid box framing but referencing
 // an undeclared track. Acceptance requires a real asynchronous MSE error.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { parseArgs } from "node:util";
+import { createReadStream } from "node:fs";
+import { mkdir, readdir, realpath, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+import { parseArgs, promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { createFmp4Fixture } from "./support/fmp4-fixture.mjs";
 import { installMediaDiagnostics } from "./support/browser-media-diagnostics.mjs";
 
-const { values } = parseArgs({ options: { chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, resultsDir: { type: "string", default: "artifacts/media-recovery-browser" } } });
+const { values } = parseArgs({ options: { chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+  ffmpeg: { type: "string" }, resultsDir: { type: "string", default: "artifacts/media-recovery-browser" } } });
 const receipt = { v: 1, at: new Date().toISOString(), kind: "real-mse-bounded-recovery", ok: false, failures: [], scope: { network: "loopback HTTP", corruption: "fMP4 tfhd references undeclared track ID", historicalCauseEstablished: false, physicalDevices: false }, journeys: [] };
 await mkdir(values.resultsDir, { recursive: true });
 let fixture, demo, proxy, browser, current, currentPage;
 const holds = new Set();
 const read = (page) => page.evaluate(() => window.relaySwarmDemo.report());
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const exec = promisify(execFile);
 const watchdog = setTimeout(() => { receipt.expired = true; void browser?.close(); proxy?.closeAllConnections(); }, 180000); watchdog.unref();
+async function sha256(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function mediaSha256(directory) {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+  const paths = entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).sort();
+  const hash = createHash("sha256");
+  for (const path of paths) hash.update(JSON.stringify([relative(directory, path), await sha256(path)]));
+  return hash.digest("hex");
+}
+
 function corrupt(bytes) {
   const copy = Buffer.from(bytes), marker = copy.indexOf(Buffer.from("tfhd"));
   assert.ok(marker >= 4 && marker + 12 <= copy.length, "actual fMP4 track fragment required");
@@ -28,7 +47,21 @@ function corrupt(bytes) {
   return { bytes: copy, previousTrackId };
 }
 try {
-  fixture = await createFmp4Fixture({ seconds: 24 });
+  let ffmpegPath;
+  if (values.ffmpeg !== undefined) {
+    assert.ok(values.ffmpeg, "an explicit FFmpeg path must name an executable");
+    ffmpegPath = await realpath(resolve(values.ffmpeg));
+    const encoderBinarySha256 = await sha256(ffmpegPath);
+    const { stdout } = await exec(ffmpegPath, ["-version"], { timeout: 5000, killSignal: "SIGKILL" });
+    const encoder = stdout.split(/\r?\n/u, 1)[0];
+    assert.ok(encoder, "FFmpeg must report its version");
+    receipt.media = { encoder, encoderBinarySha256 };
+    const { stdout: commit } = await exec("git", ["rev-parse", "HEAD"]);
+    const { stdout: status } = await exec("git", ["status", "--porcelain"]);
+    receipt.source = { commit: commit.trim(), dirty: status.length > 0 };
+  }
+  fixture = await createFmp4Fixture({ seconds: 24, ffmpegPath });
+  if (receipt.media) receipt.media.sha256 = await mediaSha256(fixture.directory);
   demo = await startDemoServer({ mediaDir: fixture.directory, iceServers: [] });
   proxy = createServer(async (request, response) => {
     const controller = new AbortController();

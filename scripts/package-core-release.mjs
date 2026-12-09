@@ -18,6 +18,7 @@ const walk = (directory) => readdirSync(directory, { withFileTypes: true }).flat
   return entry.isDirectory() ? walk(path) : [path];
 });
 const sourceCommit = run("git", ["rev-parse", "HEAD"]).toString().trim();
+const { version: packageVersion } = JSON.parse(run("git", ["show", `${sourceCommit}:package.json`]).toString());
 
 if (command === "verify") {
   const directory = resolve(process.argv[3] ?? join(root, "artifacts/core-release"));
@@ -39,6 +40,7 @@ if (command === "verify") {
     if (expected.length !== listed.size || expected.some((file) => !listed.has(file))) throw new Error(`Incomplete ${platform} artefacts`);
     const metadata = JSON.parse(readFileSync(join(base, `BUILD-METADATA-${platform}.json`)));
     if (metadata.sourceCommit !== sourceCommit || metadata.platform !== platform) throw new Error(`${platform} artefacts are not from this commit`);
+    if (metadata.packageVersion !== packageVersion) throw new Error(`${platform} artefacts are not for package version ${packageVersion}`);
     if (platform === "apple" && readFileSync(join(base, "relayswarm-core.xcframework.zip.checksum"), "utf8").trim() !== sha256(join(base, "relayswarm-core.xcframework.zip"))) throw new Error("SwiftPM checksum differs from the archive");
   }
   if (files.some((file) => !allowed.has(file))) throw new Error("Unexpected files beside the native artefacts");
@@ -47,7 +49,15 @@ if (command === "verify") {
 }
 
 if (command === "apple" && process.platform !== "darwin") throw new Error("Apple packaging requires macOS and Xcode");
-run("git", ["diff", "--exit-code", "HEAD", "--", "core"]);
+const buildInputs = ["package.json", "package-lock.json", "scripts", "core", ".npmrc", ".cargo", "rust-toolchain", "rust-toolchain.toml"];
+if (run("git", ["status", "--porcelain=v1", "--untracked-files=normal", "--", ...buildInputs]).length) {
+  throw new Error("Commit source changes before packaging native release artefacts");
+}
+const swiftFacade = "core/apple/Sources/RelaySwarmCore/relayswarm_ffi.swift";
+if (command === "apple") {
+  const localSources = run("git", ["ls-files", "--others", "-z", "--", "core/apple/Sources"]).toString().split("\0").filter(Boolean);
+  if (localSources.some((path) => path !== swiftFacade)) throw new Error("Remove unexpected local files from the Apple package sources");
+}
 const out = resolve(process.argv[3] ?? join(root, "artifacts/core-release", command));
 // Each invocation owns these fixed output files, not the surrounding directory.
 mkdirSync(out, { recursive: true });
@@ -71,7 +81,7 @@ const zip = (name, cwd, inputs) => {
 };
 if (command === "apple") {
   const apple = join(root, "core/apple"), framework = "relayswarm_ffiFFI.xcframework";
-  safe([...walk(join(apple, framework)), join(apple, "Sources/RelaySwarmCore/relayswarm_ffi.swift")]);
+  safe([...walk(join(apple, framework)), join(root, swiftFacade)]);
   // Compile the handwritten Swift facade against the actual packaged slices.
   run("swift", ["build", "--package-path", apple, "--configuration", "release"], { stdio: "inherit" });
   const archive = zip("relayswarm-core.xcframework.zip", apple, [framework]);
@@ -96,7 +106,7 @@ if (command === "apple") {
   cpSync(library, join(out, "relayswarm-core.aar")); outputFiles.push("relayswarm-core.aar");
 }
 const metadata = `BUILD-METADATA-${command}.json`;
-writeFileSync(join(out, metadata), JSON.stringify({ sourceCommit, platform: command, packageVersion: JSON.parse(readFileSync(join(root, "package.json"))).version,
+writeFileSync(join(out, metadata), JSON.stringify({ sourceCommit, platform: command, packageVersion,
   node: process.version, rust: run("rustc", ["--version"], { cwd: join(root, "core") }).toString().trim() }, null, 2) + "\n");
 outputFiles.push(metadata);
 writeFileSync(join(out, `SHA256SUMS-${command}`), outputFiles.map((file) => `${sha256(join(out, file))}  ${file}`).join("\n") + "\n");

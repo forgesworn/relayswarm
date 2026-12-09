@@ -71,10 +71,14 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
       || saved.reports.some((entry) => !/^[a-f0-9]{32}$/u.test(entry.id) || !Number.isSafeInteger(entry.sequence) || entry.sequence < 1 || !Number.isSafeInteger(entry.at) || entry.at > now() || !valuesValid(entry.values))
       || new Set(saved.reports.map((entry) => entry.id)).size !== saved.reports.length) throw new Error("Invalid durable operator state.");
     mode = saved.mode; revision = saved.revision; Object.assign(origin, saved.origin);
-    reports = saved.reports.filter((entry) => now() - entry.at < reportTtlMs);
-    // The startup reporting setting is part of the public policy shape. Older
-    // snapshots lack it, so migrate once before serving any policy response.
-    if (saved.telemetry !== Boolean(telemetry)) { advanceRevision(); await persist(); }
+    const restoredAt = now();
+    reports = saved.reports.filter((entry) => restoredAt - entry.at < reportTtlMs);
+    // Only a reporting setting change alters the public policy revision.
+    const telemetryChanged = saved.telemetry !== Boolean(telemetry);
+    if (telemetryChanged) advanceRevision();
+    // Remove reports that expired while the collector was stopped before
+    // publishing readiness, without relying on background writes.
+    if (telemetryChanged || reports.length < saved.reports.length) await persist();
   })();
   readyPromise.catch(() => { clearInterval(retentionTimer); lease?.close(); });
   async function persist() { if (store) await store.write({ v: 1, mode, revision, telemetry: Boolean(telemetry), origin, reports }); }

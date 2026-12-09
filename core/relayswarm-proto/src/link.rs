@@ -972,10 +972,15 @@ impl Link {
         self.send_chunks(now, upload, bytes, 0, false);
     }
 
-    /// The channel's buffered amount fell to the low-water mark.
+    /// Recheck the current buffered amount before resuming a paused upload.
     pub fn buffered_amount_low(&mut self, now: u64, buffered: u64) {
         self.clock = now;
         self.buffered = buffered;
+        // A queued low-water notification can arrive after the buffer refills.
+        // Keep the existing wait and its deadline while there is no room.
+        if buffered > HIGH_WATER_BYTES {
+            return;
+        }
         if let Some(Active {
             upload,
             stage: Stage::Draining { bytes, sent, .. },

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       core_packages:
-        description: Build native core artefacts only, without attaching a release
+        description: Build and check release artefacts without attaching a release
         type: boolean
         default: false
       soak:
@@ -195,6 +195,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
+      - run: node --test test/package-core-release.test.mjs
       - run: npm run test:native
       - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm
@@ -215,6 +216,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
+      - run: node --test test/package-core-release.test.mjs
       - run: npm run test:native
       - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm
@@ -525,7 +527,7 @@ jobs:
       - run: npm test
 
   core-release-packages:
-    name: native core release packaging
+    name: release packaging
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.core_packages)
     permissions:
       contents: write

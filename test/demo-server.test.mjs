@@ -1,4 +1,5 @@
 import { Agent, get as httpGet, request as httpRequest } from "node:http";
+import { once } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile, rm, realpath, chmod } from "node:fs/promises";
@@ -11,7 +12,8 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { PublisherError } from "../src/hls-publisher.mjs";
-import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools/pure";
+import { verifyPublisherAdvertisement } from "../src/publisher-advertisement.mjs";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { discoverTrustedStreams, resolveTrustedStream } from "../src/browser/stream-discovery.mjs";
 import { startDemoServer, acceptedCoding, etagMatches } from "../demo/server.mjs";
 import { startBroadcastWaitingServer } from "../demo/broadcast-waiting.mjs";
@@ -201,11 +203,12 @@ test("bounded demo relay delivers signed swarm events, honours CLOSE and recover
   demo.relay.resume(); const restarted = await connect(); restarted.terminate();
 });
 
-test("live advertisement links stable authorisation and is discoverable on the bounded relay", async (t) => {
+test("the bounded relay delivers the linked live and ended advertisements before shutdown", { timeout: 10000 }, async (t) => {
   const demo = await start(t), session = await fetch(`${demo.base}/session.json`).then((response) => response.json());
   const event = await fetch(`${demo.base}${session.streamAdvertisementEndpoint}`).then((response) => response.json());
-  const result = resolveTrustedStream(event, { trustedAuthors: [session.streamEvent.pubkey], allowedMediaOrigins: [demo.base],
-    swarmId: session.swarmId, relays: session.relays, streamAuthorisations: [session.streamEvent], allowLoopback: true });
+  const policy = { trustedAuthors: [session.streamEvent.pubkey], allowedMediaOrigins: [demo.base],
+    swarmId: session.swarmId, relays: session.relays, streamAuthorisations: [session.streamEvent], allowLoopback: true };
+  const result = resolveTrustedStream(event, policy);
   assert.equal(result.streamEvent.id, session.streamEvent.id); assert.equal(result.liveEvent.id, event.id);
   assert.equal(result.manifestUrl, new URL(session.manifest, demo.base).href);
   const socket = new WebSocket(session.relays[0], { origin: demo.base }), frames = [];
@@ -215,6 +218,17 @@ test("live advertisement links stable authorisation and is discoverable on the b
   const deadline = Date.now() + 3000;
   while (!frames.some((frame) => frame[0] === "EOSE")) { assert.ok(Date.now() < deadline); await new Promise((resolve) => setTimeout(resolve, 10)); }
   assert.ok(frames.some((frame) => frame[0] === "EVENT" && frame[2].id === event.id));
+
+  let beforeClose;
+  socket.once("close", () => { beforeClose = frames.slice(); });
+  await Promise.all([once(socket, "close", { signal: AbortSignal.timeout(3000) }), demo.close()]);
+  const delivered = beforeClose.filter(([type, id]) => type === "EVENT" && id === "live").map(([, , value]) => value);
+  const ended = delivered.find((value) => value.tags.some(([key, status]) => key === "status" && status === "ended"));
+  assert.ok(ended, "the subscribed client receives the ended update before its socket closes");
+  assert.ok(verifyPublisherAdvertisement(ended, { streamEvent: session.streamEvent, swarmId: session.swarmId,
+    manifestUrl: result.manifestUrl, relays: session.relays, allowLoopback: true }));
+  assert.ok(ended.created_at > event.created_at, "the ended update supersedes the observed live advertisement");
+  assert.deepEqual(await discoverTrustedStreams({ ...policy, query: async () => delivered }), []);
 });
 
 test("a supervised broadcast withdraws stale discovery while serving retained media", { timeout: 5000 }, async (t) => {
@@ -300,12 +314,12 @@ test("a reconnecting relay receives the current ended advertisement without wait
   assert.equal(demo.advertisement().id, initial.id, "the freshness poll has not run");
   const reopened = await retry;
   const ended = demo.advertisement();
-  const tag = (event, name) => event.tags.find(([key]) => key === name)?.[1];
-  assert.ok(verifyEvent(ended));
-  assert.equal(tag(ended, "status"), "ended");
-  assert.equal(tag(ended, "d"), tag(initial, "d"));
-  assert.equal(tag(ended, "relayswarm-authorisation"), authorisation);
   assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+  const tag = (event, name) => event.tags.find(([key]) => key === name)?.[1];
+  assert.equal(tag(ended, "status"), "ended");
+  const { streamEvent, swarmId, manifestPath } = demo.publisher;
+  assert.ok(verifyPublisherAdvertisement(reopened.frames[1][1], { streamEvent, swarmId,
+    manifestUrl: new URL(manifestPath, demo.base).href, relays, allowLoopback: true }));
   assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
   t.mock.timers.tick(1000);
   assert.deepEqual(ids(reopened), [authorisation, ended.id]);

@@ -1,8 +1,10 @@
-import DHT from "hyperdht";
+import { createRequire } from "node:module";
 import { DEFAULT_MAX_OBJECT_BYTES } from "./object-transfer.mjs";
 
 export const NATIVE_TRANSPORT = "hyperdht-v1";
+export const NATIVE_RUNTIME_ERROR = "ERR_RELAYSWARM_NATIVE_RUNTIME";
 
+const require = createRequire(import.meta.url);
 const HEX64 = /^[0-9a-f]{64}$/u;
 const MAX_AUTHORIZATION_MS = 60_000;
 
@@ -21,9 +23,15 @@ function withTimeout(promise, timeoutMs, message) {
 }
 
 export class NativeDhtTransport {
-  constructor({ bootstrap, keyPair = DHT.keyPair(), connectionTimeoutMs = 15_000, maxAuthorizations = 256, maxConnections = 16, transferTimeoutMs = 30_000 } = {}) {
-    this.keyPair = keyPair;
-    this.publicKey = hex(keyPair.publicKey);
+  constructor({ bootstrap, keyPair, connectionTimeoutMs = 15_000, maxAuthorizations = 256, maxConnections = 16, transferTimeoutMs = 30_000 } = {}) {
+    // A consumer can resolve a newer UDX addon than the repository lockfile.
+    // Check the runtime before Node attempts native addon registration.
+    if (!(Number(process.versions.napi) >= 10)) {
+      throw Object.assign(new Error("RelaySwarm native peers require Node-API 10. Use Node.js 22.14 or later in the 22 series, or Node.js 24 or newer."), { code: NATIVE_RUNTIME_ERROR });
+    }
+    const DHT = require("hyperdht");
+    this.keyPair = keyPair === undefined ? DHT.keyPair() : keyPair;
+    this.publicKey = hex(this.keyPair.publicKey);
     this.connectionTimeoutMs = connectionTimeoutMs;
     this.authorizations = new Map();
     this.connections = new Set();
@@ -33,7 +41,7 @@ export class NativeDhtTransport {
     this.server = null;
     this.connectionHandler = null;
     this.closed = false;
-    this.dht = new DHT({ ...(bootstrap ? { bootstrap } : {}), keyPair });
+    this.dht = new DHT({ ...(bootstrap ? { bootstrap } : {}), keyPair: this.keyPair });
   }
 
   async ready() {
