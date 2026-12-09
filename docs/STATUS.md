@@ -58,6 +58,23 @@ one frame on that sequence. All four 11-second receivers reached the exact
 same sequence about 3.37 s after their first playback request and rendered it
 with zero drops. The cause of the cold-start drops remains open.
 
+### Matched Sapflow and stock FFmpeg startup
+
+On macOS arm64, Chrome 158.0.8127.108 ran four 30-second HTTP-only trials
+in Sapflow, stock FFmpeg, stock FFmpeg, Sapflow order. Each started four
+viewers at the eight-second live target using the same pinned 720p H.264/AAC
+input. Sapflow was built from `4518a19` as in the hosted workflow, and the
+stock reference was Homebrew FFmpeg 8.0.1. All 16 viewer windows passed the
+strict playback gate with zero dropped frames, stalls or fatal errors.
+
+Every viewer accepted and rendered sequence 17 with the same first H.264
+packet, the source keyframe at 10.000 s. The first rendered media positions
+were 16.012 s with Sapflow and 16.011166 s with FFmpeg. First frames appeared
+in 240–349 ms for Sapflow and 236–347 ms for stock FFmpeg. These are local
+loopback results at one rendition. The earlier hosted Linux startup failure
+remains open.
+[Measured playback source](https://github.com/forgesworn/relayswarm/commit/82b27223444b5de635a09c8d8309440fdc41f8ee)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s

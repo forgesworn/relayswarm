@@ -3525,6 +3525,23 @@ one frame on that sequence. All four 11-second receivers reached the exact
 same sequence about 3.37 s after their first playback request and rendered it
 with zero drops. The cause of the cold-start drops remains open.
 
+### Matched Sapflow and stock FFmpeg startup
+
+On macOS arm64, Chrome 158.0.8127.108 ran four 30-second HTTP-only trials
+in Sapflow, stock FFmpeg, stock FFmpeg, Sapflow order. Each started four
+viewers at the eight-second live target using the same pinned 720p H.264/AAC
+input. Sapflow was built from `4518a19` as in the hosted workflow, and the
+stock reference was Homebrew FFmpeg 8.0.1. All 16 viewer windows passed the
+strict playback gate with zero dropped frames, stalls or fatal errors.
+
+Every viewer accepted and rendered sequence 17 with the same first H.264
+packet, the source keyframe at 10.000 s. The first rendered media positions
+were 16.012 s with Sapflow and 16.011166 s with FFmpeg. First frames appeared
+in 240–349 ms for Sapflow and 236–347 ms for stock FFmpeg. These are local
+loopback results at one rendition. The earlier hosted Linux startup failure
+remains open.
+[Measured playback source](https://github.com/forgesworn/relayswarm/commit/82b27223444b5de635a09c8d8309440fdc41f8ee)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s
@@ -5385,7 +5402,7 @@ the RelaySwarm demo on loopback. Four Chrome viewers play the same 720p feed for
 30 seconds. One room runs peer-first with explicit donor consent and the other
 uses HTTP only. The receipt records first frame, decoded audio and video,
 playlist and media response statuses, stalls, drops and verified peer bytes.
-The test uses neither an FFmpeg executable nor MediaMTX.
+The default cases use the Sapflow server and its Rust RTMP sender.
 
 Add `--restart-sender` to kill the RTMP sender during playback, wait about
 3.9 seconds and publish again to the same Sapflow stream. The test requires
@@ -5451,6 +5468,24 @@ The same test can be run locally by using `--receiver-live-sync 8` or
 `--receiver-live-sync 11` with distinct receipt paths in the same order.
 Pass the four receipts to `node test/sapflow-audience-delay-report.mjs` in
 run order to reproduce the comparison.
+
+### Origin-only startup and packager comparison
+
+Use `--origin-startup-pages 1` or `--origin-startup-pages 4` for HTTP-only
+starts at the eight-second live target. The `sapflow_startup=true` workflow
+runs the page counts in 1/4/4/1 order and checks first-media and visibility
+comparability alongside strict playback.
+
+For a packager comparison, hold the page count, input, machine and Chrome
+build fixed. Run Sapflow first, then substitute `--reference-ffmpeg
+/path/to/ffmpeg` for the two Sapflow executable arguments. The FFmpeg
+reference repackages the same H.264 and AAC packets at real-time input speed.
+Its test playlist uses Sapflow's initial gap entries and 24-entry window.
+Use `--packet-probe /path/to/ffprobe` in both cases to record the hash of the
+first video packet in the first rendered object. Compare the first accepted
+and rendered objects, the source packet hashes, first frame positions and
+visible playback at the same publication sequence. Use a fresh receipt path
+for every run and reverse the packager order for the second pair.
 
 ## Use separate devices and networks
 
