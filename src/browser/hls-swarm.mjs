@@ -3487,10 +3487,10 @@ class HlsSwarm {
         const receive = state => {
           if (finished) return;
           if (plan.currentValid && !plan.currentValid()) return finish(null, 'reply-current-invalid');
-          // A suspended/throttled page may process a worker message before
-          // its already-expired timer. Fence all credit and commands using
-          // the same absolute origin backstop, not timer task ordering.
-          if ((worker || plan.peerOnly || plan.bufferedMixed) && now() >= hardDeadline) return finish(null, 'reply-recovery-expired');
+          // A suspended page can process a range completion or worker reply
+          // before its deadline timer. Check the absolute recovery deadline
+          // before applying commands or verified credit.
+          if (now() >= hardDeadline) return finish(null, 'reply-recovery-expired');
           if (!state) finish(null, 'reply-state-empty'); else accept(state);
         };
         try {

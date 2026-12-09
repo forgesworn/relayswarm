@@ -5788,6 +5788,48 @@ test("transfer worker: late replies obey the absolute origin backstop before tim
   });
 });
 
+test("main-thread ranges obey the absolute recovery deadline before timers run", async t => {
+  class ProbeOnlyChannel extends RangedChannel {
+    send(data) {
+      if (this.wants.length) this.silent = true;
+      super.send(data);
+    }
+  }
+  for (const late of [false, true]) await t.test(late ? "past the recovery deadline" : "inside the origin reserve", async t => {
+    let shift = 0, before, wholeBefore;
+    const f = await multiFixture(t, { holders: [{ Channel: ProbeOnlyChannel }], originFallbackMs: 500, originDelayMs: 125, wholeOriginDelayMs: 5,
+      swarmOptions: { maxPeerWaitMs: 500, originReserveMs: 2_000 }, traceRequests: 1_024,
+      rangeMetadata: () => {
+        before ??= f.swarm.metrics();
+        wholeBefore ??= f.wholeLoads.length;
+        shift = late ? 3_000 : 600;
+        return null;
+      } });
+    const actualNow = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => actualNow() + shift);
+    try {
+      sameBytes(await f.load(), f.bytes);
+      assert.ok(before?.core.multiHolder.peerBytes > 0, "the range completes a transfer with already verified peer pieces");
+      assert.equal(wholeBefore, 0, "the range reply races the backstop before a whole reload can start");
+      const finish = f.swarm.trace().rows.findLast(row => row.k === "xferFinish");
+      assert.ok(finish.peerRemainingMs < 0, "both replies follow the peer deadline");
+      const after = f.swarm.metrics();
+      if (late) {
+        assert.ok(finish.recoveryRemainingMs <= 0);
+        assert.equal(f.wholeLoads.length, 1, "late completion starts one ordinary origin load");
+        assert.equal(after.core.multiHolder.originBytes, before.core.multiHolder.originBytes, "late bytes receive no verified-piece credit");
+        assert.equal(after.core.multiHolder.delivered, 0);
+        assert.equal(after.bytes.peerFirst, 0);
+      } else {
+        assert.ok(finish.recoveryRemainingMs > 0);
+        assert.ok(after.bytes.peerFirst > 0);
+        assert.equal(after.core.multiHolder.delivered, 1);
+        assert.equal(f.wholeLoads.length, 0);
+      }
+    } finally { shift = 0; await f.close(); }
+  });
+});
+
 test("transfer worker: genuine failure recovers through HTTP with no false verified delivery", async t => {
   const { WorkerImpl, workers } = transferWorkerFixture(t, { failDelivery: true }), observed = [];
   const f = await multiFixture(t, { holders: [{}], wholeOriginDelayMs: 5, onPeerDelivery: row => observed.push(row),
