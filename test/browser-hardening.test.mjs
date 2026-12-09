@@ -1165,9 +1165,12 @@ test("core discovery reads candidates again after a hint or clear", async () => 
 function signedFixture(overrides = {}, signer) {
   const secret = generateSecretKey();
   const streamEvent = finalizeEvent({ kind: 30311, created_at: Math.floor(Date.now() / 1000), tags: [["d", "test"], ["relayswarm", "redistribute", "1"]], content: "" }, secret);
-  const fields = { streamEventId: streamEvent.id, swarmId: base.swarmId, key: "a".repeat(64), rendition: "0", sequence: 1, discontinuity: 0, part: null, sha256: "b".repeat(64), size: 32, expiresAt: Math.floor(Date.now() / 1000) + 60, ...overrides };
-  const event = finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: Math.floor(Date.now() / 1000), tags: [["x", fields.swarmId], ["e", fields.streamEventId]], content: commitmentContent(fields) }, signer || secret);
-  return { event, options: { streamEvent, swarmId: base.swarmId, key: "a".repeat(64), context, maxSegmentBytes: 1024 } };
+  const signCommitment = overrides => {
+    const fields = { streamEventId: streamEvent.id, swarmId: base.swarmId, key: "a".repeat(64), rendition: "0", sequence: 1, discontinuity: 0, part: null, sha256: "b".repeat(64), size: 32, expiresAt: Math.floor(Date.now() / 1000) + 60, ...overrides };
+    return finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: Math.floor(Date.now() / 1000), tags: [["x", fields.swarmId], ["e", fields.streamEventId]], content: commitmentContent(fields) }, signer || secret);
+  };
+  return { event: signCommitment(overrides), signCommitment,
+    options: { streamEvent, swarmId: base.swarmId, key: "a".repeat(64), context, maxSegmentBytes: 1024 } };
 }
 
 function peerPlaybackOptions(originFallbackMs = 300) {
@@ -5219,7 +5222,7 @@ function sameBytes(actual, expected, message) {
     message ?? `got ${actual.length} bytes, expected ${expected.length}`);
 }
 
-async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, onPeerDelivery = null, swarmOptions = {} }) {
+async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, onPeerDelivery = null, extraObjects = [], swarmOptions = {} }) {
   const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
   // The player's loader. It answers a range from the same object; its whole
   // segment is different bytes, so a whole-segment fallback shows.
@@ -5248,11 +5251,23 @@ async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, m
   }
   const pieceSize = commitmentPieceSize(size), pieces = [];
   for (let at = 0; at < size; at += pieceSize) pieces.push(createHash("sha256").update(bytes.subarray(at, at + pieceSize)).digest("hex"));
-  const key = createHash("sha256").update(`${base.swarmId}\n/media/seg.ts`).digest("hex");
-  const signed = signedFixture({ v: commitmentVersion, key, rendition: commitmentVersion === 1 ? "0" : "/media/index.m3u8", playlist: "/media/index.m3u8", mediaType: "main", encryption: null,
-    sha256: createHash("sha256").update(bytes).digest("hex"), size, pieceSize, pieces });
-  const f = await linkedFixture({ mode: "peer-first", streamEvent: signed.options.streamEvent, getCommitment: async (...args) => { commitmentCalls++; await beforeCommitment?.(...args); return signed.event; }, originFallbackMs,
-    segmentKey: (url) => new URL(url).pathname, coreWasm: multiCore, multiHolder, traceRequests, peerSupplyHint, onPlayerHint, onPeerDelivery, WebSocketImpl: memoryRelaySocket(), ...swarmOptions }, OriginLoader ?? RangeLoader);
+  const keyFor = pathname => createHash("sha256").update(`${base.swarmId}\n${pathname}`).digest("hex");
+  const key = keyFor("/media/seg.ts");
+  const commitment = { v: commitmentVersion, rendition: commitmentVersion === 1 ? "0" : "/media/index.m3u8",
+    playlist: "/media/index.m3u8", mediaType: "main", encryption: null,
+    sha256: createHash("sha256").update(bytes).digest("hex"), size, pieceSize, pieces };
+  const signed = signedFixture({ ...commitment, key });
+  const objects = extraObjects.map(({ pathname, sequence, discontinuity }) => {
+    const key = keyFor(pathname);
+    return { pathname, sequence, discontinuity, key,
+      event: signed.signCommitment({ ...commitment, key, sequence, discontinuity }) };
+  });
+  const f = await linkedFixture({ mode: "peer-first", streamEvent: signed.options.streamEvent, getCommitment: async (...args) => {
+    commitmentCalls++; await beforeCommitment?.(...args);
+    if (!objects.length) return signed.event;
+    return objects.find(row => row.pathname === new URL(args[0].url).pathname)?.event ?? signed.event;
+  }, originFallbackMs, segmentKey: (url) => new URL(url).pathname, coreWasm: multiCore, multiHolder, traceRequests, peerSupplyHint,
+  onPlayerHint, onPeerDelivery, WebSocketImpl: memoryRelaySocket(), ...swarmOptions }, OriginLoader ?? RangeLoader);
   await until(() => f.swarm.metrics().core.state === "ready");
   const channels = [];
   for (const options of holders) {
@@ -5267,7 +5282,7 @@ async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, m
   t.mock.method(globalThis, "fetch", async () => { throw new Error("ranged origin load bypassed the player's loader"); });
   const hlsConfig = { xhrSetup: () => {} }, loaderConfig = { loadPolicy: { maxTimeToFirstByteMs: 10_000, maxLoadTimeMs: 10_000 } };
   const load = async (context = multiContext) => new Uint8Array((await new Promise((resolve) => new f.hls.config.fLoader(hlsConfig).load(context, loaderConfig, { onSuccess: resolve }))).data);
-  return { ...f, bytes, key, channels, load, pieceSize, ranges, rangeLoaders, wholeLoads, hlsConfig, loaderConfig, get commitmentCalls() { return commitmentCalls; } };
+  return { ...f, bytes, key, channels, objects, load, pieceSize, ranges, rangeLoaders, wholeLoads, hlsConfig, loaderConfig, get commitmentCalls() { return commitmentCalls; } };
 }
 
 // Retain hls.js's real FragmentLoader.resetLoader and XhrLoader.abortInternal.
@@ -11099,6 +11114,104 @@ function warmFunctionalClock(t, awaitingSetup, observeTimers = false) {
     pendingDigests: () => pendingDigests, nativeBusy,
     advance: async ms => { for (let done = 0; done < ms; done += 10) await step(Math.min(10, ms - done)); }, restore };
 }
+
+test('measured buffered probe widens only after three verified large objects on the same continuity', { timeout: 20_000 }, async t => {
+  const size = 1_572_864, bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
+  const { url, received, requests, HttpLoader } = await mixedHttpOrigin(t, bytes, Loader);
+  let f, demandAfterLoad = null;
+  const clock = warmFunctionalClock(t, () => demandAfterLoad !== null && !f.swarm.trace().rows.some(row =>
+    row.load > demandAfterLoad && (row.k === 'originStart' || row.k === 'mixedScope' && row.reason === 'origin-invoked')));
+  const wanted = [];
+  class TimedPeer extends PhasedFlowChannel {
+    send(data) {
+      const frame = typeof data === 'string' ? JSON.parse(data) : null;
+      if (frame?.t === 'want') wanted.push({ key: frame.k, pieces: frame.p, at: performance.now(), originInvocations: received.length });
+      super.send(data);
+    }
+  }
+  const extraObjects = [2, 3, 4, 5, 6].map(sequence => ({
+    pathname: `/media/seg-${sequence}.ts`, sequence, discontinuity: sequence === 6 ? 1 : 0,
+  }));
+  try {
+    f = await clock.settle(multiFixture(t, { size, OriginLoader: HttpLoader,
+      extraObjects, traceRequests: 4096, holders: [{ Channel: TimedPeer, firstByteMs: 10, flowMs: 120 }],
+      swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, measuredBufferedProbe: true,
+        maxPeerWaitMs: 650 } }));
+    const [holder] = f.channels, [pc] = f.connections;
+    holder.receive(JSON.stringify({ t: 'have', keys: [] }));
+    f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1, buffered: { length: 0 } };
+    // Keep each complete object in the buffered mixed branch: the short
+    // fragment duration permits no exclusive wait after measured HTTP recovery.
+    const ctx = (pathname, sn, cc) => {
+      const segment = new URL(pathname, url).href;
+      return { url: segment, responseType: 'arraybuffer', frag: { ...multiContext.frag, url: segment, sn, cc,
+        baseurl: new URL('index.m3u8', url).href, start: 10 + (sn - 1) * .1, duration: .1 } };
+    };
+    sameBytes(await clock.settle(f.load(ctx('/media/seg.ts', 1, 0))), bytes);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].status, 200, 'the initial source-only load calibrates ordinary HTTP');
+    assert.deepEqual(wanted, []);
+    pc.connectionState = 'connected';
+    f.hls.media.buffered = { length: 1, start: () => 0, end: () => 20 };
+
+    for (const object of f.objects) {
+      holder.receive(JSON.stringify({ t: 'have', keys: [object.key] }));
+      const context = ctx(object.pathname, object.sequence, object.discontinuity);
+      f.hls.media.currentTime = context.frag.start;
+      const wantedBefore = wanted.length, originBefore = received.length, peerBefore = f.swarm.metrics().bytes.peerFirst;
+      demandAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
+      const at = performance.now(), pending = beginCountedMultiLoad(f, context);
+      try { sameBytes(await clock.settle(pending.response), bytes); }
+      catch (error) {
+        t.diagnostic(JSON.stringify({ sequence: object.sequence, source: received.slice(originBefore), wants: wanted.slice(wantedBefore),
+          rows: f.swarm.trace().rows.filter(row => row.load > demandAfterLoad && row.k !== 'peerTiming').slice(-20) }));
+        throw error;
+      }
+      assert.deepEqual([pending.calls.success.length, pending.calls.error.length, pending.calls.abort.length], [1, 0, 0]);
+      const trace = f.swarm.trace();
+      assert.equal(trace.dropped, 0);
+      const load = trace.rows.find(row => row.load > demandAfterLoad && row.k === 'load');
+      assert.deepEqual([load?.sn, load?.cc, load?.budgetMs], [object.sequence, object.discontinuity, 0]);
+      const rows = trace.rows.filter(row => row.load === load.load);
+      const start = rows.find(row => row.k === 'xfer' && row.op === 'start');
+      demandAfterLoad = null;
+      assert.equal(start?.exclusiveOrigin, true, `object ${object.sequence} used the actual mixed Core transfer`);
+      const pieceCount = object.sequence === 5 ? 3 : 1;
+      assert.deepEqual(start.probePeers, [start.peers[0][0]], 'the fixture retains the unmeasured link lane');
+      assert.equal(start.peers[0][2], null, 'the bounded hint must not populate the normal bandwidth estimate');
+      assert.equal(start.initialProbePieces, pieceCount === 1 ? undefined : pieceCount);
+      const objectWants = wanted.slice(wantedBefore), source = received.slice(originBefore);
+      assert(objectWants.length > 0 && objectWants.every(row => row.key === object.key));
+      assert.deepEqual(objectWants[0].pieces, [0, pieceCount], 'initial range observed on the admitted peer channel');
+      assert(objectWants[0].originInvocations > originBefore, 'origin invokes before the first WANT');
+      assert(source[0].invokedAtMs - at <= 25, 'the original source setup budget still applies');
+      assert.equal(start.at, load.at, 'the logical clock holds only during asynchronous setup');
+      const peerDeadline = at + start.deadline - load.at;
+      assert.equal(peerDeadline - at, 650, 'widening cannot change the original peer window');
+      assert(objectWants.every(row => row.at < peerDeadline), 'no WANT starts after the original peer deadline');
+      const firstReply = rows.find(row => row.k === 'request');
+      assert.equal(firstReply?.outcome, 'payload');
+      assert.deepEqual(firstReply.range, objectWants[0].pieces);
+      assert.equal(firstReply.receivedBytes, pieceCount * f.pieceSize);
+      assert(firstReply.at < start.deadline, 'the initial peer payload arrives inside the original window');
+      if (pieceCount === 1) {
+        const flowMs = firstReply.elapsedMs - firstReply.firstByteMs;
+        assert(flowMs >= 100 && flowMs < 300, 'three early objects provide at least 300ms of short flow');
+      }
+      const peerBytes = f.swarm.metrics().bytes.peerFirst - peerBefore;
+      assert(peerBytes >= pieceCount * f.pieceSize, 'each initial request contributes verified bytes to the accepted object');
+      assert(source.length > 0 && source.every(row => row.status === 206 && row.complete && row.bytes === row.range[1] - row.range[0]));
+      assert(source.every(row => row.range[0] >= pieceCount * f.pieceSize), 'origin never fetches the initial verified peer range');
+      assert.equal(source.reduce((sum, row) => sum + row.bytes, 0) + peerBytes, size,
+        'native complete HTTP range bytes and accepted peer bytes compose one whole object');
+    }
+    assert.deepEqual(f.swarm.peerConnections(), [pc], 'all signed objects use the same live holder connection');
+    assert.deepEqual(new Set(requests.map(row => row.path)), new Set(['/media/seg.ts', ...extraObjects.map(row => row.pathname)]));
+  } finally {
+    demandAfterLoad = null;
+    try { if (f) await clock.settle(f.close()); } finally { clock.restore(); }
+  }
+});
 
 test('functional clock: an idle ten-second logical advance does not depend on native timer granularity', async t => {
   let awaiting = false;

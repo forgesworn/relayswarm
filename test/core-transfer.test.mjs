@@ -150,7 +150,7 @@ test("pieces that do not fit the size are refused", async () => {
   assert.equal(core.transfer({ size: 200_000, sha256: "a".repeat(64), pieces: ["a".repeat(64)], deadline: 1, maxHolders: 3, originReserveMs: 0 }), null);
 });
 
-async function probeCore({ legacy = false, withoutPeerOnly = false, withoutExclusiveOrigin = false } = {}) {
+async function probeCore({ legacy = false, withoutPeerOnly = false, withoutExclusiveOrigin = false, withoutInitialProbePieces = false } = {}) {
   const instantiate = WebAssembly.instantiate, failures = [];
   let supported = false, allocations = 0;
   WebAssembly.instantiate = async (...args) => {
@@ -163,6 +163,7 @@ async function probeCore({ legacy = false, withoutPeerOnly = false, withoutExclu
     if (legacy) delete exports.rs_xfer_capabilities;
     else if (withoutPeerOnly) exports.rs_xfer_capabilities = () => (instance.exports.rs_xfer_capabilities?.() ?? 0) & ~2;
     else if (withoutExclusiveOrigin) exports.rs_xfer_capabilities = () => (instance.exports.rs_xfer_capabilities?.() ?? 0) & ~4;
+    else if (withoutInitialProbePieces) exports.rs_xfer_capabilities = () => (instance.exports.rs_xfer_capabilities?.() ?? 0) & ~8;
     return { exports };
   };
   try {
@@ -210,6 +211,28 @@ test("unsupported peer-only mode declines before allocation and preserves the or
       assert.deepEqual(tracked.failures, []);
     } finally { mixed.free(); }
   } finally { tracked.core.retire(); }
+});
+
+test("exclusive origin sizes its first probe only with the advertised start capability", async () => {
+  const bytes = object(6 * 1024 * 1024);
+  for (const withoutInitialProbePieces of [false, true]) {
+    const { core, failures } = await probeCore({ withoutInitialProbePieces });
+    try {
+      for (const initialProbePieces of [undefined, 1, 2, 4, 5, 2.5, "4", null]) {
+        const { transfer } = setup(core, bytes, { exclusiveOrigin: true });
+        try {
+          const state = transfer.core.start(1_000, {
+            peers: [[1, null, null]], origin: [0, 3_000], probePeers: [1], initialProbePieces,
+          });
+          const count = !withoutInitialProbePieces && [2, 4].includes(initialProbePieces) ? initialProbePieces : 1;
+          assert.deepEqual(state.commands.map(command => [command.t, command.p]), [
+            ["request", [0, count]], ["origin", [count, 60]],
+          ]);
+        } finally { transfer.core.free(); }
+      }
+      assert.deepEqual(failures, []);
+    } finally { core.retire(); }
+  }
 });
 
 test("exclusive origin requires its explicit capability before allocation and preserves legacy mixed transfers", async () => {

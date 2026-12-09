@@ -64,6 +64,14 @@ pub struct Estimate {
     pub rate: Option<f64>,
 }
 
+/// Allowances for a transfer's first requests. An explicit probe gets one
+/// piece unless an eligible exclusive-origin start supplies a bounded size.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProbeOptions<'a> {
+    pub peers: &'a [u64],
+    pub initial_pieces: Option<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlanInput<'a> {
     pub size: u64,
@@ -538,13 +546,37 @@ impl Transfer {
         shared_rate: Option<f64>,
         probe_peers: &[u64],
     ) {
+        self.start_with_probe_options(
+            now,
+            peers,
+            origin,
+            shared_first_byte_ms,
+            shared_rate,
+            ProbeOptions {
+                peers: probe_peers,
+                initial_pieces: None,
+            },
+        );
+    }
+
+    /// An initial allowance applies only to one explicitly selected unknown
+    /// peer in a fresh exclusive-origin transfer.
+    pub fn start_with_probe_options(
+        &mut self,
+        now: u64,
+        peers: &[Estimate],
+        origin: Estimate,
+        shared_first_byte_ms: Option<f64>,
+        shared_rate: Option<f64>,
+        probes: ProbeOptions<'_>,
+    ) {
         self.start_inner(
             now,
             peers,
             (!self.peer_only).then_some(origin),
             shared_first_byte_ms,
             shared_rate,
-            probe_peers,
+            probes,
         );
     }
 
@@ -559,7 +591,17 @@ impl Transfer {
         probe_peers: &[u64],
     ) {
         if self.peer_only {
-            self.start_inner(now, peers, None, shared_first_byte_ms, shared_rate, probe_peers);
+            self.start_inner(
+                now,
+                peers,
+                None,
+                shared_first_byte_ms,
+                shared_rate,
+                ProbeOptions {
+                    peers: probe_peers,
+                    initial_pieces: None,
+                },
+            );
         }
     }
 
@@ -570,15 +612,29 @@ impl Transfer {
         origin: Option<Estimate>,
         shared_first_byte_ms: Option<f64>,
         shared_rate: Option<f64>,
-        probe_peers: &[u64],
+        probes: ProbeOptions<'_>,
     ) {
-        if self.peer_only && (self.started || self.finished) {
+        if (self.peer_only || probes.initial_pieces.is_some()) && (self.started || self.finished) {
             return;
         }
+        let initial_probe_pieces = probes.initial_pieces.filter(|&count| {
+            let [peer] = peers else { return false };
+            let [probe] = probes.peers else { return false };
+            let tail_cap = (MAX_PEER_REQUEST_BYTES / self.piece_size).min(u64::from(MAX_PEER_REQUEST_PIECES));
+            self.exclusive_origin
+                && origin.is_some_and(|source| source.source == Source::Origin)
+                && now < self.floor_at()
+                && peer.source == Source::Peer(*probe)
+                && positive(peer.rate).is_none()
+                && (2..=MAX_PEER_REQUEST_PIECES).contains(&count)
+                && u64::from(count) * self.piece_size <= MAX_PEER_REQUEST_BYTES
+                && self.verified.len() as u64 > u64::from(count) + tail_cap
+        });
         self.started = true;
         self.shared_first_byte_ms = shared_first_byte_ms;
         self.shared_rate = shared_rate;
-        self.probe_peers = probe_peers
+        self.probe_peers = probes
+            .peers
             .iter()
             .copied()
             .map(Source::Peer)
@@ -598,7 +654,7 @@ impl Transfer {
             self.lanes.entry(estimate.source).or_insert_with(|| Lane::new(*estimate, now));
         }
         let needed: Vec<u32> = (0..self.verified.len() as u32).collect();
-        self.assign(now, &needed);
+        self.assign(now, &needed, initial_probe_pieces.unwrap_or(1));
     }
 
     /// When the shell should call [`Transfer::tick`] next.
@@ -714,7 +770,7 @@ impl Transfer {
         self.commands.push(Command::Abandon { peer });
         let pieces = self.retire(source);
         let pieces: Vec<u32> = pieces.into_iter().filter(|index| !self.covered(*index)).collect();
-        self.assign(now, &pieces);
+        self.assign(now, &pieces, 1);
         self.rebalance_origin(now);
     }
 
@@ -766,7 +822,7 @@ impl Transfer {
     }
 
     /// Assign pieces across the sources that can take more work.
-    fn assign(&mut self, now: u64, needed: &[u32]) {
+    fn assign(&mut self, now: u64, needed: &[u32], probe_pieces: u32) {
         if self.peer_only {
             for &index in needed {
                 if (index as usize) < self.verified.len() && !self.covered(index) {
@@ -833,19 +889,21 @@ impl Transfer {
                     break;
                 }
                 if self.probe_peers.contains(&estimate.source) && self.probe_available.remove(&estimate.source) {
-                    let index = needed[at];
-                    let bytes = piece_bytes(self.size, self.piece_size, index);
+                    let start = needed[at];
+                    // Only the fresh, single-holder entry can reserve more than
+                    // one piece. Its input is the full contiguous piece set.
+                    let end = start + probe_pieces;
+                    let bytes = (start..end)
+                        .map(|index| piece_bytes(self.size, self.piece_size, index))
+                        .sum::<u64>();
                     let (_, first_byte, rate) = resolve(&[*estimate], &input)[0];
                     assignments.push(Assignment {
                         source: estimate.source,
-                        ranges: vec![PieceRange {
-                            start: index,
-                            end: index + 1,
-                        }],
+                        ranges: vec![PieceRange { start, end }],
                         bytes,
                         projected_ms: first_byte + bytes as f64 / rate,
                     });
-                    at += 1;
+                    at += probe_pieces as usize;
                 }
             }
             let slots = holder_limit.saturating_sub(assignments.len());
@@ -1306,7 +1364,7 @@ impl Transfer {
                     }
                 }
                 pieces.sort_unstable();
-                self.assign(now, &pieces);
+                self.assign(now, &pieces, 1);
             }
             // Origin bytes that fail the commitment cannot be repaired here.
             Source::Origin => self.fail(),
@@ -1343,7 +1401,7 @@ impl Transfer {
             }
             let pieces = self.retire(source);
             let pieces: Vec<u32> = pieces.into_iter().filter(|index| !self.covered(*index)).collect();
-            self.assign(now, &pieces);
+            self.assign(now, &pieces, 1);
         }
     }
 
@@ -1363,7 +1421,7 @@ impl Transfer {
         }
         let pieces = self.retire(source);
         let pieces: Vec<u32> = pieces.into_iter().filter(|index| !self.covered(*index)).collect();
-        self.assign(now, &pieces);
+        self.assign(now, &pieces, 1);
         self.rebalance_origin(now);
     }
 

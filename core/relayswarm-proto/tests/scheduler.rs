@@ -4,7 +4,8 @@
 use relayswarm_proto::commitment::commitment_piece_size;
 use relayswarm_proto::pieces::{piece_count, range_bytes, PieceRange};
 use relayswarm_proto::scheduler::{
-    plan, Command, Estimate, Plan, PlanInput, Source, Transfer, TransferConfig, MAX_PEER_REQUEST_BYTES, MAX_PEER_REQUEST_PIECES, MIN_RATE,
+    plan, Command, Estimate, Plan, PlanInput, ProbeOptions, Source, Transfer, TransferConfig, MAX_PEER_REQUEST_BYTES,
+    MAX_PEER_REQUEST_PIECES, MIN_RATE,
 };
 use sha2::{Digest, Sha256};
 
@@ -1381,17 +1382,126 @@ fn exclusive_origin_verified_probe_refills_disjoint_tail_before_the_original_flo
 }
 
 fn exclusive_probe(bytes: &[u8]) -> (Transfer, Vec<Command>) {
+    exclusive_probe_with_initial_pieces(bytes, None)
+}
+
+fn exclusive_probe_with_initial_pieces(bytes: &[u8], initial_pieces: Option<u32>) -> (Transfer, Vec<Command>) {
     let mut transfer = transfer(bytes, NOW + 4_500).with_exclusive_origin().unwrap();
-    transfer.start_with_probe_peers(
+    transfer.start_with_probe_options(
         NOW,
         &[peer(1, None, None)],
         origin(0.0, bytes.len() as f64 / 2_000.0),
         None,
         None,
-        &[1],
+        ProbeOptions {
+            peers: &[1],
+            initial_pieces,
+        },
     );
     let commands = transfer.drain_commands();
     (transfer, commands)
+}
+
+#[test]
+fn expanded_initial_probe_keeps_the_existing_origin_tail_and_refills_only_unissued_pieces() {
+    let bytes = object_sized(6 * 1024 * 1024);
+    let count = piece_count(bytes.len() as u64).unwrap();
+    let peers = [peer(1, None, None)];
+    let source = origin(0.0, bytes.len() as f64 / 2_000.0);
+    for initial_pieces in 2..=MAX_PEER_REQUEST_PIECES {
+        let mut transfer = transfer(&bytes, NOW + 4_500).with_exclusive_origin().unwrap();
+        let probes = ProbeOptions {
+            peers: &[1],
+            initial_pieces: Some(initial_pieces),
+        };
+        transfer.start_with_probe_options(NOW, &peers, source, None, None, probes);
+        let mut log = transfer.drain_commands();
+        let probe = PieceRange {
+            start: 0,
+            end: initial_pieces,
+        };
+        let prefix = PieceRange {
+            start: initial_pieces,
+            end: count - MAX_PEER_REQUEST_PIECES,
+        };
+        assert_eq!(requests(&log), [(Source::Peer(1), probe), (Source::Origin, prefix)]);
+        assert!(slice(&bytes, probe).len() as u64 <= MAX_PEER_REQUEST_BYTES);
+        assert_eq!(transfer.next_deadline(), Some(NOW + 2_500));
+
+        transfer.start_with_probe_options(NOW + 1, &peers, source, None, None, probes);
+        assert!(
+            transfer.drain_commands().is_empty(),
+            "the allowance can be used only at initial start"
+        );
+        transfer.progress(NOW + 50, Source::Peer(1), 16_384);
+        assert!(
+            transfer.drain_commands().is_empty(),
+            "an unverified probe cannot claim the retained tail"
+        );
+        transfer.delivered(NOW + 250, Source::Peer(1), probe, slice(&bytes, probe));
+        let refill = transfer.drain_commands();
+        let tail = PieceRange {
+            start: prefix.end,
+            end: count,
+        };
+        assert_eq!(requests(&refill), [(Source::Peer(1), tail)]);
+        log.extend(refill);
+        transfer.delivered(NOW + 1_900, Source::Origin, prefix, slice(&bytes, prefix));
+        log.extend(transfer.drain_commands());
+        transfer.delivered(NOW + 2_000, Source::Peer(1), tail, slice(&bytes, tail));
+        log.extend(transfer.drain_commands());
+        assert_eq!(delivered(&log), Some(&bytes));
+        assert_eq!(transfer.verified_bytes(), bytes.len() as u64);
+        assert_eq!(log.iter().filter(|cmd| matches!(cmd, Command::Deliver(_))).count(), 1);
+    }
+}
+
+#[test]
+fn expanded_probe_is_ignored_when_mode_holder_or_geometry_is_ineligible() {
+    let unknown = peer(1, None, None);
+    let measured = peer(1, Some(60.0), Some(400.0));
+    for (size, exclusive, peers, probed, count, start) in [
+        (6 * 1024 * 1024, false, vec![unknown], vec![1], 4, NOW),
+        (6 * 1024 * 1024, true, vec![measured], vec![1], 4, NOW),
+        (6 * 1024 * 1024, true, vec![unknown, peer(2, None, None)], vec![1, 2], 4, NOW),
+        (6 * 1024 * 1024, true, vec![unknown], vec![2], 4, NOW),
+        (6 * 1024 * 1024, true, vec![unknown], vec![1, 1], 4, NOW),
+        (6 * 1024 * 1024, true, vec![unknown], vec![1], 5, NOW),
+        (6 * 1024 * 1024, true, vec![unknown], vec![1], 1, NOW),
+        (6 * 1024 * 1024, true, vec![unknown], vec![1], 4, NOW + 2_500),
+        (8 * 65_536, true, vec![unknown], vec![1], 4, NOW),
+        (10 * 1024 * 1024, true, vec![unknown], vec![1], 4, NOW),
+    ] {
+        let bytes = object_sized(size);
+        let make = || {
+            let transfer = transfer(&bytes, NOW + 4_500);
+            if exclusive {
+                transfer.with_exclusive_origin().unwrap()
+            } else {
+                transfer
+            }
+        };
+        let (mut ordinary, mut hinted) = (make(), make());
+        let source = origin(0.0, 3_000.0);
+        ordinary.start_with_probe_peers(start, &peers, source, None, None, &probed);
+        hinted.start_with_probe_options(
+            start,
+            &peers,
+            source,
+            None,
+            None,
+            ProbeOptions {
+                peers: &probed,
+                initial_pieces: Some(count),
+            },
+        );
+        assert_eq!(
+            hinted.drain_commands(),
+            ordinary.drain_commands(),
+            "eligibility leaves the ordinary transfer unchanged at size {size}, count {count}, peers {peers:?}, probe IDs {probed:?}"
+        );
+        assert_eq!(hinted.next_deadline(), ordinary.next_deadline());
+    }
 }
 
 #[test]
@@ -1430,8 +1540,13 @@ fn exclusive_origin_small_objects_keep_a_nonempty_source_and_no_missing_piece() 
 
 #[test]
 fn exclusive_origin_floor_recovers_a_silent_probe_and_all_queued_tail_once() {
+    assert_exclusive_origin_floor_recovery(None);
+    assert_exclusive_origin_floor_recovery(Some(MAX_PEER_REQUEST_PIECES));
+}
+
+fn assert_exclusive_origin_floor_recovery(initial_pieces: Option<u32>) {
     let bytes = object_sized(6 * 1024 * 1024);
-    let (mut transfer, mut log) = exclusive_probe(&bytes);
+    let (mut transfer, mut log) = exclusive_probe_with_initial_pieces(&bytes, initial_pieces);
     let probe = range_of(&log, Source::Peer(1));
     let prefix = range_of(&log, Source::Origin);
     assert_eq!(transfer.next_deadline(), Some(NOW + 2_500));
@@ -1442,12 +1557,11 @@ fn exclusive_origin_floor_recovers_a_silent_probe_and_all_queued_tail_once() {
     log.extend(floor);
     transfer.delivered(NOW + 2_600, Source::Origin, prefix, slice(&bytes, prefix));
     let recovery = transfer.drain_commands();
-    let recovered: Vec<u32> = requests(&recovery).iter().flat_map(|(_, range)| range.start..range.end).collect();
-    assert_eq!(
-        recovered.len(),
-        5,
-        "one cancelled probe plus the entire four-piece tail refills at once"
-    );
+    let mut recovered: Vec<u32> = requests(&recovery).iter().flat_map(|(_, range)| range.start..range.end).collect();
+    recovered.sort_unstable();
+    let count = piece_count(bytes.len() as u64).unwrap();
+    let missing: Vec<u32> = (probe.start..probe.end).chain(prefix.end..count).collect();
+    assert_eq!(recovered, missing, "the cancelled probe and only the retained tail refill at once");
     let before_late = transfer.verified_bytes();
     transfer.delivered(NOW + 2_601, Source::Peer(1), probe, slice(&bytes, probe));
     assert_eq!(transfer.verified_bytes(), before_late, "late cancelled bytes earn no credit");

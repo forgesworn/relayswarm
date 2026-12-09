@@ -97,7 +97,7 @@ test("a real worker preserves every Rust frame and six-MiB hash through mixed/co
   assert.equal(client.snapshot().transfers, 0);
 });
 
-test("exclusive origin assembles six MiB with an untrained real worker and actual disjoint206 bodies", { timeout: 20000 }, async t => {
+for (const probe of [1, 4]) test(`exclusive origin worker assembles six MiB with a ${probe}-piece initial probe and disjoint206 bodies`, { timeout: 20000 }, async t => {
   const { client } = await real(t), core = await loadCore(module), bytes = object(6 * 1024 * 1024);
   const options = config(bytes, { exclusiveOrigin: true, deadline: 3500, originReserveMs: 0 });
   const direct = core.transfer(options), remote = await client.transfer(options), pieceSize = commitmentPieceSize(bytes.length);
@@ -126,8 +126,10 @@ test("exclusive origin assembles six MiB with an untrained real worker and actua
     }
   };
   current = await same('start', [at, { peers: [[1, null, null]], origin: [0, null],
-    sharedFirstByteMs: null, sharedRate: null, probePeers: [1] }]);
-  assert.equal(current.commands.find(command => command.t === 'request').range.end, 1, 'unknown begins with exactly one piece');
+    sharedFirstByteMs: null, sharedRate: null, probePeers: [1], ...(probe === 1 ? {} : { initialProbePieces: probe }) }]);
+  assert.deepEqual(current.commands.map(command => [command.t, command.p]), [
+    ['request', [0, probe]], ['origin', [probe, options.pieces.length - 4]],
+  ]);
   issue(current); await http.firstRequest;
   assert.equal(http.requests[0].complete, false, 'the real source prefix is already in flight before probe acceptance');
   let turns = 0;

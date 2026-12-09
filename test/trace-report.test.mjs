@@ -12,7 +12,7 @@ const PIECE = 65_536, SIZE = 6 * PIECE + 1_000;
 
 // One transfer, two holders and origin, answered at fixed delays. Rows are
 // written exactly as the loader writes them.
-function recordTrace({ probePeers, peerOnly = false, exclusiveOrigin = false } = {}) {
+function recordTrace({ probePeers, peerOnly = false, exclusiveOrigin = false, initialProbePieces } = {}) {
   const object = Uint8Array.from({ length: SIZE }, (_, i) => (i * 7 + 1) & 255);
   const pieces = [];
   for (let at = 0; at < SIZE; at += PIECE) pieces.push(createHash("sha256").update(object.subarray(at, at + PIECE)).digest("hex"));
@@ -29,8 +29,9 @@ function recordTrace({ probePeers, peerOnly = false, exclusiveOrigin = false } =
       if (command.t === "request" || command.t === "origin") queue.push({ at: at + delay[command.peer ?? "origin"], source: command.peer ?? "origin", p: command.p });
     }
   };
-  const estimates = { peers: [[1, null, 1_000], [2, null, null]], origin: peerOnly ? null : [null, 500], sharedFirstByteMs: 20, sharedRate: 1_000,
-    ...(probePeers ? { probePeers } : {}) };
+  const peers = initialProbePieces === undefined ? [[1, null, 1_000], [2, null, null]] : [[2, null, null]];
+  const estimates = { peers, origin: peerOnly ? null : [null, 500], sharedFirstByteMs: 20, sharedRate: 1_000,
+    ...(probePeers ? { probePeers } : {}), ...(initialProbePieces === undefined ? {} : { initialProbePieces }) };
   record("start", 10, { size: SIZE, pieces: pieces.length, pieceSize: PIECE, deadline, maxHolders: 3, originReserveMs: 0,
     ...(peerOnly ? { peerOnly: true } : {}), ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}), ...estimates, holders: [[1, 5], [2, 6]] },
     transfer.start(10, estimates));
@@ -76,6 +77,14 @@ test("bounded probe start inputs replay without borrowing a full shared-rate ass
   const changed = structuredClone(calls);
   delete changed[0].probePeers;
   assert.match(replay(core, changed), /start at 10 gave different commands/);
+});
+
+test("measured probe start inputs replay the expanded initial request", () => {
+  const [calls] = transfers(recordTrace({ exclusiveOrigin: true, probePeers: [2], initialProbePieces: 2 }).rows);
+  assert.deepEqual(calls[0].out.c.find(command => command.t === 'request')?.p, [0, 2]);
+  assert.equal(replay(core, calls), null);
+  delete calls[0].initialProbePieces;
+  assert.match(replay(core, calls), /start at 10 gave different commands/);
 });
 
 test("peer-only creation mode and absent origin replay without a synthetic source", async () => {

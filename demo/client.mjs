@@ -41,9 +41,11 @@ const sessions = [], snapshots = [];
 const fieldOptions = (() => {
   const query = new URLSearchParams(location.search ?? ""), trace = Number(query.get("trace") ?? 0);
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
-    const liveSync = query.get("qualificationLiveSync");
-    return { multiHolder: true, abrIgnorePeers: true, traceRequests: 0, zeroBudgetPeerRace: true, lateHaveRace: true,
+    const liveSync = query.get("qualificationLiveSync"), probe = query.get("qualificationMeasuredProbe");
+    const traceRequests = (probe === "on" || probe === "off") && Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0;
+    return { multiHolder: true, abrIgnorePeers: true, traceRequests, zeroBudgetPeerRace: true, lateHaveRace: true,
       sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
+      measuredBufferedProbe: probe === "on",
       steadyPeerWindow: query.get("steadyPeerWindow") === "1",
       liveSyncDuration: liveSync === "8" || liveSync === "11" ? Number(liveSync) : undefined };
   }
@@ -176,6 +178,7 @@ function configure(chosenMode = byId("mode").value) {
   const upload = configuredPeerSettings.upload && byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady;
   const mayReserveUpload = () => upload && configuredPeerSettings === appliedPeerSettings && byId("upload").checked && peerAuthorityFresh(configuredSession);
   const swarmOptions = { ...fieldOptions };
+  if (mode !== "peer-first" && swarmOptions.measuredBufferedProbe) swarmOptions.measuredBufferedProbe = false;
   if (mode !== "peer-first" || !upload) {
     if (swarmOptions.warmAhead) swarmOptions.warmAhead = false;
     if (swarmOptions.steadyPeerWindow) swarmOptions.steadyPeerWindow = false;

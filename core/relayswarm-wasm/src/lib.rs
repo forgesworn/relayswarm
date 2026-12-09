@@ -952,7 +952,7 @@ pub unsafe extern "C" fn rs_disc_call(op: u32, now: f64, pointer: *const u8, len
 // peer handle, or -1 for origin; `a`/`b` are a piece range, or for progress
 // `a` is the bytes received so far on the peer's in-flight request.
 
-use relayswarm_proto::scheduler::{Command, Estimate, Source, Transfer, TransferConfig};
+use relayswarm_proto::scheduler::{Command, Estimate, ProbeOptions, Source, Transfer, TransferConfig};
 
 thread_local! {
     static TRANSFERS: RefCell<HashMap<u32, Transfer>> = RefCell::new(HashMap::new());
@@ -969,9 +969,10 @@ pub const XFER_PROGRESS: u32 = 5;
 /// Bit 0: an explicit probePeers start input reserves one piece per source.
 /// Bit 1: peerOnly creation supports a transfer with no origin source.
 /// Bit 2: exclusiveOrigin creation partitions queued origin ownership.
+/// Bit 3: initialProbePieces can reserve a bounded initial exclusive probe.
 #[no_mangle]
 pub extern "C" fn rs_xfer_capabilities() -> u32 {
-    7
+    15
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -1140,7 +1141,21 @@ pub unsafe extern "C" fn rs_xfer_call(handle: u32, op: u32, now: f64, source: f6
                     );
                 } else {
                     let (peers, origin, first_byte, rate) = estimates(&args)?;
-                    transfer.start_with_probe_peers(now, &peers, origin, first_byte, rate, &probes);
+                    let initial_pieces = args
+                        .get("initialProbePieces")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok());
+                    transfer.start_with_probe_options(
+                        now,
+                        &peers,
+                        origin,
+                        first_byte,
+                        rate,
+                        ProbeOptions {
+                            peers: &probes,
+                            initial_pieces,
+                        },
+                    );
                 }
             }
             XFER_DELIVERED => transfer.delivered(now, source, range, input),
@@ -1173,7 +1188,7 @@ mod exclusive_origin_tests {
 
     #[test]
     fn exclusive_origin_capability_and_creation_are_explicit() {
-        assert_eq!(rs_xfer_capabilities(), 7);
+        assert_eq!(rs_xfer_capabilities(), 15);
         for enabled in [None, Some(false), Some(true)] {
             let mut input = json!({"sha256": "a".repeat(64), "pieces": ["a".repeat(64)]});
             if let Some(enabled) = enabled {

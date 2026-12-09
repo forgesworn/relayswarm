@@ -1,5 +1,7 @@
 // Standalone prototype: the host explicitly packages a companion worker and
 // opts in. Existing synchronous core/native transfer APIs remain unchanged.
+import { validInitialProbePieces } from "./core-transfer.mjs";
+
 const MIB = 1024 * 1024;
 const DEFAULTS = Object.freeze({ maxTransfers: 2, maxSegmentBytes: 16 * MIB, maxActiveBytes: 32 * MIB,
   maxPending: 32, maxPendingBytes: 32 * MIB, initTimeoutMs: 5_000, operationTimeoutMs: 5_000 });
@@ -59,7 +61,8 @@ export function coreTransferWorkerArguments(op, args, maxSegmentBytes, peerOnly 
       throw new CoreTransferWorkerError("invalid-operation");
     }
     return [at, { peers: input.peers.map(row => [...row]), origin: peerOnly ? null : [...input.origin],
-      sharedFirstByteMs: input.sharedFirstByteMs ?? null, sharedRate: input.sharedRate ?? null, probePeers: [...(input.probePeers ?? [])] }];
+      sharedFirstByteMs: input.sharedFirstByteMs ?? null, sharedRate: input.sharedRate ?? null, probePeers: [...(input.probePeers ?? [])],
+      ...(validInitialProbePieces(input.initialProbePieces) ? { initialProbePieces: input.initialProbePieces } : {}) }];
   }
   if (op === "tick") return [at];
   if (source !== "origin" && !integer(source)) throw new CoreTransferWorkerError("invalid-operation");
