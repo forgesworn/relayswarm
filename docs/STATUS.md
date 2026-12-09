@@ -292,11 +292,12 @@ and fatal errors with the option on. Stock FFmpeg also removed its 713 ms
 opening stall and moved the audience first frame from 2.29 s to 2.03 s.
 Its donor failed the strict gate with 136 dropped frames between 2.55 s
 and 16.25 s after Start. The first bracket had 7.89 s of playable media
-ahead and the donor recorded no stalls. During the burst, Chrome's render
-callbacks still ran about every 33 ms, but the selected frame timestamps
-repeated and skipped. The compositor and submitter saw the same selected
-timestamps. The trace has no decoder output events for that window, so the
-cause of the repeated and skipped selection remains open.
+ahead and the donor recorded no stalls. In each two-second interval from
+four to 16 seconds, both viewers had 60 compositor updates and 60 renderer
+returns. The donor's renderer selected 40 unique frame timestamps per
+interval and its compositor received 40 new frames. The audience selected
+and received 60. The trace has no software-decoder output events for that
+window, leaving frame readiness at each selection deadline unresolved.
 [Hosted UHD replay and native traces](https://github.com/forgesworn/relayswarm/actions/runs/48321287862/artifacts/16295160050)
 
 ### UHD Chrome process comparison

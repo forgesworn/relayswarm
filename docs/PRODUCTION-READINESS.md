@@ -16,9 +16,10 @@ The October entries record earlier deployed pilots.
   pairs on one encode, reversing arm order. In a stock FFmpeg run, the first
   pair saved 16,629,760 origin body bytes and passed the quality gates. The
   reverse pair saved 4,276,224 bytes and failed the strict quality gate after
-  one dropped frame in a plain-HLS donor. The merged qualification launcher
+  one dropped frame in a plain-HLS donor. The two-build FFmpeg launcher
   requires both FFmpeg executables and the expected SHA-256 from the in-house
-  build record. Paired playback remains open.
+  build record. The native Sapflow trials below pair our H.264/AAC ingest and
+  packaging path with stock FFmpeg. Paired playback acceptance remains open.
   [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371) ·
   [Paired launcher](https://github.com/forgesworn/relayswarm/pull/155)
   The later capped UHD runs on both builds recorded origin savings, with

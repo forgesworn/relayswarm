@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { chromium, errors } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
-import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
+import { readLivePlaybackArm, summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { AUDIENCE_HORIZON_ARMS, summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
 import {
   LIVE_ENGINES, SUSTAINED_LIVE_ENGINES, SUSTAINED_LIVE_MAX_REPEATS, SUSTAINED_LIVE_WINDOW_MS,
@@ -69,6 +69,7 @@ const { values } = parseArgs({ options: {
   "sustained-live-comparison": { type: "boolean", default: false },
   "equal-peer-egress": { type: "boolean", default: false },
   "frame-drop-diagnostics": { type: "boolean", default: false },
+  "software-decoder-threads": { type: "string" },
   "startup-diagnostics": { type: "boolean", default: false },
   "first-read-delay-ms": { type: "string", default: "6000" },
   "seeder-lead-ms": { type: "string", default: "3500" },
@@ -105,18 +106,25 @@ const measuredAdaptiveProbe = values["adaptive-measured-probe"];
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
 const adaptiveFrameDiagnostics = adaptiveDelivery && frameDropDiagnostics;
+const decoderThreadsArg = values["software-decoder-threads"];
+const decoderThreadTrial = decoderThreadsArg !== undefined;
+assert.ok(!decoderThreadTrial || /^(?:auto|[1-9]|1[0-6])$/u.test(decoderThreadsArg),
+  "--software-decoder-threads expects auto or an integer from 1 to 16.");
+const softwareDecoderThreads = decoderThreadsArg === undefined || decoderThreadsArg === "auto" ? decoderThreadsArg : Number(decoderThreadsArg);
 const startupDiagnostics = values["startup-diagnostics"];
 assert.ok((adaptivePackager === undefined && adaptiveFixture === undefined) ||
   ((liveAudienceDelay || adaptiveDelivery) && Boolean(adaptiveFixture) && ["sapflow", "ffmpeg"].includes(adaptivePackager) &&
     values.ffmpeg === undefined && (!frameDropDiagnostics || adaptiveDelivery)),
   "Choose one adaptive packager and its fixture with a live delay or engine comparison.");
-assert.ok(!adaptiveDelivery || (equalPeerEgress && repeats === 2 && !sustained && !startupDiagnostics),
+assert.ok(!decoderThreadTrial || (adaptiveFrameDiagnostics && equalPeerEgress && repeats === 1 && measuredAdaptiveProbe === undefined),
+  "A software decoder thread trial requires one calibrated adaptive origin room with frame-drop diagnostics.");
+assert.ok(!adaptiveDelivery || (equalPeerEgress && (decoderThreadTrial || repeats === 2) && !sustained && !startupDiagnostics),
   "Adaptive packager delivery requires two calibrated 30-second engine pairs.");
 assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on", "bounded"].includes(measuredAdaptiveProbe),
   "An adaptive measured probe setting requires the calibrated adaptive delivery comparison.");
 const liveBaselineSeconds = 8;
 const engineDelaySeconds = adaptiveDelivery ? 0 : 3;
-const comparisonEngines = sustained || adaptiveDelivery ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
+const comparisonEngines = decoderThreadTrial ? ["origin"] : sustained || adaptiveDelivery ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
 assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison].filter(Boolean).length <= 1, "Select one live measurement.");
 assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
 assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats <= SUSTAINED_LIVE_MAX_REPEATS && !startupDiagnostics),
@@ -173,10 +181,12 @@ const receiptBase = {
       chromeMediaDiagnostics: "CDP Media properties and errors through viewer capture. Event times are receipt times in Node. Chromium's platform decoder flags identify the reported pipeline path.",
       hostCpuPressure: "System-wide Linux CPU pressure sampled during the room window. Cumulative microseconds report waiting for CPU time and do not identify a process.",
     }),
+    ...(decoderThreadTrial && { softwareDecoderThreads,
+      frameCadence: "In-window frame callback samples of Chromium's native decoded and dropped counters, submitted frames and media time. These counters do not measure individual decoder deadlines." }),
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
-function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, strictLiveWindow }) {
+function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, strictLiveWindow, recordFrameCadence }) {
   // Record when the real Start control becomes actionable, before the harness
   // sets playback options or asks Chromium to expose loopback ICE candidates.
   const readyObserver = new MutationObserver(() => {
@@ -213,6 +223,14 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, 
     const strict = strictLiveWindow && bounds;
     const cutoff = strict ? bounds.cutoffEpochMs - performance.timeOrigin : Infinity;
     const dropWitness = diagnoseDrops ? window.createPlaybackFrameDrops?.(video, startEpochMs, bounds?.cutoffEpochMs) : null;
+    const cadenceSamples = strict && recordFrameCadence ? [] : null;
+    let lastCadenceBucket = -1, lastCadenceMetadata = null;
+    let lastCadenceEpochMs, lastNativeDecodedFrames, lastCadenceDroppedFrames;
+    const cadenceSample = () => {
+      const { mediaTime, width, height, presentedFrames } = lastCadenceMetadata;
+      return { atEpochMs: lastCadenceEpochMs, mediaTime, width, height, presentedFrames,
+        nativeDecodedFrames: lastNativeDecodedFrames, droppedFrames: lastCadenceDroppedFrames };
+    };
     const liveLagSamples = [];
     let visibleThroughout = document.visibilityState === "visible";
     let inViewportThroughout = visibilityAtClick.videoIntersection >= 0.99;
@@ -254,6 +272,7 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, 
           ...(strict && { observationQuality: { lastFrameEpochMs, lastDroppedFrames, terminalDroppedFrames: quality.droppedVideoFrames,
             cutoffUncertainDrops: lastDroppedFrames === null || dropCounterReset || quality.droppedVideoFrames < lastDroppedFrames
               ? null : quality.droppedVideoFrames - lastDroppedFrames, positiveAudio, inViewportThroughout, nativeErrors } }),
+          ...(cadenceSamples && { frameCadence: { samples: cadenceSamples, finalSample: lastCadenceMetadata && cadenceSample() } }),
           currentTime: video.currentTime,
           fourKMediaMs, elapsedMediaMs, liveLatencyMs: null, supportsFrameCallback: typeof video.requestVideoFrameCallback === "function" };
       },
@@ -281,7 +300,22 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, 
       if (now <= cutoff) {
         presentedFrames = metadata.presentedFrames;
         if (strict) {
-          const { droppedVideoFrames } = video.getVideoPlaybackQuality();
+          const quality = video.getVideoPlaybackQuality();
+          const { droppedVideoFrames } = quality;
+          if (cadenceSamples) {
+            const readEpochMs = performance.timeOrigin + performance.now();
+            if (readEpochMs >= bounds.publicationEpochMs && readEpochMs <= bounds.cutoffEpochMs) {
+              lastCadenceMetadata = metadata;
+              lastCadenceEpochMs = readEpochMs;
+              lastNativeDecodedFrames = quality.totalVideoFrames;
+              lastCadenceDroppedFrames = droppedVideoFrames;
+              const bucket = Math.ceil((readEpochMs - bounds.publicationEpochMs) / 1000) - 1;
+              if (bucket > lastCadenceBucket) {
+                cadenceSamples.push(cadenceSample());
+                lastCadenceBucket = bucket;
+              }
+            }
+          }
           dropWitness?.observe(now, metadata, droppedVideoFrames, atEpochMs);
           dropCounterReset ||= lastDroppedFrames !== null && droppedVideoFrames < lastDroppedFrames;
           lastDroppedFrames = droppedVideoFrames;
@@ -415,6 +449,25 @@ async function observeChromeMedia(context, page) {
   };
 }
 
+async function observeSoftwareDecoderThreads(browser, expected) {
+  let session;
+  try {
+    session = await browser.newBrowserCDPSession();
+    const { arguments: args } = await session.send("Browser.getBrowserCommandLine");
+    if (!Array.isArray(args)) return { status: "unavailable" };
+    const automationEnabled = args.includes("--enable-automation");
+    const threadArgs = args.filter(arg => /^--video-threads(?:=|$)/u.test(arg));
+    const matches = expected === "auto" ? !threadArgs.length
+      : threadArgs.length === 1 && threadArgs[0] === `--video-threads=${expected}`;
+    return matches && automationEnabled ? { status: "verified", value: expected, automationEnabled }
+      : { status: "mismatch", automationEnabled };
+  } catch {
+    return { status: "unavailable" };
+  } finally {
+    await session?.detach().catch(() => {});
+  }
+}
+
 async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, { warmAhead, originMediaPacing, comparison }, fixture) {
   const { role, live } = viewer;
   viewer.context = await browser.newContext({ viewport: VIEWPORT });
@@ -487,7 +540,8 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     recordDropSegments: frameDropDiagnostics && adaptivePackager !== undefined,
   });
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live),
-    diagnoseDrops: frameDropDiagnostics, strictLiveWindow: adaptivePackager !== undefined });
+    diagnoseDrops: frameDropDiagnostics, strictLiveWindow: adaptivePackager !== undefined,
+    ...(decoderThreadTrial && { recordFrameCadence: true }) });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
@@ -574,6 +628,18 @@ function validateViewer(result, mode, warmAhead, live, engine) {
   if (adaptiveDelivery && frameDropDiagnostics) {
     assert.ok(result.frameDropDiagnostics?.samples > 0, result.role + " did not sample frame drops");
     assert.ok(result.acquisitionHorizon?.dropSegments?.rows?.length > 0, result.role + " did not observe video segment timestamps");
+  }
+  if (decoderThreadTrial) {
+    const diagnostics = result.chromeMediaDiagnostics;
+    const [player] = diagnostics?.players ?? [];
+    assert.ok(diagnostics?.status === "observed" && player.current.videoDecoder === "FFmpegVideoDecoder" &&
+      player.current.platformVideoDecoder === false && player.events.every(({ changes = {} }) =>
+        (!Object.hasOwn(changes, "videoDecoder") || changes.videoDecoder === "FFmpegVideoDecoder") &&
+        (!Object.hasOwn(changes, "platformVideoDecoder") || changes.platformVideoDecoder === false)),
+    result.role + " did not verify a single Chromium software FFmpeg video decoder.");
+    assert.ok(result.frameCadence?.samples.length >= 2 && result.frameCadence.finalSample,
+      result.role + " did not observe an in-window native frame cadence interval.");
+    assert.equal(result.uploadedBytes, 0, result.role + " plain HLS decoder control uploaded peer media");
   }
   if (!adaptivePackager) {
     assert.ok(result.firstFrame, result.role + " did not produce a rendered frame");
@@ -762,11 +828,22 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       profile.comparison = { ...comparison, tracker: tracker?.url, unexpected: [] };
     }
     if (comparison?.peerEgress) {
-      peerRoom = await comparison.peerEgress.launch({ executablePath: values.chrome, browserArgs, signal,
+      // The browser CDP readback requires the explicit automation switch in both arms.
+      const args = decoderThreadTrial ? [...browserArgs, "--enable-automation",
+        ...(softwareDecoderThreads === "auto" ? [] : [`--video-threads=${softwareDecoderThreads}`])] : browserArgs;
+      peerRoom = await comparison.peerEgress.launch({ executablePath: values.chrome, browserArgs: args, signal,
         witnessBrowserBinary: adaptiveDelivery, loopbackUrls: tracker ? [server.base, tracker.url] : [server.base] });
       // Take the initial profile readback before any browser navigation can dial.
       row.egress = { before: await peerRoom.snapshot(), browserVersions: peerRoom.browserVersions,
         ...(adaptiveDelivery && { browserSha256: peerRoom.browserSha256 }) };
+      if (decoderThreadTrial) {
+        const readings = await comparison.peerEgress.settle(viewers.map(({ role }) =>
+          () => observeSoftwareDecoderThreads(peerRoom.browsers[role], softwareDecoderThreads)), 2000);
+        row.egress.softwareDecoderThreads = Object.fromEntries(viewers.map(({ role }, index) => [role,
+          readings[index].status === "fulfilled" ? readings[index].value : { status: "unavailable" }]));
+        assert.ok(viewers.every(({ role }) => row.egress.softwareDecoderThreads[role].status === "verified"),
+          "Could not verify the software decoder launch setting in both Chromium browsers.");
+      }
     }
     const prepare = await Promise.allSettled(viewers.map(viewer =>
       prepareViewer(peerRoom?.browsers[viewer.role] ?? browser, viewer, mode, server.base, false, signal, profile, fixture)));
@@ -878,11 +955,34 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
   return row;
 }
 
+function summarizeSoftwareDecoderThreadTrial({ environment, plan, trials, failures }) {
+  const issues = [...failures];
+  const [row] = trials;
+  if (trials.length !== 1 || row.trial !== 1 || row.engine !== "origin" || row.delaySeconds !== 0) {
+    issues.push("Expected one plain HLS origin room with the fixed 8s/8s target profile.");
+  } else {
+    issues.push(...row.failures);
+    if (!row.failures.length) {
+      const arm = readLivePlaybackArm(row, plan.observationMs, issues, "1/origin");
+      if (!arm?.publication.keptPace || Object.values(arm.viewers).some(viewer =>
+        viewer.quality === "incomplete" || viewer.targetStatus === "incomplete" || viewer.visibleThroughout === null)) {
+        issues.push("Incomplete adaptive playback evidence.");
+      }
+      if (!readPeerEgress(row)) issues.push("Incomplete calibrated isolation or no-peer evidence.");
+      if (!row.viewers.every(({ role }) => row.egress?.browserSha256?.[role] === environment.chromeSha256)) {
+        issues.push("A Chromium runtime did not match the pinned executable.");
+      }
+    }
+  }
+  const ok = issues.length === 0;
+  return { execution: { ok, expectedArms: 1, completeArms: Number(ok), issues } };
+}
+
 const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualification",
   receiptBase.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
 const liveRun = liveEngineComparison ? {
   name: "live-engine-comparison", directory: runDirectory, output: join(runDirectory, "live-engine-comparison.json"),
-  receipt: { ...receiptBase, v: 1, kind: "relayswarm-live-engine-comparison",
+  receipt: { ...receiptBase, v: 1, kind: decoderThreadTrial ? "relayswarm-software-decoder-thread-trial" : "relayswarm-live-engine-comparison",
     environment: { ...receiptBase.environment,
       topology: equalPeerEgress ? "separate owned Linux network namespaces, all outbound donor peer-link packets shaped at 10 Mbit/s, loopback HTTP and signalling"
         : "same host, loopback HTTP and signalling, no configured STUN or TURN",
@@ -1052,7 +1152,8 @@ try {
   const finishedAt = new Date().toISOString();
   for (const run of runs) {
     run.receipt.finishedAt = finishedAt;
-    run.receipt.summary = liveEngineComparison ? summarizeLiveEngineComparison(run.receipt) :
+    run.receipt.summary = decoderThreadTrial ? summarizeSoftwareDecoderThreadTrial(run.receipt) :
+      liveEngineComparison ? summarizeLiveEngineComparison(run.receipt) :
       liveAudienceHorizon ? summarizeLiveAudienceHorizon(run.receipt) :
       liveAudienceDelay ? summarizeLiveAudienceDelay(run.receipt) : summarizePlaybackQualification(run.receipt);
     if (pairedCandidate !== undefined) {
