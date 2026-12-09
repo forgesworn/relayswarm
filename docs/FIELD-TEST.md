@@ -207,6 +207,13 @@ digests, the RelaySwarm commit and the Chrome version. Frame-drop diagnostics
 retain adjacent frame timings, decoder processing time, buffered media, video
 visibility and page long tasks. Irregular callbacks and observed counter
 increases include the HLS sequence and published object digest when available.
+Chrome's cache is disabled for HTTP accounting. The receipt compares media
+response bodies for complete segments accepted by both viewers of each role,
+using the playlist, rendition, sequence and discontinuity to identify the
+same object up to a shared cutoff. The totals include partial or retried
+response bodies. The report shows bytes outside the match, such as
+initialisation media, separately. It measures bodies received by Chrome on
+loopback.
 The test closes its processes and removes its mirror when it completes. The
 prepared FLV can be reused. This single-rendition synthetic test complements
 the separate adaptive, installed-device and public-network cases.

@@ -2,7 +2,7 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 const bytes = value => count(value) && value > 0;
 const sum = values => values.reduce((total, value) => total + value, 0);
 
-export function projectAcceptedMedia(before, after, { media, objectIdsByFragment }, { cutoffEpochMs } = {}) {
+export function projectAcceptedMedia(before, after, { media, objectIdsByFragment }, { cutoffEpochMs, matchDiscontinuities = false } = {}) {
   if (!count(before?.count) || !Array.isArray(before.fragments) || before.count !== before.fragments.length ||
       !count(after?.count) || !Number.isFinite(before.timeOrigin) || before.timeOrigin !== after.timeOrigin) return null;
   let fragments = before.fragments;
@@ -23,10 +23,13 @@ export function projectAcceptedMedia(before, after, { media, objectIdsByFragment
   }
   const accepted = new Map();
   for (const fragment of fragments) {
-    if (fragment?.mediaType !== "main" || fragment.discontinuity !== 0 || fragment.part !== null ||
-        fragment.rangeStart !== null || fragment.rangeEnd !== null) return null;
-    const id = objectIdsByFragment.get(JSON.stringify([fragment.playlist, fragment.level, fragment.sequence]));
-    if (id === undefined || accepted.has(id) || media.objects[id][2] !== fragment.size) return null;
+    if (fragment?.mediaType !== "main" || !count(fragment.discontinuity) ||
+        (!matchDiscontinuities && fragment.discontinuity !== 0) || fragment.part !== null ||
+        fragment.rangeStart !== null || fragment.rangeEnd !== null || !bytes(fragment.size)) return null;
+    const identity = [fragment.playlist, fragment.level, fragment.sequence];
+    if (matchDiscontinuities) identity.push(fragment.discontinuity);
+    const id = objectIdsByFragment.get(JSON.stringify(identity));
+    if (id === undefined || accepted.has(id) || media.objects[id]?.[2] !== fragment.size) return null;
     accepted.set(id, fragment.size);
   }
   return [...accepted];

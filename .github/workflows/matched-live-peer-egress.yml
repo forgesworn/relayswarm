@@ -15,6 +15,7 @@ on:
       - test/support/peer-egress-browser-*.mjs
       - test/support/peer_egress_qdisc.py
       - test/support/playback-frame-drops.mjs
+      - test/support/playback-http-body.mjs
       - test/support/live-audience-horizon-probe.mjs
       - test/support/playback-startup-timing.mjs
       - test/support/rtc-path-witness*.mjs

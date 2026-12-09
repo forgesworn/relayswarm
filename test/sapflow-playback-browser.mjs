@@ -12,7 +12,9 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { parseHlsMaster, parseHlsMedia } from "../src/hls-media-catalogue.mjs";
+import { compareMatchedMedia, projectAcceptedMedia } from "./playback-qualification-media.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
+import { measureHttp } from "./support/playback-http-body.mjs";
 
 const fixtureSha = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const observationMs = 30_000;
@@ -87,7 +89,8 @@ async function readOrigin(origin, name, maxBytes, { optional = false } = {}) {
 
 function mirror(origin, directory, checkProcesses) {
   const init = /^[a-f0-9]{12}_init[0-9]*\.mp4$/u, segment = /^[a-f0-9]{12}_seg[0-9]+\.mp4$/u;
-  const objects = new Map();
+  const objectIdsByPath = new Map(), objectIdsByFragment = new Map(), media = { objects: [] };
+  const digest = path => media.objects[objectIdsByPath.get(path)]?.[3] ?? null;
   let lastSequence = -1, discontinuity = 0, lastAsset, segments = 0, playlistPolls = 0, totalBytes = 0, masterBytes, failure, stopped = false;
   async function publish(name, bytes) {
     await writeFile(join(directory, `${name}.tmp`), bytes);
@@ -101,8 +104,8 @@ function mirror(origin, directory, checkProcesses) {
         const presentation = parseHlsMaster(master.toString(), "/media/index.m3u8");
         assert.deepEqual(presentation.variants.map(item => item.path), ["/media/stream.m3u8"]);
         assert.equal(presentation.audio.length, 0);
-        const media = await readOrigin(origin, "stream.m3u8", 65_536);
-        const text = media.toString();
+        const playlist = await readOrigin(origin, "stream.m3u8", 65_536);
+        const text = playlist.toString();
         assert.doesNotMatch(text, /#EXT-X-(?:ENDLIST|PART:|SKIP:)/u);
         const { records, assets } = parseHlsMedia(text, "/media/stream.m3u8", 0);
         const completed = records.filter(item => item.part === null && segment.test(item.path.slice(7)));
@@ -110,24 +113,27 @@ function mirror(origin, directory, checkProcesses) {
         playlistPolls++;
         assert.ok(nextSequence >= lastSequence, "Sapflow live sequence regressed");
         if (nextSequence > lastSequence) {
+          const recordsByPath = new Map(completed.map(record => [record.path, record]));
           for (const path of assets) {
             const name = path.slice(7);
-            if (name === "gap.mp4" || objects.has(name)) continue;
+            if (name === "gap.mp4" || objectIdsByPath.has(path)) continue;
             assert.ok(init.test(name) || segment.test(name), `Unexpected Sapflow object ${name}`);
             const bytes = await readOrigin(origin, name, 8 * 1024 * 1024);
             totalBytes += bytes.length;
-            assert.ok(objects.size < 100 && totalBytes <= 64 * 1024 * 1024, "Sapflow test media exceeded its bounds");
+            assert.ok(media.objects.length < 100 && totalBytes <= 64 * 1024 * 1024, "Sapflow test media exceeded its bounds");
             await publish(name, bytes);
-            objects.set(name, hash(bytes));
+            const id = media.objects.length, record = recordsByPath.get(path);
+            media.objects.push([record?.level ?? null, record?.sequence ?? null, bytes.length, hash(bytes), path, record?.discontinuity ?? null]);
+            objectIdsByPath.set(path, id);
+            if (record) objectIdsByFragment.set(JSON.stringify([record.playlist, record.level, record.sequence, record.discontinuity]), id);
           }
-          await publish("stream.m3u8", media);
+          await publish("stream.m3u8", playlist);
           if (!masterBytes?.equals(master)) await publish("index.m3u8", master);
           masterBytes = master;
           lastSequence = nextSequence;
           discontinuity = last.discontinuity;
           const initPath = last.map?.path ?? null;
-          lastAsset = { path: last.path, sha256: objects.get(last.path.slice(7)), init: initPath,
-            initSha256: initPath && objects.get(initPath.slice(7)) };
+          lastAsset = { path: last.path, sha256: digest(last.path), init: initPath, initSha256: initPath && digest(initPath) };
           segments = completed.length;
         }
       }
@@ -136,7 +142,7 @@ function mirror(origin, directory, checkProcesses) {
   })().catch(error => { failure = error; });
   return {
     state() { assert.ifError(failure); return { lastSequence, discontinuity, lastAsset, segments, playlistPolls }; },
-    digest(path) { return objects.get(path.slice(7)) ?? null; },
+    digest, media, objectIdsByPath, objectIdsByFragment,
     async close() { stopped = true; await settled; },
   };
 }
@@ -237,12 +243,13 @@ function probeFrames() {
   }, { capture: true });
 }
 
-async function viewer(browser, demo, mode, role) {
+async function viewer(browser, demo, mode, role, publication, windowEnd) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
   const page = await context.newPage();
   await page.addInitScript(installPlaybackFrameDrops);
   await page.addInitScript(probeFrames);
   const url = new URL(demo.base), responses = {}, errors = [];
+  const observeHttp = await measureHttp(context, page, url.origin, null, () => null, publication.objectIdsByPath, windowEnd);
   url.searchParams.set("qualificationLiveSync", "8");
   url.searchParams.set("qualificationWarmAhead", "0");
   url.searchParams.set("steadyPeerWindow", "0");
@@ -268,19 +275,26 @@ async function viewer(browser, demo, mode, role) {
     await page.locator("#upload").check();
   }
   return { page, role, async sample() {
-    const decoded = await page.evaluate(() => {
+    const { acceptance, ...decoded } = await page.evaluate(() => {
       const { player, current, totals } = window.relaySwarmDemo.report();
       const video = document.querySelector("video"), { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
       const probe = window.sapflowFrameProbe;
       return { ...probe, ...window.sapflowFrameDiagnostics?.(droppedVideoFrames), lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
         totalVideoFrames, droppedVideoFrames, decodedAudioBytes: video.webkitAudioDecodedByteCount, nativeError: video.error?.code ?? null,
+        acceptance: { count: player.fragmentsLoaded, fragments: player.fragments, timeOrigin: performance.timeOrigin,
+          capturedEpochMs: performance.timeOrigin + performance.now() },
         stallEvents: player.stalls, stallMs: player.stallMs + player.activeStallMs, fatalErrors: player.fatalErrors,
         isLive: player.isLive, paused: player.paused, visible: document.visibilityState === "visible",
         mode: current?.mode, effectiveMode: current?.metrics.mode, serving: current?.metrics.serving,
         peerBytes: totals.peerFirstBytes, uploadedBytes: current?.metrics.bytes.uploaded,
         peers: current?.metrics.peers.connected };
     });
-    return { role, ...decoded, responses: { ...responses }, errors: [...errors] };
+    const http = observeHttp(undefined, true);
+    const after = await page.evaluate(() => ({ count: window.relaySwarmDemo.report().player.fragmentsLoaded,
+      timeOrigin: performance.timeOrigin, capturedEpochMs: performance.timeOrigin + performance.now() }));
+    const accepted = projectAcceptedMedia(acceptance, after, publication, { cutoffEpochMs: windowEnd(), matchDiscontinuities: true });
+    return { role, ...decoded, ...http, matchedMedia: { ...http.matchedMedia, accepted, acceptedBefore: accepted?.length, acceptedAfter: accepted?.length },
+      responses: { ...responses }, errors: [...errors] };
   } };
 }
 
@@ -334,14 +348,17 @@ try {
   ] });
   cleanup.push(() => browser.close());
   receipt.chrome = browser.version();
+  let cutoffEpochMs;
+  const windowEnd = () => cutoffEpochMs ?? Infinity;
   const rooms = [];
   for (const mode of ["peer-first", "off"]) {
     const demo = await startDemoServer({ mediaDir: directory, manifest: "index.m3u8", iceServers: [], playbackQualification: true, pieceCommitments: true });
     cleanup.push(() => demo.close());
-    rooms.push({ mode, demo, viewers: await Promise.all([viewer(browser, demo, mode, "donor"), viewer(browser, demo, mode, "receiver")]) });
+    rooms.push({ mode, demo, viewers: await Promise.all(["donor", "receiver"].map(role => viewer(browser, demo, mode, role, publication, windowEnd))) });
   }
   await waitForSegments(17);
   const start = epoch() + 1500;
+  cutoffEpochMs = start + observationMs;
   const viewers = rooms.flatMap(room => room.viewers);
   await Promise.all(viewers.map(({ page }) => page.evaluate(at => {
     const button = document.getElementById("start"), remaining = at - performance.timeOrigin - performance.now();
@@ -374,10 +391,13 @@ try {
     assert.equal(afterReconnect.lastAsset.init, beforeReconnect.lastAsset.init);
     assert.equal(afterReconnect.lastAsset.initSha256, beforeReconnect.lastAsset.initSha256);
   }
-  await pause(Math.max(0, start + observationMs - epoch()));
+  while (epoch() < cutoffEpochMs) await pause(Math.ceil(cutoffEpochMs - epoch()));
   receipt.liveSequenceEnd = publication.state().lastSequence;
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
     viewers: await Promise.all(room.viewers.map(entry => entry.sample())) })));
+  receipt.media = { columns: ["level", "sequence", "bytes", "sha256", "path", "discontinuity"], objects: publication.media.objects.slice() };
+  const [peerRoom, originRoom] = receipt.rooms;
+  receipt.matchedMedia = compareMatchedMedia(originRoom, peerRoom, ["donor", "receiver"], receipt.media.objects.map(object => object[2]));
   const observations = receipt.rooms.flatMap(room => room.viewers.map(result => ({ ...result, expectedMode: room.mode })));
   for (const { frameDrops, irregularFrames } of observations) {
     const frames = [...(irregularFrames ?? []), ...(frameDrops?.brackets ?? []).flatMap(bracket => [bracket.before, bracket.after])];
@@ -420,6 +440,7 @@ try {
     if (result.mode === "peer-first" && result.role === "receiver") assert.ok(result.peerBytes > 0, "Receiver obtained no verified peer media");
     if (result.mode === "off") { assert.equal(result.peerBytes, 0); assert.equal(result.peers, 0); }
   }
+  assert.equal(receipt.matchedMedia.status, "complete", "HTTP accounting requires attributable bytes and common accepted media in both rooms");
   interruption.signal.throwIfAborted();
   receipt.ok = true;
 } catch (error) {

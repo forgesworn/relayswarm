@@ -567,3 +567,21 @@ test("live accepted-object projection excludes callbacks beyond the HTTP cutoff"
   assert.equal(projectAcceptedMedia({ ...before, fragments: before.fragments.toReversed() }, after, fixture, options), null);
   assert.equal(projectAcceptedMedia({ ...before, fragments: [before.fragments[0], fragment] }, after, fixture, options), null);
 });
+
+test("native accepted-object projection keeps the same sequence in different continuities distinct", () => {
+  const fragment = { playlist: "/media/stream.m3u8", mediaType: "main", level: 0, sequence: 26, discontinuity: 0,
+    size: 1000, part: null, rangeStart: null, rangeEnd: null };
+  const resumed = { ...fragment, discontinuity: 1, size: 1200 };
+  const fixture = { media: { objects: [[0, 26, 1000], [0, 26, 1200]] }, objectIdsByFragment: new Map([
+    [JSON.stringify([fragment.playlist, 0, 26, 0]), 0],
+    [JSON.stringify([fragment.playlist, 0, 26, 1]), 1],
+  ]) };
+  const before = { count: 2, timeOrigin: 1000, fragments: [fragment, resumed] };
+  const after = { count: 2, timeOrigin: 1000 };
+  const options = { matchDiscontinuities: true };
+  assert.deepEqual(projectAcceptedMedia(before, after, fixture, options), [[0, 1000], [1, 1200]]);
+  assert.equal(projectAcceptedMedia(before, after, fixture), null);
+  for (const change of [{ discontinuity: 2 }, { size: 1000 }, { rangeStart: 0 }]) {
+    assert.equal(projectAcceptedMedia({ ...before, fragments: [fragment, { ...resumed, ...change }] }, after, fixture, options), null);
+  }
+});
