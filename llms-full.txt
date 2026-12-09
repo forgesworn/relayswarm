@@ -4146,6 +4146,37 @@ failed under each thread setting. The earlier sustained 20 fps interval
 remains unexplained.
 [Hosted decoder-thread comparison and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48379813211/artifacts/16323603286)
 
+### Bandwidth-tested adaptive startup
+
+At `aa46180`, the same Sapflow and stock Ubuntu FFmpeg builds packaged
+the same 720p/UHD input for four counterbalanced pairs. Two isolated Chrome
+159.0.8154.58 processes played each origin-only room for a common 30-second
+window with both live targets at eight seconds. The qualification option set
+hls.js 1.7.3's `startLevel` to `-1` before loading the manifest. Its
+bandwidth test fetched the first 720p segment once without appending it.
+
+Every measured viewer first appended and displayed UHD at source sequence
+11, with the same opening presentation time as the corresponding 720p
+start. All eight viewer pairs appended the same 17 UHD segments after
+that opening. The first UHD frame arrived 1.77–1.83 s earlier, raising
+visible UHD share from 92.2–92.6% to 97.6–98.6%. The first picture took
+200–266 ms longer and median live lag rose by 258–444 ms.
+
+| Packager | Extra origin body bytes per two-viewer room | Default drops by repeat | Bandwidth-tested drops by repeat |
+|-----------|---------------------------------------------:|------------------------:|---------------------------------:|
+| Sapflow `4518a19` | 12,676,954 | 1, 0 | 1, 0 |
+| Stock FFmpeg 6.1.1 | 12,671,596 | 0, 0 | 0, 19 |
+
+All windows had zero stalls and fatal media errors. The Sapflow audience
+dropped one frame near its first UHD frame under each setting, on sequence
+12 with the default and sequence 11 with the bandwidth test. The stock
+FFmpeg default passed every window. One bandwidth-tested stock FFmpeg
+donor recorded 19 drops while playing UHD from the start, from 0.60 to
+29.20 s after its first frame. The 16 retained detailed brackets had
+6.56–8.51 s of forward buffer. Both startup settings failed the paired
+zero-drop gate. The bandwidth test remains a qualification option.
+[Hosted startup comparison and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48384222789/artifacts/16326777387)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
