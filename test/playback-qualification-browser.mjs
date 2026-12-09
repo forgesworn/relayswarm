@@ -62,6 +62,7 @@ const { values } = parseArgs({ options: {
   "live-audience-delay": { type: "boolean", default: false },
   "adaptive-packager-fixture": { type: "string" },
   "adaptive-packager": { type: "string" },
+  "adaptive-measured-probe": { type: "string" },
   "live-audience-horizon": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
   "sustained-live-comparison": { type: "boolean", default: false },
@@ -99,6 +100,7 @@ const liveEngineComparison = values["live-engine-comparison"];
 const adaptivePackager = values["adaptive-packager"];
 const adaptiveFixture = values["adaptive-packager-fixture"];
 const adaptiveDelivery = liveEngineComparison && adaptivePackager !== undefined;
+const measuredAdaptiveProbe = values["adaptive-measured-probe"];
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
 const startupDiagnostics = values["startup-diagnostics"];
@@ -108,6 +110,8 @@ assert.ok((adaptivePackager === undefined && adaptiveFixture === undefined) ||
   "Choose one adaptive packager and its fixture with a live delay or engine comparison.");
 assert.ok(!adaptiveDelivery || (equalPeerEgress && repeats === 2 && !sustained && !startupDiagnostics),
   "Adaptive packager delivery requires two calibrated 30-second engine pairs.");
+assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on"].includes(measuredAdaptiveProbe),
+  "An adaptive measured probe setting requires the calibrated adaptive delivery comparison.");
 const liveBaselineSeconds = 8;
 const engineDelaySeconds = adaptiveDelivery ? 0 : 3;
 const comparisonEngines = sustained || adaptiveDelivery ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
@@ -395,6 +399,10 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
   if (live) url.searchParams.set("qualificationLiveSync", String(live.targetSeconds));
+  if (measuredAdaptiveProbe !== undefined) {
+    url.searchParams.set("qualificationAdaptiveProbe", role === "audience" && mode !== "origin-only" ? measuredAdaptiveProbe : "off");
+    url.searchParams.set("trace", "8192");
+  }
   await page.goto(url.href);
   const ready = await page.waitForFunction(() => window.playbackQualificationNavigation);
   await ready.dispose();
@@ -413,7 +421,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
 }
 
 async function captureViewer(viewer) {
-  const playback = await viewer.page.evaluate(({ live, strictLiveWindow }) => {
+  const playback = await viewer.page.evaluate(({ live, strictLiveWindow, traceAdaptiveProbe }) => {
     const report = window.relaySwarmDemo?.report();
     if (!report) return null;
     const { player, current, totals } = report;
@@ -441,6 +449,8 @@ async function captureViewer(viewer) {
       heldBytes: metrics?.bytes.held ?? null, steadyPeerWindow: current?.steadyPeerWindow === true,
       steadyCounters: metrics?.steadyPeerWindow ?? null, core: metrics?.core.state ?? null,
       eligibilityCounters: metrics?.peerEligibilityDiagnostics.counters ?? null,
+      ...(traceAdaptiveProbe && { adaptiveProbeConfigured: metrics?.config.qualificationAdaptiveProbe ?? null,
+        ...(metrics?.mode === "peer-first" && { swarmTrace: current?.trace ?? null }) }),
       peerTimeline: metrics?.mode === "peer-first" ? {
         transport: metrics.transportDiagnostics,
         eligibility: metrics.peerEligibilityDiagnostics,
@@ -449,7 +459,8 @@ async function captureViewer(viewer) {
       warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
       ...(window.playbackQualificationNovage && { novage: window.playbackQualificationNovage.snapshot() }),
     };
-  }, { live: Boolean(viewer.live), strictLiveWindow: adaptivePackager !== undefined });
+  }, { live: Boolean(viewer.live), strictLiveWindow: adaptivePackager !== undefined,
+    traceAdaptiveProbe: measuredAdaptiveProbe !== undefined });
   return { role: viewer.role, ...playback,
     ...(viewer.admissionHold && { admissionHold: viewer.admissionHold }),
     ...(frameDropDiagnostics && !playback?.frameDropDiagnostics && { frameDropDiagnostics: null }),
@@ -777,6 +788,7 @@ const liveRun = liveEngineComparison ? {
       ...(sustained && { sustained }),
       ...(adaptiveDelivery && { adaptiveDelivery, packagerOrigin: adaptivePackager, audienceForwardBufferSeconds: [6, 6],
         warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 }),
+      ...(measuredAdaptiveProbe !== undefined && { measuredAdaptiveProbe }),
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + engineDelaySeconds },
       upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 },
         ...(!sustained && !adaptiveDelivery && { novage: { version: "4.0.0", donorRate: "uncapped" } }) } },

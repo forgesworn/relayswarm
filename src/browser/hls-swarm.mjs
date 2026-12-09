@@ -915,7 +915,9 @@ class HlsSwarm {
    * replays against another scheduler configuration.
    */
   trace() {
-    return { v: 1, capacity: this.options.traceRequests, dropped: this.traceDropped, rows: this.traceRows.map((row) => structuredClone(row)) };
+    return { v: 1, capacity: this.options.traceRequests, dropped: this.traceDropped, rows: this.traceRows.map((row) => structuredClone(row)),
+      ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+        typeof this.options.qualificationAdaptiveProbe === 'boolean' && { epochAtBaseMs: performance.timeOrigin + this.traceBase }) };
   }
 
   #trace(row) {
@@ -1185,6 +1187,8 @@ class HlsSwarm {
         zeroBudgetPeerRace: this.options.zeroBudgetPeerRace,
         bufferedMixedRanges: this.options.bufferedMixedRanges,
         measuredBufferedProbe: this.options.measuredBufferedProbe,
+        ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+          { qualificationAdaptiveProbe: this.options.qualificationAdaptiveProbe === true }),
         lateHaveRace: this.options.lateHaveRace,
         lateWindowMs: this.options.lateWindowMs,
         maxPeers: this.options.maxPeers,
@@ -3091,7 +3095,7 @@ class HlsSwarm {
     if (!this.renditionSizes.has(rendition) && this.renditionSizes.size >= 16) this.renditionSizes.delete(this.renditionSizes.keys().next().value);
     this.renditionSizes.set(rendition, commitment.size);
     if (commitment.v === 3 && this.options.multiHolder) {
-      const multi = await this.#multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad);
+      const multi = await this.#multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad, budgetMs);
       if (multi !== undefined) {
         if (multi && coordinated) this.counters.coordinatedPeerLoads += 1;
         return multi ? { ...multi, holderContext } : multi;
@@ -3251,7 +3255,7 @@ class HlsSwarm {
   // Schema 3 across framing 2 holders, with origin for a late tail, run by
   // the core's Transfer (CORE-SPEC section 6). Undefined when it does not
   // apply, so the single-holder path runs; null sends the load to origin.
-  async #multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad) {
+  async #multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad, budgetMs) {
     const traceStarted = this.options.traceRequests ? now() : null;
     const traceFinish = (reason, delivered = false, verifiedBytes = 0, originBytes = 0) => {
       plan.finishReason = reason;
@@ -3326,6 +3330,26 @@ class HlsSwarm {
       }
     }
     const holders = [...models.keys()];
+    const deadline = Math.floor(plan.limit);
+    // The qualification arm applies the same short-flow evidence to ordinary
+    // positive-budget demand in the live adaptive fixture.
+    const adaptiveProbe = typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+      this.options.qualificationAdaptiveProbe === true && budgetMs > 0 && this.#gated() &&
+      !worker && !plan.cachedOnly && !plan.peerOnly && !plan.bufferedMixed &&
+      holders.length === 1 && validTicket(this.admitted.get(holders[0].pubkey)?.ticket);
+    const probeScope = (this.options.measuredBufferedProbe || adaptiveProbe) && !context[WARM_AHEAD] && commitment.mediaType === 'main' &&
+      commitment.part === null && commitment.encryption === null && commitment.size >= MIN_MEASURED_PROBE_OBJECT_BYTES
+      ? JSON.stringify([commitment.streamEventId, commitment.playlist, commitment.rendition, commitment.discontinuity]) : null;
+    const measuredProbePieces = () => {
+      if (!probeScope || holders.length !== 1) return undefined;
+      const model = models.get(holders[0]);
+      if (model.rate !== null) return undefined;
+      const samples = model.state.probeSamples?.filter(row => row.scope === probeScope && row.key !== key && this.#probeLinkCurrent(row));
+      return samples && measuredBufferedProbePieces(samples, { at: now(), deadline,
+        firstByteMs: model.firstByteMs, pieceSize: commitment.pieceSize });
+    };
+    const initialAdaptiveProbePieces = adaptiveProbe ? measuredProbePieces() : undefined;
+    const exclusiveOrigin = plan.bufferedMixed || initialAdaptiveProbePieces !== undefined;
     const lease = {}, partialSlot = plan[OWNED_HTTP_WINNER];
     let preservePartial = null, preparePartial = null;
     for (const link of holders) this.peerLeases.set(link, lease);
@@ -3344,11 +3368,10 @@ class HlsSwarm {
     const ids = new Map(holders.map((link) => [this.#transferId(link), link]));
     // Peers may hold pieces until the buffer-safe limit; what is left then
     // goes to origin by range, within the origin reserve the limit keeps.
-    const deadline = Math.floor(plan.limit);
     const hardDeadline = plan.peerOnly ? plan.limit : plan.limit + plan.originReserveMs;
     const config = { size: commitment.size, sha256: commitment.sha256, pieces: commitment.pieces,
       deadline, maxHolders: this.options.maxHoldersPerObject, originReserveMs: 0, ...(plan.peerOnly ? { peerOnly: true } : {}),
-      ...(plan.bufferedMixed ? { exclusiveOrigin: true } : {}) };
+      ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}) };
     let transfer;
     try { transfer = worker ? await this.transferWorker.transfer(config, { signal }) : this.core.transfer(config); }
     catch { traceFinish('allocation-error'); return null; }
@@ -3379,9 +3402,6 @@ class HlsSwarm {
     // This is a whole HTTP service rate, already including HTTP startup.
     // A null first-byte value would borrow the unrelated peer median again.
     const origin = plan.peerOnly ? null : [0, originMs ? commitment.size / originMs : null];
-    const probeScope = this.options.measuredBufferedProbe && !context[WARM_AHEAD] && commitment.mediaType === 'main' &&
-      commitment.part === null && commitment.encryption === null && commitment.size >= MIN_MEASURED_PROBE_OBJECT_BYTES
-      ? JSON.stringify([commitment.streamEventId, commitment.playlist, commitment.rendition, commitment.discontinuity]) : null;
     return await new Promise((resolve) => {
       const requests = new Map(), originRequests = new Set(), abandoned = new WeakSet(), contributions = new Map(), shortRefreshes = new Map();
       const probeSamples = probeScope ? new Map() : null;
@@ -3743,22 +3763,21 @@ class HlsSwarm {
         ? null : this.peerSelection.firstByteMs();
       const probePeers = [...ids].filter(([, link]) => models.get(link).rate === null).map(([id]) => id);
       const estimates = { peers, origin, sharedFirstByteMs, sharedRate: this.peerSelection.rate(), probePeers };
-      if (probeScope && plan.bufferedMixed && models.size === 1 && probePeers.length === 1) {
-        const model = models.get(ids.get(probePeers[0]));
-        const samples = model.state.probeSamples?.filter(row => row.scope === probeScope && row.key !== key && this.#probeLinkCurrent(row));
-        const pieces = samples && measuredBufferedProbePieces(samples, { at: now(), deadline, firstByteMs: model.firstByteMs, pieceSize });
-        if (pieces !== undefined) estimates.initialProbePieces = pieces;
-      }
+      const widenedProbe = plan.bufferedMixed ? measuredProbePieces() : initialAdaptiveProbePieces;
+      if (widenedProbe !== undefined) estimates.initialProbePieces = widenedProbe;
       // The input is for the trace only.
       submit("start", this.options.traceRequests ? { size: commitment.size, pieces: commitment.pieces.length, pieceSize, deadline: deadline - base,
         maxHolders: this.options.maxHoldersPerObject, originReserveMs: 0, ...(plan.peerOnly ? { peerOnly: true } : {}),
-        ...(plan.bufferedMixed ? { exclusiveOrigin: true } : {}), ...(wholeFitRefresh ? { wholeFitRefresh: { ...wholeFitRefresh } } : {}), ...structuredClone(estimates),
+        ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}),
+        ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+          initialAdaptiveProbePieces !== undefined && { qualificationAdaptiveProbe: true }),
+        ...(wholeFitRefresh ? { wholeFitRefresh: { ...wholeFitRefresh } } : {}), ...structuredClone(estimates),
         holders: [...ids].map(([id, link]) => [id, this.#holderLabel(link.pubkey)]) } : null, (at) => transfer.start(at, estimates), started => {
       if (started?.late) this.multiHolder.late += 1;
-      if (plan.bufferedMixed) {
+      if (plan.bufferedMixed || initialAdaptiveProbePieces !== undefined) {
         // Admission is transactional: a peer-only fast-path plan must not
         // send even its first WANT before the mandatory origin arm exists.
-        if (!plan.currentValid() || !Array.isArray(started?.commands) ||
+        if (plan.currentValid && !plan.currentValid() || !Array.isArray(started?.commands) ||
             started.commands.some(command => !['origin', 'request'].includes(command.t) ||
               !Number.isSafeInteger(command.range?.start) || !Number.isSafeInteger(command.range?.end) ||
               command.range.start < 0 || command.range.end <= command.range.start || command.range.end > commitment.pieces.length ||

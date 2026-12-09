@@ -5276,7 +5276,7 @@ async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, m
     channels.push(channel);
   }
   for (const peer of f.peers) peer.announcePresence({ role: "viewer", open: true, have: [key],
-    transports: [{ type: "webrtc", publicKey: peer.pubkey, ...(framing === 2 ? { obj: 2 } : {}) }] });
+    ...(swarmOptions.admit ? { ticket: "fixture-ticket" } : {}), transports: [{ type: "webrtc", publicKey: peer.pubkey, ...(framing === 2 ? { obj: 2 } : {}) }] });
   await until(() => f.swarm.metrics().peers.openPeersKnown === f.peers.length);
   // Plain fetch is not the origin path when the player's loader is known.
   t.mock.method(globalThis, "fetch", async () => { throw new Error("ranged origin load bypassed the player's loader"); });
@@ -11115,7 +11115,9 @@ function warmFunctionalClock(t, awaitingSetup, observeTimers = false) {
     advance: async ms => { for (let done = 0; done < ms; done += 10) await step(Math.min(10, ms - done)); }, restore };
 }
 
-test('measured buffered probe widens only after three verified large objects on the same continuity', { timeout: 20_000 }, async t => {
+async function checkMeasuredProbe(t, adaptiveProbe = null) {
+  const ordinary = adaptiveProbe !== null;
+  const peerWindowMs = ordinary ? 5000 : 650;
   const size = 1_572_864, bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
   const { url, received, requests, HttpLoader } = await mixedHttpOrigin(t, bytes, Loader);
   // Compute each fixture key with real SHA-256 before yielding to the logical
@@ -11123,7 +11125,7 @@ test('measured buffered probe widens only after three verified large objects on 
   const selectSegmentKey = synchronousFixtureSegmentKey(t);
   const clock = warmFunctionalClock(t, () => false);
   let f;
-  const wanted = [];
+  const wanted = [], admissions = [];
   class TimedPeer extends PhasedFlowChannel {
     send(data) {
       const frame = typeof data === 'string' ? JSON.parse(data) : null;
@@ -11135,15 +11137,24 @@ test('measured buffered probe widens only after three verified large objects on 
     pathname: `/media/seg-${sequence}.ts`, sequence, discontinuity: sequence === 6 ? 1 : 0,
   }));
   try {
-    f = await clock.settle(multiFixture(t, { size, OriginLoader: HttpLoader,
-      extraObjects, traceRequests: 4096, holders: [{ Channel: TimedPeer, firstByteMs: 10, flowMs: 120 }],
-      swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, measuredBufferedProbe: true,
-        maxPeerWaitMs: 650 } }));
+    f = await clock.settle(multiFixture(t, { size, OriginLoader: HttpLoader, originFallbackMs: ordinary ? peerWindowMs : 3000,
+      // In the ordinary arm the HTTP complement finishes before this first
+      // byte, so a competing refill cannot muddy the three short samples.
+      extraObjects, traceRequests: 4096, holders: [{ Channel: TimedPeer, firstByteMs: ordinary ? 1100 : 10, flowMs: 120 }],
+      swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: !ordinary,
+        measuredBufferedProbe: !ordinary, maxPeerWaitMs: peerWindowMs,
+        ...(ordinary ? { qualificationAdaptiveProbe: adaptiveProbe, ticket: 'fixture-owner',
+          admit: (pubkey, ticket) => {
+            admissions.push({ pubkey, ticket });
+            return ticket === 'fixture-ticket';
+          } } : {}) } }));
     const [holder] = f.channels, [pc] = f.connections;
+    if (ordinary) assert.ok(admissions.some(({ pubkey, ticket }) => pubkey === f.peers[0].pubkey && ticket === 'fixture-ticket'),
+      'the exact range holder passed admission with its ticket');
     holder.receive(JSON.stringify({ t: 'have', keys: [] }));
     f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1, buffered: { length: 0 } };
-    // Keep each complete object in the buffered mixed branch: the short
-    // fragment duration permits no exclusive wait after measured HTTP recovery.
+    // With sustainable waiting enabled, these short fragments leave no
+    // exclusive wait after measured HTTP recovery.
     const ctx = (pathname, sn, cc) => {
       const segment = new URL(pathname, url).href;
       return { url: segment, responseType: 'arraybuffer', frag: { ...multiContext.frag, url: segment, sn, cc,
@@ -11175,22 +11186,25 @@ test('measured buffered probe widens only after three verified large objects on 
       const trace = f.swarm.trace();
       assert.equal(trace.dropped, 0);
       const load = trace.rows.find(row => row.load > demandAfterLoad && row.k === 'load');
-      assert.deepEqual([load?.sn, load?.cc, load?.budgetMs], [object.sequence, object.discontinuity, 0]);
+      assert.deepEqual([load?.sn, load?.cc, load?.budgetMs], [object.sequence, object.discontinuity, ordinary ? peerWindowMs : 0]);
       const rows = trace.rows.filter(row => row.load === load.load);
       const start = rows.find(row => row.k === 'xfer' && row.op === 'start');
-      assert.equal(start?.exclusiveOrigin, true, `object ${object.sequence} used the actual mixed Core transfer`);
-      const pieceCount = object.sequence === 5 ? 3 : 1;
+      assert.ok(start, JSON.stringify({ sequence: object.sequence, rows: rows.filter(row => row.k !== 'peerTiming') }));
+      const widened = object.sequence === 5 && adaptiveProbe !== false;
+      assert.equal(start?.exclusiveOrigin, !ordinary || widened ? true : undefined, `object ${object.sequence} used the expected Core transfer`);
+      assert.equal(start.qualificationAdaptiveProbe, adaptiveProbe === true && widened ? true : undefined);
+      const pieceCount = widened ? (ordinary ? 2 : 3) : 1;
       assert.deepEqual(start.probePeers, [start.peers[0][0]], 'the fixture retains the unmeasured link lane');
       assert.equal(start.peers[0][2], null, 'the bounded hint must not populate the normal bandwidth estimate');
       assert.equal(start.initialProbePieces, pieceCount === 1 ? undefined : pieceCount);
       const objectWants = wanted.slice(wantedBefore), source = received.slice(originBefore);
       assert(objectWants.length > 0 && objectWants.every(row => row.key === object.key));
       assert.deepEqual(objectWants[0].pieces, [0, pieceCount], 'initial range observed on the admitted peer channel');
-      assert(objectWants[0].originInvocations > originBefore, 'origin invokes before the first WANT');
+      if (!ordinary || widened) assert(objectWants[0].originInvocations > originBefore, 'origin invokes before the first WANT');
       assert(source[0].invokedAtMs - at <= 25, 'the original source setup budget still applies');
       assert.equal(start.at, load.at, 'the actual signed setup completes before any logical timer tick');
       const peerDeadline = at + start.deadline - load.at;
-      assert.equal(peerDeadline - at, 650, 'widening cannot change the original peer window');
+      assert.equal(peerDeadline - at, peerWindowMs, 'widening cannot change the original peer window');
       assert(objectWants.every(row => row.at < peerDeadline), 'no WANT starts after the original peer deadline');
       const firstReply = rows.find(row => row.k === 'request');
       assert.equal(firstReply?.outcome, 'payload');
@@ -11202,7 +11216,8 @@ test('measured buffered probe widens only after three verified large objects on 
         assert(flowMs >= 100 && flowMs < 300, 'three early objects provide at least 300ms of short flow');
       }
       const peerBytes = f.swarm.metrics().bytes.peerFirst - peerBefore;
-      assert(peerBytes >= pieceCount * f.pieceSize, 'each initial request contributes verified bytes to the accepted object');
+      if (ordinary) assert.equal(peerBytes, pieceCount * f.pieceSize, 'only the reserved prefix reaches the player as verified peer bytes');
+      else assert(peerBytes >= pieceCount * f.pieceSize, 'each initial request contributes verified bytes to the accepted object');
       assert(source.length > 0 && source.every(row => row.status === 206 && row.complete && row.bytes === row.range[1] - row.range[0]));
       assert(source.every(row => row.range[0] >= pieceCount * f.pieceSize), 'origin never fetches the initial verified peer range');
       assert.equal(source.reduce((sum, row) => sum + row.bytes, 0) + peerBytes, size,
@@ -11213,7 +11228,23 @@ test('measured buffered probe widens only after three verified large objects on 
   } finally {
     try { if (f) await clock.settle(f.close()); } finally { clock.restore(); }
   }
-});
+}
+
+test('measured buffered probe widens only after three verified large objects on the same continuity', { timeout: 20_000 },
+  t => checkMeasuredProbe(t));
+
+test('qualification adaptive probe reserves a wider disjoint range only for enabled positive-budget demand after three verified objects',
+  { timeout: 20_000 }, async t => {
+    const flag = 'RELAYSWARM_PLAYBACK_QUALIFICATION';
+    const previous = Object.getOwnPropertyDescriptor(globalThis, flag);
+    Object.defineProperty(globalThis, flag, { value: true, configurable: true });
+    try {
+      for (const enabled of [false, true]) await t.test(enabled ? 'enabled' : 'off', child => checkMeasuredProbe(child, enabled));
+    } finally {
+      if (previous) Object.defineProperty(globalThis, flag, previous);
+      else delete globalThis[flag];
+    }
+  });
 
 test('functional clock: an idle ten-second logical advance does not depend on native timer granularity', async t => {
   let awaiting = false;

@@ -88,13 +88,17 @@ on:
         description: Compare plain HLS and RelaySwarm at eight seconds with both packagers under the donor link cap
         type: boolean
         default: false
+      sapflow_adaptive_probe:
+        description: Compare verified short-flow probe sizing at eight seconds with both packagers under the donor link cap
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery && !inputs.sapflow_adaptive_probe }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -112,10 +116,10 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.sapflow_sustained && 40 || (inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery) && 30 || 20 }}
+    timeout-minutes: ${{ (inputs.sapflow_sustained || inputs.sapflow_adaptive_probe) && 40 || (inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery) && 30 || 20 }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
@@ -142,7 +146,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe }}
         id: media-tools
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
@@ -371,14 +375,14 @@ jobs:
           test "$failed" -eq 0
       - name: Prepare one compressed UHD source
         id: sapflow-uhd-input
-        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery) }}
+        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe) }}
         run: |
           mkdir -p artifacts/sapflow-playback
           node test/support/prepare-sapflow-uhd-input.mjs --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
             --output "$RUNNER_TEMP/sapflow-uhd-input.flv" --receipt artifacts/sapflow-playback/uhd-fixture.json
       - name: Calibrate donor egress for adaptive delivery
         id: adaptive-peer-egress
-        if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && inputs.sapflow_adaptive_delivery }}
+        if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && (inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe) }}
         run: |
           if ! command -v iperf3 >/dev/null; then
             sudo -n apt-get update -qq
@@ -392,7 +396,8 @@ jobs:
         if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && (inputs.sapflow_adaptive_delay || steps.adaptive-peer-egress.outcome == 'success') }}
         env:
           RUN_ADAPTIVE_DELAY: ${{ inputs.sapflow_adaptive_delay }}
-          RUN_ADAPTIVE_DELIVERY: ${{ steps.adaptive-peer-egress.outcome == 'success' }}
+          RUN_ADAPTIVE_DELIVERY: ${{ inputs.sapflow_adaptive_delivery && steps.adaptive-peer-egress.outcome == 'success' }}
+          RUN_ADAPTIVE_PROBE: ${{ inputs.sapflow_adaptive_probe && steps.adaptive-peer-egress.outcome == 'success' }}
         run: |
           native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
           input="$RUNNER_TEMP/sapflow-uhd-input.flv"
@@ -433,6 +438,27 @@ jobs:
               "$output/adaptive-$profile-sapflow.json" "$output/adaptive-$profile-ffmpeg.json" > "$report" || failed=1
             jq '{comparable, strictPlayback, verifiedOriginReduction}' "$report"
           done
+          if [[ "$RUN_ADAPTIVE_PROBE" == true ]]; then
+            fixture="$output/adaptive-probe-fixture.json"
+            cp "$scratch/media/fixture.json" "$fixture"
+            for arm in sapflow:off sapflow:on ffmpeg:on ffmpeg:off; do
+              packager="${arm%:*}"
+              probe="${arm#*:}"
+              results="$scratch/probe-$packager-$probe"
+              node test/playback-qualification-browser.mjs --live-engine-comparison --equal-peer-egress \
+                --adaptive-packager "$packager" --adaptive-measured-probe "$probe" \
+                --adaptive-packager-fixture "$scratch/media/fixture.json" --repeats 2 --observation-ms 30000 \
+                --warm-ahead off --chrome /opt/google/chrome/chrome --resultsDir "$results" || failed=1
+              if [[ -s "$results/live-engine-comparison.json" ]]; then
+                cp "$results/live-engine-comparison.json" "$output/adaptive-probe-$packager-$probe.json"
+              else
+                failed=1
+              fi
+            done
+            report="$output/adaptive-probe-report.json"
+            node test/sapflow-adaptive-probe-report.mjs "$fixture" "$output"/adaptive-probe-{sapflow-off,sapflow-on,ffmpeg-off,ffmpeg-on}.json > "$report" || failed=1
+            jq '{comparable, strictPlayback, verifiedOriginImprovement}' "$report"
+          fi
           test "$failed" -eq 0
       - name: Isolate the first paced audience request from playback
         if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && inputs.sapflow_uhd_audience_standby }}
