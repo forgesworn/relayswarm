@@ -101,6 +101,8 @@ test("durable reports reopen idempotently, bound identities and reject counter r
   }
   assert.equal(await send("a".repeat(32), 1), 200);
   assert.equal(await send("a".repeat(32), 1), 200);
+  assert.equal(await send(["a".repeat(32)], 1), 400);
+  assert.equal(controls.summary().samples, 1);
   assert.equal(controls.summary().totals.peerBytes, 20);
   controls.origin.mediaRequests = 123;
   const policyRequest = Readable.from([Buffer.from(JSON.stringify({ mode: "off" }))]);
@@ -118,6 +120,61 @@ test("durable reports reopen idempotently, bound identities and reject counter r
   assert.equal(await send("b".repeat(32), 1), 200);
   assert.equal(await send("c".repeat(32), 1), 429);
   const duplicateOwner = createOperatorControls(options); await assert.rejects(duplicateOwner.ready(), /locked/u);
+  await controls.close();
+
+  const saved = JSON.parse(await readFile(options.statePath, "utf8"));
+  saved.reports[0].id = [saved.reports[0].id];
+  const malformed = JSON.stringify(saved);
+  await writeFile(options.statePath, malformed);
+  const invalidState = createOperatorControls(options);
+  await assert.rejects(invalidState.ready(), /Invalid durable/u);
+  await assert.rejects(invalidState.close(), /Invalid durable/u);
+  assert.equal(await readFile(options.statePath, "utf8"), malformed);
+});
+
+test("a refused durable write keeps the last accepted report visible and on disk", { skip: process.platform === "win32" }, async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "relayswarm-ops-write-failure-")));
+  const options = {
+    statePath: join(directory, "operator.json"),
+    token: "durable-test-operator-token-32-characters",
+    telemetry: true,
+  };
+  const values = { durationMs: 1, peerBytes: 2, uploadedBytes: 3, originMediaRequests: 4, originMediaBytes: 5, stalls: 6, stallMs: 7, fatalErrors: 8 };
+  let controls = createOperatorControls(options);
+  t.after(async () => {
+    try { await controls.close().catch(() => {}); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  async function send(method, path, input) {
+    const request = Readable.from(input ? [Buffer.from(JSON.stringify(input))] : []);
+    Object.assign(request, { method, headers: { origin: "https://demo.example", "content-type": "application/json", authorization: `Bearer ${options.token}` } });
+    let status, body;
+    const response = { writeHead(code) { status = code; return this; }, end(bytes) { body = JSON.parse(bytes); } };
+    await controls.handle(request, response, path, "https://demo.example", {});
+    return { status, body };
+  }
+  const report = { v: 1, reportId: "a".repeat(32), sequence: 1, values };
+  assert.equal((await send("POST", "/reports", report)).status, 200);
+  const committed = await readFile(options.statePath, "utf8");
+  const updated = { ...report, sequence: 2, values: { ...values, peerBytes: 10 } };
+  await chmod(options.statePath, 0o400);
+  try {
+    assert.equal((await send("POST", "/reports", updated)).status, 500);
+    assert.equal(await readFile(options.statePath, "utf8"), committed);
+    const status = await send("GET", "/operator/status");
+    assert.equal(status.status, 200);
+    assert.equal(status.body.reports.samples, 1);
+    assert.deepEqual(status.body.reports.totals, values);
+  } finally {
+    await chmod(options.statePath, 0o600);
+  }
+  await assert.rejects(controls.close(), /Unsafe durable state file/u);
+  controls = createOperatorControls(options);
+  const restored = await send("GET", "/operator/status");
+  assert.equal(restored.status, 200);
+  assert.deepEqual(restored.body.reports.totals, values);
+  assert.equal((await send("POST", "/reports", updated)).status, 200);
+  assert.deepEqual(controls.summary().totals, updated.values);
 });
 
 test("durable policy revisions include startup reporting changes and same-config restarts are stable", { skip: process.platform === "win32" }, async (t) => {
