@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const NATIVE_READINESS_POLL_MS = 1000;
 
 async function observeTargetOrigin(context, page, base) {
   const cdp = await context.newCDPSession(page), requests = new Map();
@@ -37,9 +41,28 @@ const assertNative = native => {
   assert.deepEqual(native.path, { state: 'succeeded', nominated: true, local: 'host', remote: 'host', protocol: 'udp', remoteProtocol: 'udp' });
 };
 
+async function observeNominatedNativePath(pages, readiness) {
+  const startedAt = performance.now();
+  const deadline = startedAt + NATIVE_READINESS_POLL_MS;
+  let snapshots;
+  do {
+    snapshots = await Promise.all(pages.map(page => page.evaluate(() => window.fixture.nativeProbe())));
+    readiness.polls++;
+    readiness.elapsedMs = performance.now() - startedAt;
+    readiness.last = snapshots;
+    if (snapshots.every(row => row.path?.nominated === true)) break;
+    if (performance.now() >= deadline) break;
+    await delay(Math.min(50, Math.max(0, deadline - performance.now())));
+  } while (performance.now() < deadline);
+  assert(readiness.elapsedMs <= NATIVE_READINESS_POLL_MS, 'selected-pair witness exceeded the pre-demand readiness bound');
+  snapshots.forEach(assertNative);
+  return snapshots;
+}
+
 export async function runNativeBufferedProbe({ browser, base, descriptors, probePairs, requests, saveReceipt, wasmSha256, bundleSha256, openRoom }) {
   const receipt = { version: 1, ok: false, complete: false, browserVersion: browser.version(), wasmSha256, bundleSha256,
     profile: { probePairs, initialPieces: [1, 2], stockTailPieces: 4, controlUsesOriginalEstimates: true,
+      nativeReadinessPollMs: NATIVE_READINESS_POLL_MS,
       receiverOriginChunkBytes: 65_536, receiverOriginChunkIntervalMs: 94,
       uploaderTokenRateBytesPerSecond: 1_250_000, uploaderTokenBurstBytes: 2_500_000, nativeLinkShaped: false,
       firstSourceSetupMs: 25, receiverFirstByteMs: 3300, receiverPeerCapMs: 2500, receiverParentMs: 10000,
@@ -79,8 +102,8 @@ export async function runNativeBufferedProbe({ browser, base, descriptors, probe
           await receiver.evaluate(value => window.fixture.start('receiver', value), count);
           await receiver.waitForFunction(value => window.fixture.ready(value), keys, { timeout: 15_000 });
           attempt.readiness = await receiver.evaluate(value => window.fixture.readiness(value), keys);
-          attempt.nativeBefore = await Promise.all(pages.map(page => page.evaluate(() => window.fixture.nativeProbe())));
-          attempt.nativeBefore.forEach(assertNative);
+          attempt.nativeReadiness = { polls: 0 };
+          attempt.nativeBefore = await observeNominatedNativePath(pages, attempt.nativeReadiness);
           attempt.phase = 'calibration';
           const source = await receiver.evaluate(() => window.fixture.load(1));
           attempt.originCalibration = source;
