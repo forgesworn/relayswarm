@@ -284,6 +284,65 @@ default. Adaptive, physical-device and public-network playback were outside
 this comparison.
 [Hosted corrected Start and frame trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48317632851/artifacts/16292109309)
 
+At `54573bb`, the same fixed-rendition test reproduced the Sapflow gain.
+Starting at the segment boundary moved its audience first frame from
+2.24 s to 2.01 s, gave it 2.01 s of forward buffer at the first frame and
+removed a 736 ms opening stall. Both Sapflow viewers had zero drops, stalls
+and fatal errors with the option on. Stock FFmpeg also removed its 713 ms
+opening stall and moved the audience first frame from 2.29 s to 2.03 s.
+Its donor failed the strict gate with 136 dropped frames. The native trace
+shows this donor's drops began 2.55 s after Start and continued through the
+observation. Its first bracket had 7.89 s of playable media ahead. The cause
+of the donor drops remains open.
+[Hosted UHD replay and native traces](https://github.com/forgesworn/relayswarm/actions/runs/48321287862/artifacts/16295160050)
+
+### Adaptive startup and quality selection
+
+The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
+360p and 720p live fMP4 playlists. Sapflow `4518a19` and stock Ubuntu FFmpeg
+6.1.1 packaged the same encoded inputs. The fixture contains eight verified
+source GOPs per rendition and a shared master. Auto startup without a manual
+switch passed for both packagers.
+The boundary option armed on the first real media request and retired when
+that segment became playable. When the first real response was held and a
+higher rendition was selected, it retired while the buffer was still empty.
+Chrome decoded audio and rendered the chosen 720p rendition in both switch
+cases for both packagers. All four switch cases failed the zero-drop gate
+with 60 dropped frames each. None stalled or reported a fatal playback error.
+The fixture covers startup and the first manual switch over loopback.
+[Hosted adaptive switch receipts](https://github.com/forgesworn/relayswarm/actions/runs/48321287862/artifacts/16295160050)
+
+The replay at `389bc72` added corresponding option-off trials on each
+packager and matched the first media request within each pair. Uninterrupted
+Auto starts were clean on both packagers with the option on and off. Every
+manual switch after the first frame still dropped 60 frames. Early choices
+also dropped 60 when Chrome first displayed 360p and then switched to 720p.
+In the stock FFmpeg option-off early choice, Chrome instead started directly
+at 720p and dropped zero. All switch cases remained free of stalls and fatal
+errors. That replay failed the zero-drop adaptive gate.
+[Hosted paired switch controls](https://github.com/forgesworn/relayswarm/actions/runs/48323133093/artifacts/16295170891)
+
+A matched macOS control with stock FFmpeg 8.0.1 and Chrome 158.0.8127.108
+isolated the viewport. At 1280×720, clicking Start scrolled the picture fully
+out of view. The same four switch cases counted 59 or 60 dropped frames.
+At 1280×1440 the entire video element was in view and all six otherwise
+identical cases had zero drops, stalls and fatal errors. The fixture now
+keeps Start and the picture in view and requires a positive video viewport
+intersection on the initial frame and the first frame at the chosen quality.
+
+The corrected run at `e819cbe` passed all six cases for Sapflow and all six
+for stock FFmpeg on Ubuntu x64 Chrome 159.0.8154.58. Both packagers passed
+Auto startup, a switch after the first frame and a quality choice before any
+playable buffer, each with the option on and off. All 12 cases returned zero
+frame drops, stalls and fatal errors. The held-response cases verified that
+an early quality choice retired the option before any media was buffered.
+Receipt verification tied the browser results to the exact source revision,
+master and rendition playlists, and verified the first demand within each
+pair. These short origin-only tests exercise 360p and 720p startup and manual
+switching. Sustained playback, peer delivery, adaptive 4K and physical devices
+require separate qualification.
+[Hosted visible-playback comparison](https://github.com/forgesworn/relayswarm/actions/runs/48324342964/artifacts/16295891672)
+
 ## Capped UHD delivery (9 December 2026)
 
 The integrated source `e478451` completed two matched 300-second pairs per
