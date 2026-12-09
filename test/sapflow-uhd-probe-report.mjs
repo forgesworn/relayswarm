@@ -44,7 +44,31 @@ function inspectTrace(core, trace, acceptedLoads) {
     control: controlStarts.length, offered: offered.length, activated, successful: successful.length };
 }
 
-function inspectViewer(core, viewer, settings) {
+function inspectBoundaryStart(viewer, settings, accepted, media) {
+  const { start, startTrusted, startSubmit, startPlay, startBoundaryWitness, firstOriginObject } = viewer;
+  const expected = settings.startBoundary === 'on' && viewer.role === 'audience';
+  const { urlOption, firstLoading, firstBuffered } = startBoundaryWitness ?? {};
+  const trusted = startTrusted === true && startSubmit?.trusted === true && startPlay?.insideStartSubmit === true &&
+    startPlay.activated === true && finite(start) && finite(startSubmit.atEpochMs) && finite(startPlay.atEpochMs) &&
+    start <= startSubmit.atEpochMs && startSubmit.atEpochMs <= startPlay.atEpochMs;
+  const observed = urlOption === (expected ? '1' : null) && firstLoading?.active === expected && firstBuffered?.active === false &&
+    typeof accepted?.path === 'string' && [firstLoading, firstBuffered].every(row => finite(row.atEpochMs) &&
+      row.level === accepted.level && row.sequence === accepted.sequence && row.cc === accepted.discontinuity && row.path === accepted.path) &&
+    startPlay?.atEpochMs <= firstLoading.atEpochMs && firstLoading.atEpochMs <= firstBuffered.atEpochMs &&
+    firstBuffered.atEpochMs <= settings.cutoffEpochMs;
+  const { objectId, path, bodyBytes, startedEpochMs, completeMs } = firstOriginObject ?? {};
+  const object = Number.isSafeInteger(objectId) && objectId >= 0 ? media?.objects?.[objectId] : undefined;
+  const http = viewer.matchedMedia?.http;
+  const rows = Array.isArray(http) ? http.filter(row => Array.isArray(row) && row[0] === objectId) : [];
+  const exactBody = Boolean(object && accepted?.sha256 === object[3] && accepted?.path === object[4] && path === object[4] &&
+    accepted?.level === object[0] && accepted?.sequence === object[1] && accepted?.discontinuity === object[5] &&
+    bodyBytes === object[2] && bodyBytes === accepted?.bytes && rows.length === 1 && rows[0][1] === bodyBytes && rows[0][2] === 1 &&
+    finite(startedEpochMs) && startedEpochMs >= start && finite(completeMs) && completeMs > 0 &&
+    startedEpochMs + completeMs <= settings.cutoffEpochMs);
+  return { trusted, observed, firstOriginObjectMs: exactBody ? completeMs : null };
+}
+
+function inspectViewer(core, viewer, settings, media) {
   const { role, firstAcceptedFragment: accepted, firstRenderedFragment: rendered, liveLagSamples: samples,
     measuredProbe, originBodyBytes, droppedVideoFrames, stallEvents, fatalErrors } = viewer;
   const options = measuredProbe?.configuration;
@@ -52,7 +76,7 @@ function inspectViewer(core, viewer, settings) {
   const configuration = options?.enabled === (settings.setting === 'on') && options.liveSyncDuration === target[role] &&
     options.maxBufferLength === maxBufferLength && options.maxMaxBufferLength === maxMaxBufferLength &&
     options.warmAhead === false && options.steadyPeerWindow === false && options.bufferedMixedRanges === true && options.coreState === 'ready' &&
-    (!startBoundaryComparison || options.startOnSegmentBoundary === (settings.startBoundary === 'on' && role === 'audience'));
+    (!startBoundaryComparison || options.startOnSegmentBoundary === false);
   const packet = rendered?.sourcePacket;
   const firstMedia = sha256(accepted?.sha256) && accepted.sha256 === rendered?.sha256 &&
     sha256(packet?.sha256) && rendered.firstVideoPacketSha256 === packet.sha256 &&
@@ -98,7 +122,7 @@ function inspectViewer(core, viewer, settings) {
       frame.atEpochMs - viewer.start <= 5000 && frame.atEpochMs >= viewer.start && frame.wallGapMs >= 500 &&
       frame.mediaGapMs >= 0 && frame.mediaGapMs <= 150 &&
       frame.mediaTime - frame.mediaGapMs / 1000 <= rendered?.end + 1 / 30 && frame.mediaTime >= rendered?.end - 1 / 30),
-    firstOriginObjectMs: observedPacing?.witness?.bodyBytes === accepted?.bytes ? observedPacing?.witness?.completeMs : null,
+    ...inspectBoundaryStart(viewer, settings, accepted, media),
   } : null;
   return { role, configuration, firstMedia, packet, firstPosition: rendered ? rendered.mediaTime - rendered.start : null,
     strictPlayback, topology, http, paced, start: viewer.start, lagSamples: lag.length, medianLag: lag[Math.ceil(lag.length / 2) - 1] ?? null,
@@ -120,13 +144,15 @@ function inspectArm(core, receipt, wasmDigest, [packager, setting]) {
     (startBoundaryComparison ? settings.startBoundary === setting && settings.setting === 'off' : settings.setting === setting) &&
     Boolean(chrome && platform?.os && platform?.arch && platform?.node);
   const room = receipt.rooms?.length === 1 && receipt.rooms[0].mode === 'peer-first' ? receipt.rooms[0] : null;
-  const viewers = room?.viewers.map(viewer => inspectViewer(core, viewer, settings)) ?? [];
+  const viewers = room?.viewers.map(viewer => inspectViewer(core, viewer, settings, receipt.media)) ?? [];
   const exposure = viewers.length === 2 && roles.every(role => viewers.some(viewer => viewer.role === role)) &&
     same([settings.targetSeconds, target]) && same([settings.forwardBufferSeconds, forward]) && same([settings.audienceOriginPacing, pacing]) &&
     finite(settings.startEpochMs) && settings.cutoffEpochMs - settings.startEpochMs === observationMs &&
-    (!startBoundaryComparison || !receipt.cleanupErrors?.length) &&
+    (!startBoundaryComparison || (!receipt.cleanupErrors?.length && Math.abs(viewers[0].start - viewers[1].start) <= 250)) &&
     receipt.liveSequenceEnd - receipt.liveSequenceStart >= 13 && viewers.every(viewer => viewer.configuration && viewer.topology &&
-      viewer.paced && viewer.lagSamples >= 24 && Math.abs(viewer.start - settings.startEpochMs) <= 250);
+      viewer.paced && viewer.lagSamples >= 24 && Math.abs(viewer.start - settings.startEpochMs) <= 250 &&
+      (!startBoundaryComparison || (viewer.startup.trusted && viewer.startup.observed &&
+        (viewer.role === 'donor' || finite(viewer.startup.firstOriginObjectMs)))));
   const strictPlayback = receipt.ok === true && !receipt.cleanupErrors?.length && viewers.length === 2 &&
     viewers.every(viewer => viewer.strictPlayback);
   return { packager, setting, identity, shared, pins, exposure, strictPlayback, settings, viewers, failure: receipt.failure };

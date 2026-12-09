@@ -315,11 +315,46 @@ function mirror(readPublication, directory, checkProcesses) {
   };
 }
 
-function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBuffer, startOnSegmentBoundary, nativeTraceMarker }) {
+function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBuffer, observeStartBoundary, nativeTraceMarker }) {
   let activeFragment;
   const bufferedEnd = new Map();
   const bufferedVideo = new Map();
   const appendedVideo = new Map();
+  const startBoundaryWitness = observeStartBoundary ? {
+    urlOption: new URLSearchParams(location.search).get("segmentBoundaryStart"), firstLoading: null, firstBuffered: null,
+  } : null;
+  function boundaryFragment(hls, frag, part) {
+    if (frag?.type !== "main" || frag.gap || part || !Number.isSafeInteger(frag.sn) || !Number.isSafeInteger(frag.cc) ||
+      !Number.isSafeInteger(frag.level)) return null;
+    return { atEpochMs: performance.timeOrigin + performance.now(), level: frag.level, sequence: frag.sn, cc: frag.cc,
+      path: new URL(frag.url).pathname, active: hls.config.startOnSegmentBoundary };
+  }
+  if (startBoundaryWitness) {
+    let insideStartSubmit = false;
+    window.addEventListener("submit", event => {
+      const probe = window.sapflowFrameProbe;
+      if (!probe || probe.startSubmit || event.target.id !== "settings" || event.submitter?.id !== "start") return;
+      probe.startSubmit = { trusted: event.isTrusted, atEpochMs: performance.timeOrigin + performance.now() };
+      // Mark the app's submit listener. A microtask queued during capture can run between trusted event listeners.
+      event.preventDefault = new Proxy(event.preventDefault, {
+        apply(preventDefault, submit, args) {
+          insideStartSubmit = true;
+          queueMicrotask(() => { insideStartSubmit = false; });
+          return Reflect.apply(preventDefault, submit, args);
+        },
+      });
+    }, { capture: true });
+    HTMLMediaElement.prototype.play = new Proxy(HTMLMediaElement.prototype.play, {
+      apply(play, media, args) {
+        const probe = window.sapflowFrameProbe;
+        if (probe?.startSubmit && !probe.startPlay && media === document.querySelector("video")) {
+          probe.startPlay = { insideStartSubmit, activated: navigator.userActivation?.isActive === true,
+            atEpochMs: performance.timeOrigin + performance.now() };
+        }
+        return Reflect.apply(play, media, args);
+      },
+    });
+  }
   function rememberStartupVideo(frag, part, target, witness, ranges) {
     if (frag.type !== "main" || frag.gap || part || !Number.isSafeInteger(frag.sn) || !Number.isSafeInteger(frag.cc)) return;
     const timing = frag.elementaryStreams.video ?? frag.elementaryStreams.audiovideo;
@@ -335,11 +370,10 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBu
   window.observeQualificationStartup = (hls, events) => {
     if (forwardBuffer) {
       [hls.config.maxBufferLength, hls.config.maxMaxBufferLength] = forwardBuffer;
-      if (startOnSegmentBoundary !== undefined) hls.config.startOnSegmentBoundary = startOnSegmentBoundary;
       window.sapflowUhdGeometry = () => ({ liveSyncDuration: hls.config.liveSyncDuration,
         maxBufferLength: hls.config.maxBufferLength, maxMaxBufferLength: hls.config.maxMaxBufferLength,
         workerEnabled: hls.config.enableWorker === true, autoLevel: hls.autoLevelEnabled, levels: hls.levels.length,
-        ...(startOnSegmentBoundary !== undefined && { startOnSegmentBoundary: hls.config.startOnSegmentBoundary }) });
+        ...(observeStartBoundary && { startOnSegmentBoundary: hls.config.startOnSegmentBoundary }) });
     }
     if (transmuxWorker !== undefined) {
       hls.config.enableWorker = transmuxWorker === "on";
@@ -349,6 +383,9 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBu
     bufferedEnd.clear();
     bufferedVideo.clear();
     appendedVideo.clear();
+    if (startBoundaryWitness) hls.on(events.FRAG_LOADING, (_event, { frag, part }) => {
+      startBoundaryWitness.firstLoading ??= boundaryFragment(hls, frag, part);
+    });
     if (measureStartup) {
       hls.on(events.BUFFER_APPENDED, (_event, { type, frag, part, timeRanges }) => {
         if ((type === "video" || type === "audiovideo") && timeRanges[type]?.length) {
@@ -359,6 +396,7 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBu
     hls.on(events.FRAG_BUFFERED, (_event, { frag, part }) => {
       if (frag.type !== "main" || frag.gap || part || !Number.isSafeInteger(frag.sn)) return;
       const { audio, video, audiovideo } = frag.elementaryStreams;
+      if (startBoundaryWitness && hls.hasEnoughToStart === true) startBoundaryWitness.firstBuffered ??= boundaryFragment(hls, frag, part);
       const end = audiovideo?.endPTS ?? Math.max(audio?.endPTS ?? -Infinity, video?.endPTS ?? -Infinity);
       if (Number.isFinite(end)) bufferedEnd.set(frag.cc, Math.max(end, bufferedEnd.get(frag.cc) ?? -Infinity));
       if (measureStartup) rememberStartupVideo(frag, part, bufferedVideo, "fragment-buffered");
@@ -379,7 +417,8 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBu
     const video = document.querySelector("video");
     const start = nativeTraceMarker ? performance.mark(nativeTraceMarker).startTime : performance.now();
     const probe = { start: performance.timeOrigin + start, firstFrameMs: null, firstMediaTime: null, lastFrameAt: null, lastMediaTime: null,
-      presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {}, irregularFrames: [], omittedIrregularFrames: 0 };
+      presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {}, irregularFrames: [], omittedIrregularFrames: 0,
+      ...(startBoundaryWitness && { startTrusted: event.isTrusted, startBoundaryWitness }) };
     const dropWitness = window.createPlaybackFrameDrops(video, probe.start);
     let nextLagSampleMs = 5000;
     if (measureLiveLag) {
@@ -448,7 +487,7 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBu
         probe.firstFrameMs = now - start;
         probe.firstMediaTime = metadata.mediaTime;
         probe.firstFrameVisibility = videoVisibility();
-        if (startOnSegmentBoundary !== undefined) {
+        if (observeStartBoundary) {
           const current = video.currentTime, buffered = video.buffered;
           probe.firstFrameBufferAheadSeconds = null;
           for (let index = 0; index < buffered.length; index++) {
@@ -533,9 +572,8 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
     if ((!uhd || origin === new URL(demo.base).origin) && /^\/hls-transmuxer-[^/]+\.js$/u.test(pathname)) transmuxWorkers.push(pathname);
   });
   await page.addInitScript(installPlaybackFrameDrops);
-  const startOnSegmentBoundary = startBoundary === undefined ? undefined : startBoundary === "on" && role === "audience";
   await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained || Boolean(uhd), measureStartup,
-    transmuxWorker, forwardBuffer: uhd?.forwardBufferSeconds[role], startOnSegmentBoundary,
+    transmuxWorker, forwardBuffer: uhd?.forwardBufferSeconds[role], observeStartBoundary: startBoundary !== undefined,
     nativeTraceMarker: nativeTrace ? playbackNativeTraceMarker(role) : undefined });
   const url = new URL(demo.base), responses = {}, errors = [];
   const pacing = uhd && role === "audience" ? uhd.audienceOriginPacing : null;
@@ -543,10 +581,20 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
   url.searchParams.set("qualificationLiveSync", uhd ? String(uhd.targetSeconds[role]) : role === "receiver" ? receiverLiveSync ?? "8" : "8");
   url.searchParams.set("qualificationWarmAhead", "0");
   url.searchParams.set("steadyPeerWindow", "0");
+  const boundaryAudience = startBoundary !== undefined && role === "audience";
+  if (boundaryAudience && startBoundary === "on") url.searchParams.set("segmentBoundaryStart", "1");
   if (uhd) {
     url.searchParams.set("qualificationMeasuredProbe", uhd.setting);
     url.searchParams.set("trace", String(uhd.traceCapacity));
   }
+  const completedOrigin = new Map();
+  if (boundaryAudience) page.on("requestfinished", request => {
+    const { origin, pathname, search, hash } = new URL(request.url());
+    if (origin === url.origin && !search && !hash && /^\/media\/[^/]+_seg\d+\.mp4$/u.test(pathname) &&
+      (completedOrigin.has(pathname) || completedOrigin.size < 64)) {
+      completedOrigin.set(pathname, completedOrigin.has(pathname) ? null : request);
+    }
+  });
   page.on("pageerror", error => { if (errors.length < 16) errors.push(error.message); });
   page.on("response", response => {
     const location = new URL(response.url());
@@ -604,6 +652,21 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
       decoded.firstAcceptedFragment = first ? { level: first[0], sequence: first[1], bytes: first[2], sha256: first[3],
         ...(uhd && { path: first[4] }), discontinuity: first[5], atEpochMs: acceptance.fragments[0].acceptedEpochMs } : null;
       if (decoded.firstRenderedFragment) decoded.firstRenderedFragment.sha256 = publication.digest(decoded.firstRenderedFragment.path);
+      if (boundaryAudience) {
+        const objectId = firstAccepted?.[0]?.[0];
+        const request = first && completedOrigin.get(first[4]);
+        const timing = request?.timing();
+        const response = request && await request.response();
+        const exactBody = http.matchedMedia?.http?.find(([id]) => id === objectId);
+        const completeMs = timing?.responseEnd, startedEpochMs = timing?.startTime;
+        const completedEpochMs = startedEpochMs + completeMs;
+        if (response?.status() === 200 && !response.fromServiceWorker() && request.method() === "GET" &&
+          !request.redirectedFrom() && !request.headers().range && exactBody?.[1] === first[2] && exactBody[2] === 1 &&
+          Number.isFinite(startedEpochMs) && startedEpochMs >= decoded.start && Number.isFinite(completeMs) &&
+          completeMs > 0 && completedEpochMs <= windowEnd()) {
+          decoded.firstOriginObject = { objectId, path: first[4], bodyBytes: first[2], startedEpochMs, completeMs };
+        }
+      }
     }
     if (uhd) decoded.measuredProbe.activation = measuredActivation(decoded.measuredProbe.trace, accepted, publication);
     return { role, ...decoded, ...http, ...((transmuxWorker !== undefined || uhd) && { transmuxWorkers }),
@@ -685,7 +748,8 @@ try {
   const waitForSegments = count => waitForPublication(published => published.segments >= count, `The origin did not publish ${count} completed segments`);
   await waitForSegments(2);
   const chromeOptions = { executablePath: values.chrome, headless: true, args: [
-    "--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+    ...(startBoundary === undefined ? ["--autoplay-policy=no-user-gesture-required"] : []),
+    "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
     "--disable-features=WebRtcHideLocalIpsWithMdns", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
   ] };
@@ -726,14 +790,16 @@ try {
   if (receiverLiveSync !== undefined) receipt.delay = { receiverTargetSeconds: Number(receiverLiveSync), startEpochMs: start, cutoffEpochMs };
   if (receipt.startup) Object.assign(receipt.startup, { startEpochMs: start, cutoffEpochMs, armedSequence: armed.lastSequence });
   const viewers = rooms.flatMap(room => room.viewers);
-  await Promise.all(viewers.map(({ page }) => page.evaluate(({ startEpochMs, cutoffEpochMs }) => {
+  const trustedStart = startBoundary !== undefined;
+  await Promise.all(viewers.map(({ page }) => page.evaluate(({ startEpochMs, cutoffEpochMs, trustedStart }) => {
     window.sapflowPlaybackCutoffEpochMs = cutoffEpochMs;
     const button = document.getElementById("start"), remaining = startEpochMs - performance.timeOrigin - performance.now();
     if (button.disabled || remaining < 150) throw new Error("Playback was not armed before the common start");
-    setTimeout(() => button.click(), remaining);
-  }, { startEpochMs: start, cutoffEpochMs })));
+    if (!trustedStart) setTimeout(() => button.click(), remaining);
+  }, { startEpochMs: start, cutoffEpochMs, trustedStart })));
   await pause(Math.max(0, start - epoch()));
   receipt.liveSequenceStart = publication.state().lastSequence;
+  if (trustedStart) await Promise.all(viewers.map(({ page }) => page.locator("#start").click({ timeout: 1000 })));
   if (values["restart-sender"]) {
     await pause(Math.max(0, start + 8000 - epoch()));
     const previousSender = sender;
@@ -780,6 +846,24 @@ try {
   assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Live publication stalled");
   const starts = observations.map(item => item.start);
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
+  if (trustedStart) for (const result of observations) {
+    const active = startBoundary === "on" && result.role === "audience";
+    const { urlOption, firstLoading, firstBuffered } = result.startBoundaryWitness ?? {};
+    const { startSubmit, startPlay, firstAcceptedFragment: accepted } = result;
+    assert.ok(result.startTrusted === true && Math.abs(result.start - start) <= 250 &&
+      startSubmit?.trusted === true && startPlay?.insideStartSubmit === true && startPlay.activated === true &&
+      result.start <= startSubmit.atEpochMs && startSubmit.atEpochMs <= startPlay.atEpochMs,
+      "Expected trusted Chrome Start and synchronous, activated media play at the common epoch");
+    assert.equal(urlOption, active ? "1" : null, "The page URL did not match the start-boundary arm");
+    assert.equal(firstLoading?.active, active, "The first main fragment did not observe the planned start-boundary setting");
+    assert.equal(firstBuffered?.active, false, "The start-boundary setting remained active after the player was ready");
+    assert.equal(result.measuredProbe?.configuration.startOnSegmentBoundary, false, "The start-boundary setting remained active after startup");
+    assert.ok(accepted && [firstLoading, firstBuffered].every(row => row.level === accepted.level && row.sequence === accepted.sequence &&
+      row.cc === accepted.discontinuity && row.path === accepted.path) && startPlay.atEpochMs <= firstLoading.atEpochMs &&
+      firstLoading.atEpochMs <= firstBuffered.atEpochMs && firstBuffered.atEpochMs <= cutoffEpochMs,
+      "Expected the first loaded and buffered main fragment to match the accepted startup object");
+    if (result.role === "audience") assert.ok(result.firstOriginObject, "Expected a complete paced HTTP body for the exact startup object");
+  }
   if (browserProcesses !== undefined) {
     assert.ok(observations.every(({ browserPid }) => Number.isSafeInteger(browserPid) && browserPid > 0) &&
       new Set(observations.map(({ browserPid }) => browserPid)).size === browsers.length, "Viewer browser processes did not match the trial");
@@ -836,7 +920,7 @@ try {
       assert.deepEqual(configuration, { liveSyncDuration: uhd.targetSeconds[result.role], maxBufferLength, maxMaxBufferLength,
         workerEnabled: true, autoLevel: true, levels: 1, enabled: measuredProbe === "on", warmAhead: false,
         steadyPeerWindow: false, bufferedMixedRanges: true, coreState: "ready", wasmLinks: configuration.wasmLinks,
-        ...(startBoundary !== undefined && { startOnSegmentBoundary: startBoundary === "on" && result.role === "audience" }) });
+        ...(trustedStart && { startOnSegmentBoundary: false }) });
       assert.ok(result.transmuxWorkers.length > 0, "Expected the actual hls.js transmux worker");
       assert.ok(result.peers === 1 && configuration.wasmLinks > 0, "Expected the native pair and a WASM link");
       assert.ok(trace?.capacity === uhd.traceCapacity && trace.dropped === 0 && trace.rows.some(row => row.k === "load"),
