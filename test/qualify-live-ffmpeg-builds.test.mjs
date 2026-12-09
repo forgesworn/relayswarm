@@ -57,6 +57,33 @@ if (basename(process.argv[1]) === "media-recovery-browser.mjs") {
   process.exit(ok ? 0 : 1);
 }
 
+if (basename(process.argv[1]) === "broadcast-parent-recovery-browser.mjs") {
+  const receipt = {
+    v: 1, kind: "relayswarm-broadcast-parent-recovery", ok: true, stage: "finished", failures: [],
+    source: { commit: source.commit, tree: process.env.RELAYSWARM_TEST_TREE, trackedDirty: false },
+    encoder: { version: media.encoder, binarySha256: media.encoderBinarySha256, producerVerified: true },
+    scope: { network: "loopback", processAudit: "Linux /proc", recoveryLimitMs: 60000,
+      browserVersion: "fixture-chrome", routerBinarySha256: "c".repeat(64), nodeVersion: process.version },
+    crash: { parentExit: { signal: "SIGKILL" }, oldWorkers: { worker: { selectedEncoder: true } } },
+    after: { killToBothDecodedMs: 10000, workers: { worker: { selectedEncoder: true } } },
+    viewers: ["low", "high"].map(name => ({ name, navigations: 1, pageErrors: [],
+      recovered: { start: { frames: 20, droppedFrames: 0, audioBytes: 40 }, end: { frames: 36, droppedFrames: 1, audioBytes: 75 } } })),
+    teardown: { browserClosed: true, noEncoderWriter: true, noGuardianDirtyMarker: true, scratchRemoved: true },
+  };
+  if (label === "in-house") {
+    if (scenario === "wrong-encoder") receipt.encoder.binarySha256 = "0".repeat(64);
+    if (scenario === "wrong-producer") receipt.encoder.producerVerified = false;
+    if (scenario === "wrong-worker") receipt.after.workers.worker.selectedEncoder = false;
+    if (scenario === "wrong-tree") receipt.source.tree = "0".repeat(40);
+    if (scenario === "stale-audio") receipt.viewers[1].recovered.end.audioBytes = 40;
+    if (scenario === "writer-remains") receipt.teardown.noEncoderWriter = false;
+    if (scenario === "chrome-drift") receipt.scope.browserVersion = "different-chrome";
+    if (scenario === "router-drift") receipt.scope.routerBinarySha256 = "d".repeat(64);
+  }
+  writeFileSync(join(output, "broadcast-parent-recovery.json"), JSON.stringify(receipt));
+  process.exit(0);
+}
+
 writeFileSync(join(output, "live-audience-delay.json"), JSON.stringify({
   source, media,
   kind: "relayswarm-live-audience-delay", v: 2,
@@ -81,8 +108,8 @@ function fixture(t, profile = "audience-delay") {
   const encoderCalls = join(root, "encoder-calls"), playerCalls = join(root, "player-calls");
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
-  const recoveryProfile = profile === "media-recovery";
-  const player = recoveryProfile ? "test/media-recovery-browser.mjs" : "test/playback-qualification-browser.mjs";
+  const recoveryProfile = profile === "media-recovery" || profile === "broadcast-parent-recovery";
+  const player = recoveryProfile ? `test/${profile}-browser.mjs` : "test/playback-qualification-browser.mjs";
 
   mkdirSync(join(repo, "scripts"), { recursive: true });
   mkdirSync(join(repo, "test"));
@@ -111,7 +138,7 @@ printf '%s\\n' 'ffmpeg version fixture-${label}'
         cwd: repo, encoding: "utf8", timeout: 15_000,
         env: { ...env, RELAYSWARM_TEST_SCENARIO: scenario,
           RELAYSWARM_TEST_PLAYER_CALLS: playerCalls, RELAYSWARM_TEST_ENCODER_CALLS: encoderCalls,
-          RELAYSWARM_TEST_COMMIT: git("rev-parse", "HEAD") },
+          RELAYSWARM_TEST_COMMIT: git("rev-parse", "HEAD"), RELAYSWARM_TEST_TREE: git("rev-parse", "HEAD^{tree}") },
       });
       assert.ifError(result.error);
       return result;
@@ -162,6 +189,35 @@ test("paired FFmpeg launcher rejects a wrong independent pin before starting eit
   assert.deepEqual(f.playerInvocations(), []);
   assert.equal(f.buildsExist(), false);
 });
+
+test("paired broadcaster restart accepts both verified same-page recovery receipts", linux, t => {
+  const f = fixture(t, "broadcast-parent-recovery");
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.playerInvocations(), f.expectedInvocations);
+  assert.match(result.stdout, /stock FFmpeg broadcast-parent-recovery verdict: pass/);
+  assert.match(result.stdout, /in-house FFmpeg broadcast-parent-recovery verdict: pass/);
+});
+
+for (const [scenario, description, message] of [
+  ["child-fail", "attempts both builds after the first fails", /stock FFmpeg exited 9/],
+  ["wrong-encoder", "rejects a different executable digest"],
+  ["wrong-producer", "rejects missing producer verification"],
+  ["wrong-worker", "rejects a worker with the wrong executable"],
+  ["wrong-tree", "rejects a different source tree"],
+  ["stale-audio", "rejects a recovered viewer without fresh decoded audio"],
+  ["writer-remains", "rejects a surviving writer"],
+  ["chrome-drift", "rejects different Chrome builds", /must agree on Chrome, MediaMTX and Node/],
+  ["router-drift", "rejects different MediaMTX binaries", /must agree on Chrome, MediaMTX and Node/],
+]) {
+  test(`paired broadcaster restart ${description}`, linux, t => {
+    const f = fixture(t, "broadcast-parent-recovery");
+    const result = f.run({ scenario });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(f.playerInvocations(), f.expectedInvocations);
+    assert.match(result.stderr, message ?? /in-house FFmpeg did not produce a complete broadcast-parent-recovery receipt/);
+  });
+}
 
 test("paired FFmpeg launcher accepts matching plans from distinct encoders", linux, t => {
   const f = fixture(t);
