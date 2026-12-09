@@ -249,18 +249,23 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     requestDiagnostics = createRequestDiagnostics();
     const startedAt = Math.floor(Date.now() / 1000);
     let advertisedStatus, advertisedAtMs;
-    function advertise(status) {
+    function publishAdvertisement(event) {
+      relay?.publishStreamEvent(event);
+      advertisementPool?.publish(event);
+    }
+    function advertise(status, publish = publishAdvertisement) {
       const relayUrls = relays.length ? relays : [`${base.replace(/^http/u, "ws")}/relay`];
       advertisement = publisher.advertisement({ manifestUrl: new URL(publisher.manifestPath, base).href, relays: relayUrls, status,
         starts: startedAt, previousEvent: advertisement, allowLoopback: !publicBase && !tlsKey });
       advertisedStatus = status;
       advertisedAtMs = performance.now();
-      relay?.publishStreamEvent(advertisement);
-      advertisementPool?.publish(advertisement);
+      publish(advertisement);
     }
-    function refreshAdvertisement() {
+    function refreshAdvertisement(publish) {
       const status = !hasFreshPublication || hasFreshPublication() === true ? "live" : "ended";
-      if (!hasFreshPublication || status !== advertisedStatus || performance.now() - advertisedAtMs >= 60_000) advertise(status);
+      if (hasFreshPublication && status === advertisedStatus && performance.now() - advertisedAtMs < 60_000) return false;
+      advertise(status, publish);
+      return true;
     }
     await controls.ready();
     await beforeListen?.();
@@ -272,7 +277,14 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     if (relays.length) {
       advertisementPool = new RelayPool(relays, { connectTimeoutMs: 5000, reconnect: true });
       advertisementPool.onRelayOpen((publish) => {
-        if (!closing) { publish(publisher.streamEvent); publish(advertisement); }
+        if (closing) return;
+        publish(publisher.streamEvent);
+        // Recheck publication before replaying to a relay that opened between polls.
+        if (hasFreshPublication && refreshAdvertisement((event) => {
+          try { advertisementPool.publish(event); }
+          catch { publish(event); }
+        })) return;
+        publish(advertisement);
       });
       advertisementPool.connect().catch(() => {});
     }

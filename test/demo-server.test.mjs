@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { PublisherError } from "../src/hls-publisher.mjs";
-import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools/pure";
 import { discoverTrustedStreams, resolveTrustedStream } from "../src/browser/stream-discovery.mjs";
 import { startDemoServer, acceptedCoding, etagMatches } from "../demo/server.mjs";
 import { startBroadcastWaitingServer } from "../demo/broadcast-waiting.mjs";
@@ -270,34 +270,46 @@ test("a supervised broadcast withdraws stale discovery while serving retained me
 
 test("a reconnecting relay receives the current ended advertisement without waiting for renewal", { timeout: 7000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
-  let resolveOpen;
-  const nextOpen = () => new Promise((resolve) => { resolveOpen = resolve; });
+  const opens = new Map();
+  const nextOpen = (url) => new Promise((resolve) => { opens.set(url, resolve); });
   class FixtureRelaySocket extends EventTarget {
     frames = [];
     constructor(url) {
       super();
       this.url = String(url);
-      queueMicrotask(() => { this.dispatchEvent(new Event("open")); resolveOpen(this); });
+      queueMicrotask(() => { this.dispatchEvent(new Event("open")); opens.get(this.url)(this); });
     }
     send(body) { this.frames.push(JSON.parse(body)); }
     close() { this.dispatchEvent(new Event("close")); }
   }
   t.mock.method(globalThis, "WebSocket", function (url) { return new FixtureRelaySocket(url); });
   let fresh = true;
-  const original = nextOpen();
-  const demo = await start(t, { relays: ["wss://localhost/fixture"], hasFreshPublication: () => fresh });
-  const first = await original;
+  const relays = ["wss://localhost/fixture", "wss://localhost/observer"];
+  const original = relays.map(nextOpen);
+  const demo = await start(t, { relays, hasFreshPublication: () => fresh });
+  const [first, observer] = await Promise.all(original);
   const initial = demo.advertisement();
-  assert.deepEqual(first.frames.map(([, update]) => update.id), [demo.publisher.streamEvent.id, initial.id]);
+  const authorisation = demo.publisher.streamEvent.id;
+  const ids = (socket) => socket.frames.map(([, update]) => update.id);
+  assert.deepEqual(ids(first), [authorisation, initial.id]);
+  assert.deepEqual(ids(observer), [authorisation, initial.id]);
 
-  const retry = nextOpen();
+  const retry = nextOpen(relays[0]);
   first.close();
   fresh = false;
-  t.mock.timers.tick(1000);
-  const ended = demo.advertisement();
-  assert.equal(ended.tags.find(([key]) => key === "status")?.[1], "ended");
+  assert.equal(demo.advertisement().id, initial.id, "the freshness poll has not run");
   const reopened = await retry;
-  assert.deepEqual(reopened.frames.map(([, update]) => update.id), [demo.publisher.streamEvent.id, ended.id]);
+  const ended = demo.advertisement();
+  const tag = (event, name) => event.tags.find(([key]) => key === name)?.[1];
+  assert.ok(verifyEvent(ended));
+  assert.equal(tag(ended, "status"), "ended");
+  assert.equal(tag(ended, "d"), tag(initial, "d"));
+  assert.equal(tag(ended, "relayswarm-authorisation"), authorisation);
+  assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+  assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+  assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
 });
 
 const operatorToken = "operator-test-token-with-at-least-32-characters";
