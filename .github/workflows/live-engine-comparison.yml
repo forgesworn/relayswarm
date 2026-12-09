@@ -15,6 +15,7 @@ on:
       - test/support/prepare-sapflow-uhd-input.mjs
       - test/support/prepare-live-boundary-packagers.mjs
       - test/support/playback-frame-drops.mjs
+      - test/support/playback-host-cpu.mjs
       - test/support/playback-http-body.mjs
       - test/support/playback-native-media-trace.mjs
       - test/support/novage/**

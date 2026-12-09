@@ -44,7 +44,9 @@ test("brackets counter changes using adjacent frames, and keeps post-cutoff coun
   assert.equal(bracket.after.presentedFrames, 60);
   probe.observe(92, 1);
   probe.observe(125, 2);
-  assert.deepEqual(probe.snapshot(2), {
+  const { windowTiming, ...evidence } = probe.snapshot(2);
+  assert.equal(windowTiming.observedDrops, 1);
+  assert.deepEqual(evidence, {
     samples: 3, baselineDrops: 0, counterResets: 0, omittedBrackets: 0, lastSampleEpochMs: 1092, unbracketedTerminalDelta: 1,
     brackets: [{
       before: { atEpochMs: 1028, droppedFrames: 0, mediaTime: 0.028, width: 640, height: 360, presentedFrames: 28,
@@ -69,4 +71,71 @@ test("retains the start bound, resets and overflow without changing the terminal
   assert.equal(evidence.brackets.length, 16);
   assert.equal(evidence.omittedBrackets, 3);
   assert.equal(evidence.unbracketedTerminalDelta, 0);
+  assert.equal(evidence.windowTiming, undefined);
+});
+
+test("counts late bursts beyond the detailed cap and keeps the terminal delta separate", () => {
+  const probe = setup(31_010, 0, true);
+  for (let count = 1; count <= 16; count++) probe.observe(10 + 30 * count, count);
+  probe.observe(27_000, 16);
+  probe.observe(27_015, 18);
+  probe.observe(27_200, 21);
+  probe.observe(30_010, 25);
+  probe.observe(30_011, 26);
+
+  const evidence = probe.snapshot(26);
+  assert.equal(probe.reads(), 1);
+  assert.equal(evidence.brackets.length, 16);
+  assert.equal(evidence.omittedBrackets, 3);
+  assert.equal(evidence.unbracketedTerminalDelta, 1);
+  assert.deepEqual(evidence.windowTiming, {
+    startEpochMs: 1010, cutoffEpochMs: 31_010, bucketMs: 1000, bucketCapacity: 32, observedDrops: 25, increases: 19,
+    firstIncrease: { beforeEpochMs: 1010, afterEpochMs: 1040, beforeMediaTime: null, afterMediaTime: 0.04,
+      beforePresentedFrames: null, afterPresentedFrames: 40 },
+    lastIncrease: { beforeEpochMs: 28_200, afterEpochMs: 31_010, beforeMediaTime: 27.2, afterMediaTime: 30.01,
+      beforePresentedFrames: 27_200, afterPresentedFrames: 30_010 },
+    buckets: [
+      { index: 0, drops: 16, increases: 16, boundarySpanningDrops: 0 },
+      { index: 27, drops: 5, increases: 2, boundarySpanningDrops: 2 },
+      { index: 29, drops: 4, increases: 1, boundarySpanningDrops: 4 },
+    ],
+    overflowDrops: 0, overflowIncreases: 0, unlocatedDrops: 0, unlocatedIncreases: 0,
+  });
+});
+
+test("bounds fixed-window buckets while preserving counts through overflow and counter reset", () => {
+  const probe = setup(41_010, 3, true);
+  probe.observe(25, 4);
+  probe.observe(30, 0);
+  probe.observe(32_010, 2);
+  probe.observe(32_011, 5);
+
+  const evidence = probe.snapshot(7);
+  assert.equal(evidence.counterResets, 1);
+  assert.equal(evidence.baselineDrops, 3);
+  assert.equal(evidence.unbracketedTerminalDelta, 2);
+  assert.equal(evidence.windowTiming.observedDrops, 6);
+  assert.equal(evidence.windowTiming.overflowDrops, 3);
+  assert.equal(evidence.windowTiming.overflowIncreases, 1);
+  assert.deepEqual(evidence.windowTiming.buckets, [
+    { index: 0, drops: 1, increases: 1, boundarySpanningDrops: 0 },
+    { index: 31, drops: 2, increases: 1, boundarySpanningDrops: 2 },
+  ]);
+  assert.deepEqual(evidence.windowTiming.lastIncrease, {
+    beforeEpochMs: 33_010, afterEpochMs: 33_011, beforeMediaTime: 32.01, afterMediaTime: 32.011,
+    beforePresentedFrames: 32_010, afterPresentedFrames: 32_011,
+  });
+});
+
+test("leaves a clock regression unlocated instead of placing its drops in a bucket", () => {
+  const probe = setup(1100, 0, true);
+  probe.observe(20, 0);
+  probe.observe(19, 1);
+  const { windowTiming } = probe.snapshot(1);
+  assert.equal(windowTiming.observedDrops, 1);
+  assert.equal(windowTiming.unlocatedDrops, 1);
+  assert.equal(windowTiming.unlocatedIncreases, 1);
+  assert.equal(windowTiming.firstIncrease, null);
+  assert.equal(windowTiming.lastIncrease, null);
+  assert.deepEqual(windowTiming.buckets, []);
 });

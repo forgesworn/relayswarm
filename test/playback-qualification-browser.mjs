@@ -25,6 +25,7 @@ import {
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
 import { attributeFrameDropSegments, installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
+import { startPlaybackHostCpu } from "./support/playback-host-cpu.mjs";
 import { isOriginMediaBody, measureHttp } from "./support/playback-http-body.mjs";
 import { installPlaybackStartupTiming } from "./support/playback-startup-timing.mjs";
 import { buildNovageControl, fenceComparisonNetwork } from "./support/novage/comparison.mjs";
@@ -103,6 +104,7 @@ const adaptiveDelivery = liveEngineComparison && adaptivePackager !== undefined;
 const measuredAdaptiveProbe = values["adaptive-measured-probe"];
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
+const adaptiveFrameDiagnostics = adaptiveDelivery && frameDropDiagnostics;
 const startupDiagnostics = values["startup-diagnostics"];
 assert.ok((adaptivePackager === undefined && adaptiveFixture === undefined) ||
   ((liveAudienceDelay || adaptiveDelivery) && Boolean(adaptiveFixture) && ["sapflow", "ffmpeg"].includes(adaptivePackager) &&
@@ -166,7 +168,11 @@ const receiptBase = {
     accounting: "CDP media response bodies include bytes observed on unfinished requests. Room capture samples all roles before teardown, after the last observation. Excludes headers, signalling and TURN.",
     mediaTiming: "frame submission callback timestamps; 4K share uses the requested fixed media-time window from the first frame",
     videoVisibility: "Video viewport intersection and document visibility sampled at Start and capture; frame drops are Chromium pipeline counters.",
-    ...(frameDropDiagnostics && { frameDropDiagnostics: "Bounded brackets for in-window drop-counter increases. The terminal counter can include changes after the last in-window frame callback." }),
+    ...(frameDropDiagnostics && { frameDropDiagnostics: "Bounded detailed brackets and, on fixed windows, one-second counts of all observed drop-counter increases. The terminal counter can include changes after the last in-window frame callback." }),
+    ...(adaptiveFrameDiagnostics && {
+      chromeMediaDiagnostics: "CDP Media properties and errors through viewer capture. Event times are receipt times in Node. Chromium's platform decoder flags identify the reported pipeline path.",
+      hostCpuPressure: "System-wide Linux CPU pressure sampled during the room window. Cumulative microseconds report waiting for CPU time and do not identify a process.",
+    }),
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
@@ -325,6 +331,90 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, 
   }, { capture: true });
 }
 
+async function observeChromeMedia(context, page) {
+  const players = new Map();
+  const propertyNames = new Map([
+    ["kVideoDecoderName", "videoDecoder"], ["kIsPlatformVideoDecoder", "platformVideoDecoder"],
+    ["kAudioDecoderName", "audioDecoder"], ["kIsPlatformAudioDecoder", "platformAudioDecoder"],
+    ["kRendererName", "renderer"], ["kResolution", "resolution"],
+  ]);
+  const clock = () => performance.timeOrigin + performance.now();
+  const symbolicName = value => typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/u.test(value) ? value : null;
+  let session, failedAt = "attach", cancelled = false, omittedPlayerNotifications = 0;
+  function findPlayer(id) {
+    if (cancelled || typeof id !== "string") return;
+    if (!players.has(id)) {
+      if (players.size === 4) { omittedPlayerNotifications++; return; }
+      players.set(id, { player: players.size + 1, current: {}, events: [], omittedEvents: 0 });
+    }
+    return players.get(id);
+  }
+  function record(player, event) {
+    if (player.events.length === 32) {
+      // Keep the initial pipeline selection and the most recent changes.
+      player.events.splice(8, 1);
+      player.omittedEvents++;
+    }
+    player.events.push({ atEpochMs: clock(), ...event });
+  }
+  const enable = async () => {
+    session = await context.newCDPSession(page);
+    if (cancelled) { void session.detach().catch(() => {}); return false; }
+    failedAt = "enable";
+    session.on("Media.playerCreated", ({ player }) => findPlayer(player?.playerId));
+    session.on("Media.playersCreated", ({ players: ids }) => ids.forEach(findPlayer));
+    session.on("Media.playerPropertiesChanged", ({ playerId, properties }) => {
+      const player = findPlayer(playerId);
+      if (!player) return;
+      const changes = {};
+      for (const { name, value } of properties) {
+        const key = propertyNames.get(name);
+        if (!key) continue;
+        const projected = key.startsWith("platform") ? (value === "true" ? true : value === "false" ? false : null)
+          : key === "resolution" ? (/^\d{1,5}x\d{1,5}$/u.test(value) ? value : null) : symbolicName(value);
+        if (player.current[key] === projected) continue;
+        changes[key] = player.current[key] = projected;
+      }
+      if (Object.keys(changes).length) record(player, { kind: "properties", changes });
+    });
+    session.on("Media.playerErrorsRaised", ({ playerId, errors }) => {
+      const player = findPlayer(playerId);
+      if (!player) return;
+      for (const { errorType, code } of errors) {
+        record(player, { kind: "pipeline-error", type: symbolicName(errorType), code: Number.isSafeInteger(code) ? code : null });
+      }
+    });
+    session.on("Media.playerMessagesLogged", ({ playerId, messages }) => {
+      const count = messages.reduce((total, { level }) => total + Number(level === "error"), 0);
+      if (!count) return;
+      const player = findPlayer(playerId);
+      if (player) record(player, { kind: "error-logs", count });
+    });
+    await session.send("Media.enable");
+    return true;
+  };
+  const deadline = new AbortController();
+  let enabled = false;
+  try {
+    enabled = await Promise.race([enable(), delay(2000, false, { signal: deadline.signal, ref: false })]);
+  } catch {
+    // Optional CDP evidence must never determine playback validity.
+  } finally { deadline.abort(); }
+  if (!enabled) {
+    cancelled = true;
+    if (session) void session.detach().catch(() => {});
+    return () => ({ status: "unavailable", failedAt });
+  }
+  return () => {
+    const observed = [...players.values()].map(player => ({ ...player, current: { ...player.current }, events: [...player.events] }));
+    const current = observed[0]?.current;
+    const status = omittedPlayerNotifications || observed.length > 1 ? "ambiguous-player"
+      : !current ? "no-player"
+        : !current.videoDecoder || typeof current.platformVideoDecoder !== "boolean" || observed[0].omittedEvents ? "partial" : "observed";
+    return { status, sampledAtEpochMs: clock(), omittedPlayerNotifications, players: observed };
+  };
+}
+
 async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, { warmAhead, originMediaPacing, comparison }, fixture) {
   const { role, live } = viewer;
   viewer.context = await browser.newContext({ viewport: VIEWPORT });
@@ -362,6 +452,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   }
   let heldMediaPath = null;
   viewer.http = await measureHttp(context, page, origin, originMediaPacing, () => heldMediaPath, fixture.objectIdsByPath, live?.windowEnd);
+  if (adaptiveFrameDiagnostics) viewer.chromeMediaDiagnostics = await observeChromeMedia(context, page);
   if (injectDelay) {
     viewer.injection = { requestedMs: firstReadDelayMs, appliedMs: null, forwarded: false };
     await page.route(url => isOriginMediaBody(url.href, origin), async route => {
@@ -472,6 +563,7 @@ async function captureViewer(viewer) {
   return { role: viewer.role, ...playback,
     ...(viewer.admissionHold && { admissionHold: viewer.admissionHold }),
     ...(frameDropDiagnostics && !playback?.frameDropDiagnostics && { frameDropDiagnostics: null }),
+    ...(viewer.chromeMediaDiagnostics && { chromeMediaDiagnostics: viewer.chromeMediaDiagnostics() }),
     ...viewer.http?.(playback?.startEpochMs), ...(viewer.injection ? { firstReadInjection: { ...viewer.injection } } : {}),
     pageErrors: viewer.pageErrors ?? [] };
 }
@@ -659,7 +751,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
     live: { targetSeconds: liveBaselineSeconds + (role === "audience" ? delaySeconds : 0),
       upload: role === "donor", windowEnd: () => row.cutoffEpochMs },
   }));
-  let fixture, server, tracker, peerRoom;
+  let fixture, server, tracker, peerRoom, stopHostCpu;
   try {
     fixture = await createPacedPlaybackFixture(encoded, { signal });
     if (comparison?.engine === "novage") tracker = await startNovageTracker(() => server?.base);
@@ -685,6 +777,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       const { publicationEpochMs } = fixture.start();
       row.cutoffEpochMs = publicationEpochMs + observationMs;
       const bounds = { publicationEpochMs, cutoffEpochMs: row.cutoffEpochMs };
+      if (adaptiveFrameDiagnostics) stopHostCpu = startPlaybackHostCpu(bounds);
       const started = await Promise.allSettled(viewers.map(async ({ page }) => {
         await page.evaluate(windowBounds => { window.playbackQualificationBounds = windowBounds; }, bounds);
         await page.locator("#start").click();
@@ -749,6 +842,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
   } catch (error) {
     row.failures.push(error.message);
   } finally {
+    if (stopHostCpu) row.hostCpuPressure = stopHostCpu();
     if (fixture) {
       row.publication = fixture.snapshot();
       if (Number.isFinite(row.cutoffEpochMs)) {
@@ -774,7 +868,9 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       } catch (error) { row.failures.push("Peer egress fixture close: " + error.message); }
     } else await Promise.all(viewers.map(viewer => closeViewer(viewer, row.failures)));
     if (profile.comparison) row.failures.push(...profile.comparison.unexpected);
-    row.viewers = viewers.map(({ role, result }) => result ?? { role });
+    row.viewers = viewers.map(viewer => viewer.result ?? { role: viewer.role,
+      ...(adaptiveFrameDiagnostics && { chromeMediaDiagnostics: viewer.chromeMediaDiagnostics?.() ?? { status: "not-started" } }),
+    });
     await tracker?.close().catch(error => row.failures.push("Tracker close: " + error.message));
     await server?.close().catch(error => row.failures.push("Server close: " + error.message));
     await fixture?.close().catch(error => row.failures.push("Live fixture close: " + error.message));
