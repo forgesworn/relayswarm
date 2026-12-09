@@ -395,26 +395,37 @@ test("audience horizon treats capped-arm divergence and missing evidence separat
   assert.equal(score().comparison.status, "incomplete");
 });
 
-test("audience horizon probe changes only the treatment buffer and omits post-cutoff demand", () => {
+test("audience horizon probe changes the treatment buffer and captures ABR within the observation window", () => {
   for (const capAudience of [false, true]) {
-    let now = 10, loading;
+    let now = 10;
+    const handlers = new Map();
     const window = { playbackQualificationBounds: { publicationEpochMs: 1000, cutoffEpochMs: 1100 } };
-    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience },
+    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience, recordLadder: true },
       performance: { timeOrigin: 1000, now: () => now } });
     const hls = { config: { maxBufferLength: 20, maxMaxBufferLength: 30, liveSyncDuration: 11, unrelated: 7 },
-      autoLevelEnabled: true, on: (_event, record) => { loading = record; } };
-    window.observeQualificationStartup(hls, { FRAG_LOADING: "loading" });
+      autoLevelEnabled: true, bandwidthEstimate: 35_000_000,
+      levels: [{ width: 1280, height: 720 }, { width: 3840, height: 2160, maxBitrate: 30_000_000, averageBitrate: 25_000_000 }],
+      on: (event, record) => handlers.set(event, data => record(event, data)) };
+    window.observeQualificationStartup(hls, { FRAG_LOADING: "loading", FRAG_LOAD_EMERGENCY_ABORTED: "emergency", ERROR: "error" });
     assert.deepEqual(hls.config, { maxBufferLength: capAudience ? 6 : 20, maxMaxBufferLength: capAudience ? 6 : 30,
       liveSyncDuration: 11, unrelated: 7 });
     const frag = { type: "main", sn: 1, level: 1, cc: 0, start: 4, stats: { loading: { start: 9.5 } } };
-    loading("loading", { frag });
+    handlers.get("loading")({ frag });
+    handlers.get("emergency")({ frag });
+    handlers.get("emergency")({ frag, part: {} });
     now = 101;
-    loading("loading", { frag });
+    handlers.get("loading")({ frag });
+    handlers.get("emergency")({ frag });
     const result = window.playbackQualificationAudienceHorizon();
     assert.equal(result.initial.maxMaxBufferLength, capAudience ? 6 : 30);
     assert.equal(result.loads.length, 1);
     assert.equal(result.loads[0].atEpochMs, 1010);
     assert.equal(result.loads[0].loaderStatsStartEpochMs, 1009.5);
+    assert.equal(result.loads[0].bandwidthEstimateBps, 35_000_000);
+    assert.equal(result.loads[0].maxBitrateBps, 30_000_000);
+    assert.equal(result.loads[0].averageBitrateBps, 25_000_000);
+    assert.equal(result.emergencyAborts.length, 1);
+    assert.equal(result.emergencyAborts[0].sequence, frag.sn);
   }
 });
 

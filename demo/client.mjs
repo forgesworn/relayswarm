@@ -46,12 +46,14 @@ const fieldOptions = (() => {
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
     const liveSync = query.get("qualificationLiveSync"), probe = query.get("qualificationMeasuredProbe");
     const adaptiveProbe = query.get("qualificationAdaptiveProbe");
-    const traceRequests = (probe === "on" || probe === "off" || adaptiveProbe === "on" || adaptiveProbe === "off") &&
+    const configuredAdaptiveProbe = ["on", "off", "bounded"].includes(adaptiveProbe);
+    const traceRequests = (probe === "on" || probe === "off" || configuredAdaptiveProbe) &&
       Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0;
     return { multiHolder: true, abrIgnorePeers: true, traceRequests, zeroBudgetPeerRace: true, lateHaveRace: true,
       sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
       measuredBufferedProbe: probe === "on",
-      ...((adaptiveProbe === "on" || adaptiveProbe === "off") && { qualificationAdaptiveProbe: adaptiveProbe === "on" }),
+      ...(configuredAdaptiveProbe && { qualificationAdaptiveProbe: adaptiveProbe !== "off",
+        qualificationAdaptivePeerWindow: adaptiveProbe === "bounded" }),
       steadyPeerWindow: query.get("steadyPeerWindow") === "1",
       liveSyncDuration: liveSync === "8" || liveSync === "11" ? Number(liveSync) : undefined };
   }

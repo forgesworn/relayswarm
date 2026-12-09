@@ -12,9 +12,51 @@ const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const delta = (off, on) => Number.isFinite(off) && Number.isFinite(on) ? { off, on, delta: on - off } : null;
 
-function inspectTrace(viewer, configured, peerRoom, start, cutoff) {
+function inspectPeerWindow(trace, inWindow, configured) {
+  const marked = trace.rows.filter(row => row?.qualificationAdaptivePeerWindowMs !== undefined);
+  const starts = marked.filter(row => row.k === "xfer" && row.op === "start" && count(row.load) && row.load > 0);
+  const exposures = starts.filter(inWindow).flatMap(row => {
+    const loads = trace.rows.filter(event => event?.k === "load" && event.load === row.load);
+    if (loads.length !== 1) return [];
+    const [load] = loads;
+    const windowMs = row.qualificationAdaptivePeerWindowMs;
+    const durationMs = load?.budgetGeometry?.durationMs;
+    // The load trace follows synchronous budget and loader setup, so its epoch
+    // can trail the actual entry used to calculate the ceiling.
+    const deadlineFromLoadTraceMs = row.deadline - load?.at;
+    if (!inWindow(load) || row.at < load.at || !count(load.sn) || load.level !== 1 || load.cc !== 0 ||
+        !Number.isFinite(durationMs) || !Number.isFinite(windowMs) || windowMs <= 0 || windowMs > durationMs / 2 - 99 ||
+        !Number.isFinite(load.limitMs) || windowMs >= load.limitMs || !count(row.deadline) || row.at >= row.deadline ||
+        deadlineFromLoadTraceMs <= 0 || deadlineFromLoadTraceMs > windowMs + 2 || row.deadline >= load.at + load.limitMs) return [];
+    const commands = row.out?.c;
+    if (!count(row.size) || row.size === 0 || !count(row.pieceSize) || row.pieceSize === 0 ||
+        row.pieces !== Math.ceil(row.size / row.pieceSize) || row.out?.finished !== false ||
+        !Array.isArray(commands) || !commands.every(command =>
+          ["request", "origin"].includes(command?.t) && Array.isArray(command.p) && command.p.length === 2 &&
+          command.p.every(count) && command.p[0] < command.p[1] && command.p[1] <= row.pieces)) return [];
+    const ordered = [...commands].sort((a, b) => a.p[0] - b.p[0]);
+    const requests = ordered.filter(command => command.t === "request" && count(command.peer));
+    if (requests.length !== 1 || !ordered.some(command => command.t === "origin") ||
+        ordered.some((command, i) => i > 0 && ordered[i - 1].p[1] > command.p[0])) return [];
+    const [request] = requests;
+    const rangeBytes = Math.min(request.p[1] * row.pieceSize, row.size) - request.p[0] * row.pieceSize;
+    const windows = trace.rows.filter(event => event?.load === row.load && inWindow(event) && event.at >= row.at);
+    const verifiedRequest = windows.some(event =>
+      event.k === "xfer" && event.op === "delivered" && event.at < row.deadline && event.source === request.peer &&
+      same(event.p, request.p) && event.bytes === rangeBytes && Array.isArray(event.out?.c) &&
+      !event.out.c.some(result => result?.t === "ban" || result?.t === "fail"));
+    return [{ load: row.load, sequence: load.sn, windowMs, deadlineFromLoadTraceMs, startToDeadlineMs: row.deadline - row.at,
+      completedInitialPeerRange: verifiedRequest }];
+  });
+  const distinct = new Set(starts.map(row => row.load)).size === starts.length;
+  return { valid: distinct && starts.length === marked.length && (configured || marked.length === 0),
+    starts: starts.filter(inWindow).length, exposures };
+}
+
+function inspectTrace(viewer, configured, peerRoom, start, cutoff, boundedComparison, windowConfigured) {
   const trace = viewer?.swarmTrace;
-  const validConfig = viewer?.adaptiveProbeConfigured === configured;
+  const validConfig = viewer?.adaptiveProbeConfigured === configured &&
+    (!boundedComparison || viewer?.adaptivePeerWindowConfigured === windowConfigured);
   if (!peerRoom) return { valid: validConfig && trace == null, proposals: 0, allocations: [] };
   const valid = validConfig && trace?.v === 1 && Number.isFinite(trace.epochAtBaseMs) && Number.isSafeInteger(trace.capacity) && trace.capacity > 0 &&
     trace.capacity <= 32_768 && trace.dropped === 0 && Array.isArray(trace.rows) && trace.rows.length <= trace.capacity;
@@ -41,11 +83,13 @@ function inspectTrace(viewer, configured, peerRoom, start, cutoff) {
       pieces: row.initialProbePieces, peerRange: want, originRange: origin, requestOutcome: outcome ?? null }];
   });
   const distinct = new Set(proposals.map(row => row.load)).size === proposals.length;
-  return { valid: proposals.length === marked.length && distinct && (configured || marked.length === 0), proposals: inWindowProposals.length,
-    proposalsOutsideWindow: proposals.length - inWindowProposals.length, allocations };
+  const peerWindow = boundedComparison ? inspectPeerWindow(trace, inWindow, windowConfigured) : null;
+  return { valid: proposals.length === marked.length && distinct && (configured || marked.length === 0) && (!peerWindow || peerWindow.valid),
+    proposals: inWindowProposals.length, proposalsOutsideWindow: proposals.length - inWindowProposals.length,
+    allocations, ...(peerWindow && { peerWindow }) };
 }
 
-function inspectArm(receipt, trial, engine, treatment) {
+function inspectArm(receipt, trial, engine, treatment, boundedComparison) {
   const rows = Array.isArray(receipt?.trials) ? receipt.trials.filter(row => row?.trial === trial && row.engine === engine) : [];
   if (rows.length !== 1) return null;
   const [row] = rows;
@@ -55,9 +99,10 @@ function inspectArm(receipt, trial, engine, treatment) {
   const evidence = Object.fromEntries(ROLES.map(role => {
     const viewer = row.viewers.find(viewer => viewer.role === role);
     const first = viewer.acquisitionHorizon?.loads?.[0];
+    const candidateAudience = engine === "relayswarm" && treatment === "on" && role === "audience";
     return [role, { firstDemand: first ? [first.level, first.sequence, first.discontinuity] : null,
-      trace: inspectTrace(viewer, engine === "relayswarm" && treatment === "on" && role === "audience", engine === "relayswarm",
-        arm.publication.publicationEpochMs, row.cutoffEpochMs),
+      trace: inspectTrace(viewer, candidateAudience, engine === "relayswarm", arm.publication.publicationEpochMs,
+        row.cutoffEpochMs, boundedComparison, boundedComparison && candidateAudience),
       accepted: row.roomHttp.viewers.find(viewer => viewer.role === role).matchedMedia?.accepted }];
   }));
   return { ...arm, evidence, rawHttp: row.roomHttp };
@@ -80,8 +125,9 @@ function compareCohorts(arms, sizes) {
   return { valid: Object.values(roles).every(role => role.same), roles, matched };
 }
 
-function comparePair(receipts, delivery, packager, trial) {
-  const arms = TREATMENTS.flatMap(treatment => ENGINES.map(engine => inspectArm(receipts[treatment]?.[packager], trial, engine, treatment)));
+function comparePair(receipts, delivery, packager, trial, boundedComparison) {
+  const arms = TREATMENTS.flatMap(treatment => ENGINES.map(engine =>
+    inspectArm(receipts[treatment]?.[packager], trial, engine, treatment, boundedComparison)));
   const execution = TREATMENTS.map(treatment => delivery[treatment]?.packagers?.[packager]?.scored?.execution.ok === true);
   if (arms.some(arm => arm === null)) return { trial, execution, comparable: false, reason: "Missing or invalid room" };
   const [offPlain, offPeer, onPlain, onPeer] = arms;
@@ -102,8 +148,10 @@ function comparePair(receipts, delivery, packager, trial) {
   const trace = { off: Object.fromEntries(ROLES.map(role => [role, offPeer.evidence[role].trace])),
     on: Object.fromEntries(ROLES.map(role => [role, onPeer.evidence[role].trace])) };
   const validTrace = arms.every(arm => ROLES.every(role => arm.evidence[role].trace.valid));
-  const candidateExposed = trace.on.audience.allocations.length > 0;
+  const boundedExposures = trace.on.audience.peerWindow?.exposures ?? [];
+  const candidateExposed = boundedComparison ? boundedExposures.length > 0 : trace.on.audience.allocations.length > 0;
   const completedProbe = trace.on.audience.allocations.some(allocation => allocation.requestOutcome === "payload");
+  const completedBoundedRange = boundedExposures.some(exposure => exposure.completedInitialPeerRange);
   const verifiedAudiencePeerBytes = delta(offPeer.viewers.audience.verifiedPeerBytes, onPeer.viewers.audience.verifiedPeerBytes);
   const wholeBytes = delta(offPeer.roomHttp.originBodyBytes, onPeer.roomHttp.originBodyBytes);
   const wholeSavings = delta(offPlain.roomHttp.originBodyBytes - offPeer.roomHttp.originBodyBytes,
@@ -112,19 +160,21 @@ function comparePair(receipts, delivery, packager, trial) {
   const matchedSavings = delta(-cohorts.matched.off.matchedDeltaBytes, -cohorts.matched.on.matchedDeltaBytes);
   const comparable = execution.every(Boolean) && publicationsMatch && Object.values(viewers).every(viewer => viewer.sameFirstDemand) &&
     comparableLag && cohorts.valid && validTrace;
-  const verifiedOriginImprovement = comparable && completedProbe && wholeBytes?.delta < 0 && matchedBytes?.delta < 0 &&
+  const completedCandidate = boundedComparison ? completedBoundedRange : completedProbe;
+  const verifiedOriginImprovement = comparable && completedCandidate && wholeBytes?.delta < 0 && matchedBytes?.delta < 0 &&
     wholeSavings?.delta > 0 && matchedSavings?.delta > 0 && wholeSavings.on > 0 && matchedSavings.on > 0 &&
     verifiedAudiencePeerBytes?.delta > 0 &&
     cohorts.matched.peer.viewers.some(viewer => viewer.role === "audience" && viewer.matchedDeltaBytes < 0);
   return { trial, execution, comparable, verifiedOriginImprovement, publicationsMatch, comparableLag, cohorts, validTrace, candidateExposed,
-    completedProbe, viewers, trace, originHttp: { wholeBytes, matchedBytes, wholeSavings, matchedSavings }, verifiedAudiencePeerBytes };
+    completedProbe, ...(boundedComparison && { completedBoundedRange }), viewers, trace,
+    originHttp: { wholeBytes, matchedBytes, wholeSavings, matchedSavings }, verifiedAudiencePeerBytes };
 }
 
-export function summarizeSapflowAdaptiveProbe(fixture, receipts) {
+export function summarizeSapflowAdaptiveProbe(fixture, receipts, { bounded = false } = {}) {
   const delivery = Object.fromEntries(TREATMENTS.map(treatment => [treatment,
     summarizeSapflowAdaptiveDelivery(fixture, receipts?.[treatment])]));
   const labels = TREATMENTS.every(treatment => PACKAGERS.every(packager =>
-    receipts?.[treatment]?.[packager]?.plan?.measuredAdaptiveProbe === treatment));
+    receipts?.[treatment]?.[packager]?.plan?.measuredAdaptiveProbe === (bounded && treatment === "on" ? "bounded" : treatment)));
   const sameRunner = PACKAGERS.every(packager => {
     const { off, on } = delivery;
     const { plan: offPlan, environment: offEnvironment } = receipts?.off?.[packager] ?? {};
@@ -140,7 +190,7 @@ export function summarizeSapflowAdaptiveProbe(fixture, receipts) {
     Number.isFinite(window.publicationEpochMs) && Number.isFinite(window.cutoffEpochMs) &&
     (index === 0 || windows[index - 1].cutoffEpochMs <= window.publicationEpochMs));
   const packagers = Object.fromEntries(PACKAGERS.map(packager => [packager,
-    [1, 2].map(trial => comparePair(receipts ?? {}, delivery, packager, trial))]));
+    [1, 2].map(trial => comparePair(receipts ?? {}, delivery, packager, trial, bounded))]));
   const pairs = Object.values(packagers).flat();
   const execution = { ok: labels && sameRunner && separateWindows && Object.values(delivery).every(treatment =>
     PACKAGERS.every(packager => treatment.packagers[packager].scored?.execution.ok === true)), labels, sameRunner, separateWindows };
@@ -148,17 +198,21 @@ export function summarizeSapflowAdaptiveProbe(fixture, receipts) {
   const strictPlayback = Object.values(delivery).every(treatment => treatment.strictPlayback);
   const verifiedOriginImprovement = comparable && pairs.every(pair => pair.verifiedOriginImprovement);
   return { v: 1, kind: "relayswarm-sapflow-adaptive-probe", ok: comparable && strictPlayback && verifiedOriginImprovement,
-    execution, comparable, strictPlayback, verifiedOriginImprovement, packagers, delivery,
+    ...(bounded && { candidate: "bounded" }), execution, comparable, strictPlayback, verifiedOriginImprovement, packagers, delivery,
     scope: "Synthetic adaptive playback with a 10 Mbit/s donor peer-link cap. HTTP counts response bodies; peer payload is reported separately. Wire and provider cost are unassessed." };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const files = process.argv.slice(2);
-  const names = ["fixture", "sapflow-off", "sapflow-on", "ffmpeg-off", "ffmpeg-on"];
-  if (files.length !== names.length) throw new Error(`Expected ${names.join(", ")}`);
+  const bounded = files[0] === "--bounded";
+  if (bounded) files.shift();
+  const candidate = bounded ? "bounded" : "on";
+  const names = ["fixture", "sapflow-off", `sapflow-${candidate}`, "ffmpeg-off", `ffmpeg-${candidate}`];
+  if (files.length !== names.length) throw new Error(`Expected [--bounded] ${names.join(", ")}`);
   const reads = await Promise.allSettled(files.map(async path => JSON.parse(await readFile(path, "utf8"))));
   const [fixture, sapflowOff, sapflowOn, ffmpegOff, ffmpegOn] = reads.map(read => read.value);
-  const report = summarizeSapflowAdaptiveProbe(fixture, { off: { sapflow: sapflowOff, ffmpeg: ffmpegOff }, on: { sapflow: sapflowOn, ffmpeg: ffmpegOn } });
+  const report = summarizeSapflowAdaptiveProbe(fixture,
+    { off: { sapflow: sapflowOff, ffmpeg: ffmpegOff }, on: { sapflow: sapflowOn, ffmpeg: ffmpegOn } }, { bounded });
   const readFailures = reads.flatMap((read, index) => read.status === "rejected" ?
     [{ input: names[index], reason: read.reason.code ?? read.reason.name }] : []);
   console.log(JSON.stringify({ ...report, readFailures }, null, 2));

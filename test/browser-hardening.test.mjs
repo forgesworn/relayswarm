@@ -11233,17 +11233,110 @@ async function checkMeasuredProbe(t, adaptiveProbe = null) {
 test('measured buffered probe widens only after three verified large objects on the same continuity', { timeout: 20_000 },
   t => checkMeasuredProbe(t));
 
+function enablePlaybackQualification(t) {
+  const flag = 'RELAYSWARM_PLAYBACK_QUALIFICATION';
+  const previous = Object.getOwnPropertyDescriptor(globalThis, flag);
+  Object.defineProperty(globalThis, flag, { value: true, configurable: true });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, flag, previous);
+    else delete globalThis[flag];
+  });
+}
+
 test('qualification adaptive probe reserves a wider disjoint range only for enabled positive-budget demand after three verified objects',
   { timeout: 20_000 }, async t => {
-    const flag = 'RELAYSWARM_PLAYBACK_QUALIFICATION';
-    const previous = Object.getOwnPropertyDescriptor(globalThis, flag);
-    Object.defineProperty(globalThis, flag, { value: true, configurable: true });
-    try {
-      for (const enabled of [false, true]) await t.test(enabled ? 'enabled' : 'off', child => checkMeasuredProbe(child, enabled));
-    } finally {
-      if (previous) Object.defineProperty(globalThis, flag, previous);
-      else delete globalThis[flag];
+    enablePlaybackQualification(t);
+    for (const enabled of [false, true]) await t.test(enabled ? 'enabled' : 'off', child => checkMeasuredProbe(child, enabled));
+  });
+
+async function checkAdaptivePeerWindow(t, { bounded, late }) {
+  const peerWindowMs = 5000, size = 1_572_864;
+  const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
+  const { url, received, requests, HttpLoader } = await mixedHttpOrigin(t, bytes, Loader);
+  const selectSegmentKey = synchronousFixtureSegmentKey(t), clock = warmFunctionalClock(t, () => false);
+  const wants = [];
+  class TimedPeer extends PhasedFlowChannel {
+    send(data) {
+      const frame = typeof data === 'string' ? JSON.parse(data) : null;
+      if (frame?.t === 'want') wants.push({ key: frame.k, pieces: frame.p, at: performance.now(), sourceInvocations: received.length });
+      super.send(data);
     }
+  }
+  const context = (pathname, sn) => {
+    const segment = new URL(pathname, url).href;
+    return { url: segment, responseType: 'arraybuffer', frag: { ...multiContext.frag, url: segment, sn, cc: 0,
+      baseurl: new URL('index.m3u8', url).href, start: 10 + (sn - 1) * 2, duration: 2 } };
+  };
+  let f;
+  try {
+    f = await clock.settle(multiFixture(t, { size, OriginLoader: HttpLoader, originFallbackMs: peerWindowMs, traceRequests: 4096,
+      extraObjects: [{ pathname: '/media/seg-2.ts', sequence: 2, discontinuity: 0 }],
+      holders: [{ Channel: TimedPeer, firstByteMs: 25, flowMs: 120 }],
+      swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, maxPeerWaitMs: peerWindowMs,
+        qualificationAdaptiveProbe: true, qualificationAdaptivePeerWindow: bounded, ticket: 'fixture-owner',
+        admit: (_, ticket) => ticket === 'fixture-ticket' } }));
+    const [holder] = f.channels, [pc] = f.connections, [object] = f.objects;
+    holder.receive(JSON.stringify({ t: 'have', keys: [] }));
+    f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1, buffered: { length: 0 } };
+    selectSegmentKey('/media/seg.ts');
+    sameBytes(await clock.settle(f.load(context('/media/seg.ts', 1))), bytes);
+    assert.deepEqual(requests.map(row => row.status), [200]);
+    assert.deepEqual(wants, []);
+    const [calibration] = received;
+    assert.equal(calibration.complete, true);
+    const measuredOriginP90 = calibration.completedAtMs - calibration.invokedAtMs;
+    const halfFragmentMs = 1000;
+    const deadlineMs = bounded ? Math.floor(halfFragmentMs - Math.max(100, measuredOriginP90)) : peerWindowMs;
+    if (bounded) assert(deadlineMs > 145 && deadlineMs < halfFragmentMs, `timely peer must fit the measured ${deadlineMs} ms window`);
+    if (late) holder.firstByteMs = deadlineMs + 50;
+    pc.connectionState = 'connected';
+    f.hls.media.currentTime = 12;
+    f.hls.media.buffered = { length: 1, start: () => 0, end: () => 22 };
+    holder.receive(JSON.stringify({ t: 'have', keys: [object.key] }));
+    selectSegmentKey(object.pathname);
+    const at = performance.now(), pending = beginCountedMultiLoad(f, context(object.pathname, object.sequence));
+    sameBytes(await clock.settle(pending.response), bytes);
+    assert.deepEqual([pending.calls.success.length, pending.calls.error.length, pending.calls.abort.length], [1, 0, 0]);
+    const trace = f.swarm.trace();
+    assert.equal(trace.dropped, 0);
+    const load = trace.rows.find(row => row.k === 'load' && row.sn === object.sequence);
+    const rows = trace.rows.filter(row => row.load === load?.load);
+    const start = rows.find(row => row.k === 'xfer' && row.op === 'start');
+    assert.ok(start, JSON.stringify(rows.filter(row => row.k !== 'peerTiming')));
+    assert.equal(load.budgetMs, peerWindowMs, 'the ordinary buffered budget remains in force');
+    assert.equal(start.deadline - load.at, deadlineMs, 'the actual Core deadline uses the measured origin reserve');
+    assert.equal(start.qualificationAdaptivePeerWindowMs, bounded ? deadlineMs : undefined);
+    assert.equal(start.initialProbePieces, undefined, 'the window applies before there are enough samples to widen');
+    assert(wants.length > 0 && wants.every(want => want.key === object.key && want.at < at + deadlineMs));
+    assert.deepEqual(wants[0].pieces, [0, 1]);
+    const ranges = received.slice(1);
+    assert(ranges[0].invokedAtMs - at <= 25, 'the first range starts within 25 ms in this fixture');
+    if (!bounded) return;
+    assert(wants[0].sourceInvocations > 1, 'the source range invokes before the first WANT');
+    const peerBytes = f.swarm.metrics().bytes.peerFirst;
+    const expectedRanges = [[f.pieceSize, size], ...(late ? [[0, f.pieceSize]] : [])];
+    assert.deepEqual(ranges.map(row => row.range), expectedRanges);
+    assert.deepEqual(requests.slice(1).map(row => [row.status, row.complete, row.range]),
+      expectedRanges.map(([from, to]) => [206, true, `bytes=${from}-${to - 1}`]));
+    assert(ranges.every(row => row.complete && row.bytes === row.range[1] - row.range[0]));
+    assert.equal(peerBytes, late ? 0 : f.pieceSize, JSON.stringify({ wants, ranges,
+      rows: rows.filter(row => ['request', 'origin', 'xferFinish'].includes(row.k)) }));
+    assert.equal(ranges.reduce((sum, row) => sum + row.bytes, peerBytes), size);
+    if (late) {
+      assert(!rows.some(row => row.k === 'request' && row.outcome === 'payload'), 'late peer bytes earn no credit');
+      assert(ranges[1].completedAtMs < at + peerWindowMs, 'range repair completes within the original budget');
+    }
+  } finally {
+    try { if (f) await clock.settle(f.close()); } finally { clock.restore(); }
+  }
+}
+
+test('qualification adaptive peer window bounds cold probe and repairs a late peer by disjoint HTTP',
+  { timeout: 20_000 }, async t => {
+    enablePlaybackQualification(t);
+    await t.test('ordinary deadline', child => checkAdaptivePeerWindow(child, { bounded: false, late: false }));
+    await t.test('bounded timely peer', child => checkAdaptivePeerWindow(child, { bounded: true, late: false }));
+    await t.test('bounded late peer', child => checkAdaptivePeerWindow(child, { bounded: true, late: true }));
   });
 
 test('functional clock: an idle ten-second logical advance does not depend on native timer granularity', async t => {

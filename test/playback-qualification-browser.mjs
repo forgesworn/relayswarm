@@ -110,7 +110,7 @@ assert.ok((adaptivePackager === undefined && adaptiveFixture === undefined) ||
   "Choose one adaptive packager and its fixture with a live delay or engine comparison.");
 assert.ok(!adaptiveDelivery || (equalPeerEgress && repeats === 2 && !sustained && !startupDiagnostics),
   "Adaptive packager delivery requires two calibrated 30-second engine pairs.");
-assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on"].includes(measuredAdaptiveProbe),
+assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on", "bounded"].includes(measuredAdaptiveProbe),
   "An adaptive measured probe setting requires the calibrated adaptive delivery comparison.");
 const liveBaselineSeconds = 8;
 const engineDelaySeconds = adaptiveDelivery ? 0 : 3;
@@ -450,6 +450,7 @@ async function captureViewer(viewer) {
       steadyCounters: metrics?.steadyPeerWindow ?? null, core: metrics?.core.state ?? null,
       eligibilityCounters: metrics?.peerEligibilityDiagnostics.counters ?? null,
       ...(traceAdaptiveProbe && { adaptiveProbeConfigured: metrics?.config.qualificationAdaptiveProbe ?? null,
+        adaptivePeerWindowConfigured: metrics?.config.qualificationAdaptivePeerWindow ?? null,
         ...(metrics?.mode === "peer-first" && { swarmTrace: current?.trace ?? null }) }),
       peerTimeline: metrics?.mode === "peer-first" ? {
         transport: metrics.transportDiagnostics,

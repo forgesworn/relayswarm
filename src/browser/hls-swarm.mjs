@@ -1188,7 +1188,8 @@ class HlsSwarm {
         bufferedMixedRanges: this.options.bufferedMixedRanges,
         measuredBufferedProbe: this.options.measuredBufferedProbe,
         ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
-          { qualificationAdaptiveProbe: this.options.qualificationAdaptiveProbe === true }),
+          { qualificationAdaptiveProbe: this.options.qualificationAdaptiveProbe === true,
+            qualificationAdaptivePeerWindow: this.options.qualificationAdaptivePeerWindow === true }),
         lateHaveRace: this.options.lateHaveRace,
         lateWindowMs: this.options.lateWindowMs,
         maxPeers: this.options.maxPeers,
@@ -1429,6 +1430,8 @@ class HlsSwarm {
         // Ranged origin pieces go through the player's loader, as the whole would.
         const origin = { Loader: BaseLoader, config: this.hlsConfig, loaderConfig: config };
         const plan = { deadline: t0 + budgetMs, limit: t0 + limitMs,
+          ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+            swarm.options.qualificationAdaptivePeerWindow === true && { loadStartedAt: t0 }),
           originReserveMs: budgetGeometry.originReserveMs ?? swarm.options.originReserveMs,
           expired: false, onDeadline: null, origin, extend: (to) => {
           const target = Math.min(plan.limit, to);
@@ -3330,7 +3333,6 @@ class HlsSwarm {
       }
     }
     const holders = [...models.keys()];
-    const deadline = Math.floor(plan.limit);
     // The qualification arm applies the same short-flow evidence to ordinary
     // positive-budget demand in the live adaptive fixture.
     const adaptiveProbe = typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
@@ -3340,6 +3342,20 @@ class HlsSwarm {
     const probeScope = (this.options.measuredBufferedProbe || adaptiveProbe) && !context[WARM_AHEAD] && commitment.mediaType === 'main' &&
       commitment.part === null && commitment.encryption === null && commitment.size >= MIN_MEASURED_PROBE_OBJECT_BYTES
       ? JSON.stringify([commitment.streamEventId, commitment.playlist, commitment.rendition, commitment.discontinuity]) : null;
+    let deadline = Math.floor(plan.limit), boundedAdaptiveWindow = false;
+    if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+        adaptiveProbe && probeScope && this.options.qualificationAdaptivePeerWindow === true && Number.isFinite(plan.loadStartedAt)) {
+      const durationMs = peerBudget.durationMsOf(context.frag.duration);
+      if (durationMs !== null) {
+        // Leave time for HTTP to recover uncovered pieces before half a media
+        // segment elapses. The existing recovery backstop still owns failures.
+        const originP90 = percentile(this.#originSamples(context), 0.9);
+        const recoveryMs = Math.max(100, originP90 ?? 250);
+        deadline = Math.min(deadline, Math.floor(plan.loadStartedAt + durationMs / 2 - recoveryMs));
+        if (now() >= deadline) { traceFinish('adaptive-window-expired'); return null; }
+        boundedAdaptiveWindow = true;
+      }
+    }
     const measuredProbePieces = () => {
       if (!probeScope || holders.length !== 1) return undefined;
       const model = models.get(holders[0]);
@@ -3394,7 +3410,7 @@ class HlsSwarm {
       const state = call(at);
       return state?.then ? state.then(record) : record(state);
     };
-    plan.extend(plan.limit);
+    plan.extend(boundedAdaptiveWindow ? deadline : plan.limit);
     const pieceSize = commitment.pieceSize;
     const bytesOf = ({ start, end }) => [start * pieceSize, Math.min(end * pieceSize, commitment.size)];
     const peers = [...ids].map(([id, link]) => [id, models.get(link).firstByteMs, models.get(link).rate]);
@@ -3575,7 +3591,7 @@ class HlsSwarm {
           const [from, to] = bytesOf(command.range), startedAt = now();
           const probeLink = probeSamples && { link, connection: link.pc, channel: link.channel, ticket: this.admitted.get(link.pubkey)?.ticket };
           // Recheck at dispatch: validating a holder can cross the deadline.
-          if (plan.bufferedMixed && startedAt >= deadline) { submit("tick", {}, at => transfer.tick(at)); return; }
+          if ((plan.bufferedMixed || boundedAdaptiveWindow) && startedAt >= deadline) { submit("tick", {}, at => transfer.tick(at)); return; }
           const controller = new AbortController();
           requests.set(command.peer, controller);
           const remainingMs = Math.max(1, deadline - startedAt);
@@ -3611,7 +3627,8 @@ class HlsSwarm {
               }
               return repairClosedHolder(command.peer);
             }
-            if (plan.bufferedMixed && bytes && (peerCompletedAt >= deadline || !plan.peerCurrentValid())) {
+            if (bytes && ((plan.bufferedMixed || boundedAdaptiveWindow) && peerCompletedAt >= deadline ||
+                plan.bufferedMixed && !plan.peerCurrentValid())) {
               this.multiHolder.unusedBytes += bytes.byteLength;
               submit("tick", {}, at => transfer.tick(at)); return;
             }
@@ -3769,14 +3786,14 @@ class HlsSwarm {
       submit("start", this.options.traceRequests ? { size: commitment.size, pieces: commitment.pieces.length, pieceSize, deadline: deadline - base,
         maxHolders: this.options.maxHoldersPerObject, originReserveMs: 0, ...(plan.peerOnly ? { peerOnly: true } : {}),
         ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}),
+        ...(boundedAdaptiveWindow && { qualificationAdaptivePeerWindowMs: Math.floor(deadline - plan.loadStartedAt) }),
         ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
           initialAdaptiveProbePieces !== undefined && { qualificationAdaptiveProbe: true }),
         ...(wholeFitRefresh ? { wholeFitRefresh: { ...wholeFitRefresh } } : {}), ...structuredClone(estimates),
         holders: [...ids].map(([id, link]) => [id, this.#holderLabel(link.pubkey)]) } : null, (at) => transfer.start(at, estimates), started => {
       if (started?.late) this.multiHolder.late += 1;
-      if (plan.bufferedMixed || initialAdaptiveProbePieces !== undefined) {
-        // Admission is transactional: a peer-only fast-path plan must not
-        // send even its first WANT before the mandatory origin arm exists.
+      if (plan.bufferedMixed || initialAdaptiveProbePieces !== undefined || boundedAdaptiveWindow) {
+        // These mixed paths start their mandatory origin arm before the first WANT.
         if (plan.currentValid && !plan.currentValid() || !Array.isArray(started?.commands) ||
             started.commands.some(command => !['origin', 'request'].includes(command.t) ||
               !Number.isSafeInteger(command.range?.start) || !Number.isSafeInteger(command.range?.end) ||
