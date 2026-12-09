@@ -12,7 +12,10 @@ import { parseHlsMaster, parseHlsMedia } from "../../src/hls-media-catalogue.mjs
 
 const run = promisify(execFile), hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const MiB = 1024 * 1024, inputSeconds = 22, segmentSeconds = 2, frameRate = 30;
-const firstSequence = 7, snapshotSegments = 8, framesPerSegment = frameRate * segmentSeconds;
+const packagerFirstSequence = 7, framesPerSegment = frameRate * segmentSeconds;
+const adaptiveSnapshot = { firstSequence: packagerFirstSequence, snapshotSegments: 8 };
+// Open on the same source GOP as the donor in the hosted live UHD trials.
+const uhdSnapshot = { firstSequence: 11, snapshotSegments: 12 };
 const levels = [
   { name: "low", width: 640, height: 360, videoBitrate: 800_000 },
   { name: "high", width: 1280, height: 720, videoBitrate: 2_500_000 },
@@ -85,6 +88,26 @@ async function encode(ffmpeg, ffprobe, scratch, signal) {
   assert.deepEqual(inputs[0].keyframes.map(row => row.dtsSeconds), inputs[1].keyframes.map(row => row.dtsSeconds),
     "The input rungs have different keyframe clocks");
   return inputs;
+}
+
+async function inspectUhdInput(path, expectedHash, probe, signal) {
+  const sha256 = await fileHash(path, signal);
+  assert.match(expectedHash ?? "", /^[0-9a-f]{64}$/u, "Expected the prepared UHD source SHA-256");
+  assert.equal(sha256, expectedHash, "The prepared UHD source changed");
+  const { stdout } = await run(probe, ["-v", "error", "-select_streams", "v:0", "-show_packets", "-show_streams",
+    "-show_data_hash", "sha256", "-show_entries", "stream=width,height,codec_name:packet=flags,dts_time,data_hash",
+    "-of", "json", path], { signal, timeout: 15000, maxBuffer: 2 * MiB });
+  const { streams, packets } = JSON.parse(stdout);
+  const [video] = streams;
+  assert.ok(video?.width === 3840 && video.height === 2160 && video.codec_name === "h264", "The input must be UHD H.264");
+  const keyframes = packets.flatMap((packet, index) => {
+    const key = index % framesPerSegment === 0;
+    assert.equal(packet.flags.includes("K"), key, "The UHD source must have aligned two-second GOPs");
+    return key ? [{ dtsSeconds: Number(packet.dts_time), sha256: packetHash(packet) }] : [];
+  });
+  assert.ok(packets.length >= (uhdSnapshot.firstSequence - packagerFirstSequence + uhdSnapshot.snapshotSegments + 1) * framesPerSegment,
+    "The UHD source is too short for the frozen window");
+  return { name: "uhd", path, sha256, width: video.width, height: video.height, keyframes, seconds: packets.length / frameRate };
 }
 
 function packetHash(packet) {
@@ -180,7 +203,7 @@ async function httpRead(base, name, limit, signal) {
   return Buffer.concat(chunks, size);
 }
 
-async function captureRendition(read, level, expectedTarget, signal) {
+async function captureRendition(read, level, expectedTarget, { firstSequence, snapshotSegments }, signal) {
   const text = (await read("stream.m3u8", 65_536))?.toString();
   if (!text) return null;
   assert.doesNotMatch(text, /#EXT-X-(?:ENDLIST|PART|SKIP|START|KEY|BYTERANGE|PRELOAD-HINT|RENDITION-REPORT|SERVER-CONTROL)\b/u);
@@ -211,7 +234,7 @@ async function captureRendition(read, level, expectedTarget, signal) {
       Math.abs(duration - segmentSeconds) < 0.08, "Unexpected fragment timeline or geometry");
     const name = asset(record.path);
     assert.match(name, /_seg\d+\.mp4$/u);
-    const bytes = await read(name, 4 * MiB);
+    const bytes = await read(name, level.width === 3840 ? 8 * MiB : 4 * MiB);
     assert.ok(bytes, "The rendition playlist references a missing fragment");
     segments.push({ name, bytes, duration, sequence: record.sequence });
   }
@@ -219,7 +242,7 @@ async function captureRendition(read, level, expectedTarget, signal) {
   return { input: level, init, initFile, segments, sourceTargetDuration };
 }
 
-async function capture(packager, tools, inputs, scratch, signal) {
+async function capture(packager, tools, inputs, scratch, snapshot, signal) {
   const processes = [], publication = new Map();
   const env = { PATH: process.env.PATH, TMPDIR: scratch };
   const start = (program, args, options) => processes.push(child(program, args, options));
@@ -244,12 +267,13 @@ async function capture(packager, tools, inputs, scratch, signal) {
         publication.set(input, (name, limit) => localRead(join(directory, name), limit));
         start(tools.ffmpeg.path, ["-nostdin", "-hide_banner", "-loglevel", "error", "-readrate", "1", "-copyts", "-i", input.path,
           "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "hls", "-hls_time", String(segmentSeconds),
-          "-hls_segment_type", "fmp4", "-hls_list_size", "24", "-start_number", String(firstSequence),
+          "-hls_segment_type", "fmp4", "-hls_list_size", "24", "-start_number", String(packagerFirstSequence),
           "-hls_fmp4_init_filename", "000000000000_init.mp4", "-hls_flags", "independent_segments+temp_file+omit_endlist",
           "-hls_segment_filename", join(directory, "000000000000_seg%d.mp4"), join(directory, "stream.m3u8")], env);
       }
     }
-    const deadline = performance.now() + 25_000;
+    const deadline = performance.now() + 10_000 +
+      1000 * segmentSeconds * (snapshot.firstSequence - packagerFirstSequence + snapshot.snapshotSegments);
     const output = new Map();
     while (output.size < inputs.length) {
       signal.throwIfAborted();
@@ -257,7 +281,7 @@ async function capture(packager, tools, inputs, scratch, signal) {
       for (const [input, read] of publication) {
         if (output.has(input)) continue;
         // Sapflow adds one second of target duration headroom to the initial GOP.
-        const rendition = await captureRendition(read, input, packager === "sapflow" ? 3 : 2, signal);
+        const rendition = await captureRendition(read, input, packager === "sapflow" ? 3 : 2, snapshot, signal);
         if (rendition) output.set(input, rendition);
       }
       assert.ok(performance.now() < deadline, `${packager} did not publish the bounded aligned window`);
@@ -271,7 +295,7 @@ async function capture(packager, tools, inputs, scratch, signal) {
 
 function verifySegments(arm, probe, signal) {
   for (const { input, init, segments } of arm) {
-    for (const [index, segment] of segments.entries()) {
+    for (const segment of segments) {
       signal.throwIfAborted();
       const stdout = execFileSync(probe, ["-v", "error", "-select_streams", "v:0", "-show_packets", "-show_data_hash", "sha256",
         "-show_entries", "packet=flags,data_hash", "-of", "json", "pipe:0"],
@@ -280,14 +304,14 @@ function verifySegments(arm, probe, signal) {
       assert.ok(first?.flags.includes("K"), "A packaged fragment must start on a video key packet");
       assert.equal(packets.length, framesPerSegment, "A packaged fragment must cover one complete source GOP");
       const keyframeSha256 = packetHash(first);
-      assert.equal(keyframeSha256, input.keyframes[index].sha256,
+      assert.equal(keyframeSha256, input.keyframes[segment.sequence - packagerFirstSequence].sha256,
         `Packaged ${input.name} sequence ${segment.sequence} does not contain the expected source key packet`);
       segment.keyframeSha256 = keyframeSha256;
     }
   }
 }
 
-async function writeSnapshot(directory, arm, master) {
+async function writeSnapshot(directory, arm, master, firstSequence) {
   await mkdir(directory);
   const result = [];
   for (const { input, init, initFile, segments, sourceTargetDuration } of arm) {
@@ -302,6 +326,7 @@ async function writeSnapshot(directory, arm, master) {
       `#EXT-X-MAP:URI="${initFile}"`, ...segments.flatMap(({ duration, name }) => [`#EXTINF:${duration.toFixed(6)},`, name]), ""].join("\n");
     await writeFile(join(rendition, "index.m3u8"), playlist);
     result.push({ name: input.name, sourceTargetDuration, playlistSha256: hash(playlist), initSha256: hash(init),
+      ...(input.name === "uhd" && { initFile }),
       segments: segments.map(({ name, bytes, duration, sequence, keyframeSha256 }) =>
         ({ name, sequence, duration, bytes: bytes.length, sha256: hash(bytes), keyframeSha256 })) });
   }
@@ -311,8 +336,12 @@ async function writeSnapshot(directory, arm, master) {
 
 async function main(signal) {
   const names = ["ffmpeg", "ffprobe", "sapflow", "rtmp-publish"];
-  const { values } = parseArgs({ options: Object.fromEntries([...names, "output"].map(name => [name, { type: "string" }])) });
+  const { values } = parseArgs({ options: Object.fromEntries([...names, "output", "uhd-input", "input-sha256"].map(name => [name, { type: "string" }])) });
   assert.ok(values.output, "--output must name a new directory");
+  const uhdInput = values["uhd-input"];
+  assert.equal(Boolean(uhdInput), Boolean(values["input-sha256"]), "Supply --uhd-input and --input-sha256 together");
+  const snapshot = uhdInput ? uhdSnapshot : adaptiveSnapshot;
+  const { firstSequence, snapshotSegments } = snapshot;
   const tools = Object.fromEntries(await Promise.all(names.map(async name => [name, await identify(name, values[name], signal)])));
   const output = resolve(values.output);
   await mkdir(output, { mode: 0o700 });
@@ -320,10 +349,12 @@ async function main(signal) {
   try {
     const scratch = await mkdtemp(join(output, ".build-"));
     try {
-      const inputs = await encode(tools.ffmpeg.path, tools.ffprobe.path, scratch, signal);
+      const inputs = uhdInput
+        ? [await inspectUhdInput(resolve(uhdInput), values["input-sha256"], tools.ffprobe.path, signal)]
+        : await encode(tools.ffmpeg.path, tools.ffprobe.path, scratch, signal);
       const arms = {};
       for (const packager of ["sapflow", "ffmpeg"]) {
-        arms[packager] = await capture(packager, tools, inputs, scratch, signal);
+        arms[packager] = await capture(packager, tools, inputs, scratch, snapshot, signal);
         verifySegments(arms[packager], tools.ffprobe.path, signal);
       }
       const master = ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS", ...inputs.flatMap((input, index) => {
@@ -334,11 +365,13 @@ async function main(signal) {
       }), ""].join("\n");
       const variants = parseHlsMaster(master, "/media/master.m3u8").variants;
       assert.deepEqual(variants.map(variant => variant.path), inputs.map(input => `/media/${input.name}/index.m3u8`));
-      assert.ok(variants[0].bandwidth < variants[1].bandwidth, "The master requires an ascending bitrate ladder");
+      assert.ok(variants.length === 1 || variants[0].bandwidth < variants[1].bandwidth, "The master requires an ascending bitrate ladder");
       const publications = {};
-      for (const [packager, arm] of Object.entries(arms)) publications[packager] = await writeSnapshot(join(output, packager), arm, master);
+      for (const [packager, arm] of Object.entries(arms)) publications[packager] = await writeSnapshot(join(output, packager), arm, master, firstSequence);
       for (const { path, sha256 } of Object.values(tools)) assert.equal(await fileHash(path, signal), sha256, "Media tool changed during preparation");
-      const receipt = { version: 1, scope: "fixed whole-segment live syntax for startup mechanics", sourceSeconds: inputSeconds,
+      const receipt = { version: 1,
+        scope: uhdInput ? "frozen UHD published segments" : "fixed whole-segment live syntax for startup mechanics",
+        sourceSeconds: uhdInput ? inputs[0].seconds : inputSeconds,
         segmentSeconds, frameRate, firstSequence, snapshotSegments, masterSha256: hash(master), tools,
         inputs: inputs.map(({ name, width, height, sha256, keyframes, audioSha256 }) => ({ name, width, height, sha256, keyframes, audioSha256 })),
         publications };
