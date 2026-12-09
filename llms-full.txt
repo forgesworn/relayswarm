@@ -5489,23 +5489,30 @@ for other holder limits. Loopback traces test the tool only; they do not set sch
 ### Compare provider egress and incremental cost
 
 ```bash
-node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json
+node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json /private/path/room-plan.json
 ```
 
 Use the same exact source, media, viewer roles and matched viewing experience
-for complete origin-only and peer-first room windows. Supply the lowercase
-SHA-256 digest of the recorded or encoded input asset in each window's
-`mediaSha256`. A matching digest identifies the operator-supplied input.
-Use browser playback evidence to establish which live media was presented.
-The digest stays in the private input receipt. Choose the displayed
-resolution, minimum target share and live-lag tolerances before the run.
-Include every viewer, including seeders. Record each role's elapsed exposure
+for complete origin-only and peer-first room windows. Save a separate private
+room plan before execution. Set the exact `revision`, planned window `durationMs`,
+input `mediaSha256` and one unique role per expected viewer, including seeders.
+Set each role's `viewerMs` to its planned exposure within the window. A planned
+late arrival or early departure can have less exposure than `durationMs`.
+
+Supply the lowercase SHA-256 digest of the recorded or encoded input asset in
+each receipt window's `mediaSha256`. The digest identifies the operator-supplied
+input and stays in the private files. Use browser playback evidence to establish
+which live media was presented. Choose the displayed resolution, minimum target
+share and live-lag tolerances before the run. Record each role's elapsed exposure
 (`viewerMs`), including startup and stalls while the viewer is present, and
 the time covered by quality sampling (`qualitySampleMs`). Count time in
 `atTargetMs` only when playback advances at or above the target resolution.
-Enter p95 live lag for the same interval. The validator requires
-equal exposure per role, at least 90% in-target playback and a matching
-quality and lag envelope. Keep the playback and topology receipts privately.
+Enter p95 live lag for the same interval. The validator matches both windows
+and all measured roles and exposures to the separate plan before reporting
+provider totals. It also requires at least 90% in-target playback and a matching
+quality and lag envelope. `roomCoverage.status` is `matched-plan` on a match.
+Keep the plan, playback and topology receipts privately. The operator attests
+that the saved plan preceded both runs and covered every participant.
 
 Use unique opaque meter labels for isolated provider billing boundaries.
 Take cumulative egress readings at the exact start and end of both disjoint,
@@ -5518,7 +5525,22 @@ signalling in origin when its bytes are already included there, or supply a
 separate exclusive signalling meter. Omit unavailable meters, snapshots or
 tariffs. The corresponding measure remains unassessed.
 
-This synthetic input shows a tier crossing and bundled signalling.
+This synthetic room plan goes in the second input file.
+
+```json
+{
+  "version": 1,
+  "revision": "e536132bead41ee473c206f588b6404a6dadc417",
+  "mediaSha256": "08cc5e7fd4ea0dcbd6415ba3d3e4caee67bcb3a32c45c2ebbef078c42d982960",
+  "durationMs": 1800000,
+  "viewers": [
+    {"role": "seeder", "viewerMs": 1800000},
+    {"role": "receiver", "viewerMs": 1800000}
+  ]
+}
+```
+
+Its example receipt shows a tier crossing and bundled signalling.
 
 ```json
 {
@@ -5595,6 +5617,10 @@ egress and incremental traffic rates. Use the browser receipts to establish
 verified peer delivery and use whole-room HTTP media-body measurement for
 origin media traffic. Device wire usage, fixed charges, taxes, credits and
 actual invoices require separate evidence.
+
+For an older receipt, pass `--legacy` before the receipt path. The command
+reports quantities and cost normalised by the reported viewer roles.
+Whole-room coverage remains `unassessed`.
 
 ## Automated coverage and remaining field gates
 
