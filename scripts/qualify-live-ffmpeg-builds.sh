@@ -7,7 +7,7 @@ Usage: scripts/qualify-live-ffmpeg-builds.sh [PROFILE] [DIAGNOSTICS]
        --in-house-sha256 SHA256 STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]
 
 Profiles: --sustained (default), --live-engine-comparison, --capped-live-engine-comparison,
-          --audience-horizon, --audience-delay, --4k-smoke
+          --audience-horizon, --audience-delay, --4k-smoke, --media-recovery
 Diagnostics: --frame-drop-diagnostics for sustained or uncapped engines
              --startup-diagnostics for capped engines (includes frame-drop diagnostics)
 EOF
@@ -16,7 +16,7 @@ EOF
 
 profile=sustained
 case "${1:-}" in
-  --sustained|--live-engine-comparison|--capped-live-engine-comparison|--audience-horizon|--audience-delay|--4k-smoke)
+  --sustained|--live-engine-comparison|--capped-live-engine-comparison|--audience-horizon|--audience-delay|--4k-smoke|--media-recovery)
     profile=${1#--}
     shift
     ;;
@@ -45,6 +45,7 @@ shift 2
 capped=false
 observation=30000
 warm_ahead=off
+runner=test/playback-qualification-browser.mjs
 runner_flags=()
 verdict_path=
 case "$profile" in
@@ -91,6 +92,13 @@ case "$profile" in
     runner_flags=(--first-read-delay-ms 1000)
     receipt_paths=(warm-ahead-on/playback-qualification.json warm-ahead-off/playback-qualification.json)
     ;;
+  media-recovery)
+    observation=null
+    repeats=${5:-1}
+    [[ "$repeats" == 1 ]] || usage
+    runner=test/media-recovery-browser.mjs
+    receipt_paths=(media-recovery.json)
+    ;;
 esac
 if "$capped"; then
   runner_flags+=(--equal-peer-egress)
@@ -100,6 +108,9 @@ if "$startup"; then
 fi
 if "$frame_drops"; then
   runner_flags+=(--frame-drop-diagnostics)
+fi
+if [[ "$profile" != media-recovery ]]; then
+  runner_flags+=(--repeats "$repeats" --observation-ms "$observation" --warm-ahead "$warm_ahead")
 fi
 
 [[ "$(uname -s)" == Linux ]] || { echo 'Run this qualification launcher on Linux.' >&2; exit 2; }
@@ -187,6 +198,24 @@ fi
 
 check_receipt() {
   local receipt=$1 digest=$2 version=$3 expected_warm=$4
+  if [[ "$profile" == media-recovery ]]; then
+    jq -se --arg commit "$commit" --arg digest "$digest" --arg version "$version" '
+      length == 1 and (.[0] |
+        .v == 1 and .kind == "real-mse-bounded-recovery" and .ok == true and
+        .failures == [] and ((has("expired") | not) or .expired == false) and
+        .source == {commit: $commit, dirty: false} and
+        .media.encoderBinarySha256 == $digest and .media.encoder == $version and
+        (.media.sha256 | type == "string" and test("^[0-9a-f]{64}$")) and
+        (.browserVersion | type == "string" and test("\\S")) and
+        .scope.network == "loopback HTTP" and .scope.physicalDevices == false and
+        (.journeys | type == "array") and all(.journeys[]; .ok == true) and
+        [.journeys[] | [.name, .report.player.mediaRecovery.outcome]] == [
+          ["vod-repaired", "recovered"], ["live-repaired", "recovered"],
+          ["repeated-corruption", "failed"], ["cancel-recovery", "cancelled"], ["progress-timeout", "failed"]
+        ])
+    ' "$receipt" >/dev/null
+    return
+  fi
   jq -e --arg profile "$profile" --arg commit "$commit" --arg digest "$digest" --arg version "$version" \
     --arg verdict "$verdict_path" --argjson repeats "$repeats" --argjson observation "$observation" \
     --argjson capped "$capped" --argjson startup "$startup" --argjson drops "$frame_drops" \
@@ -230,14 +259,16 @@ check_receipt() {
 
 run_build() {
   local label=$1 encoder=$2 digest=$3 version=$4 output="$results/$1" child_status=0 path expected_warm
+  local args=(--resultsDir "$output")
+  if [[ "$profile" != media-recovery ]]; then
+    args=("${runner_flags[@]}" "${args[@]}")
+  fi
   if [[ "$(hash_binary "$encoder")" != "$digest" || "$(hash_binary "$chrome")" != "$chrome_sha" ]]; then
     printf 'The %s FFmpeg or Chrome executable changed before qualification.\n' "$label" >&2
     return 1
   fi
   printf 'Running %s FFmpeg (%s)\n' "$label" "$digest" >&2
-  node test/playback-qualification-browser.mjs --chrome "$chrome" --ffmpeg "$encoder" \
-    "${runner_flags[@]}" --repeats "$repeats" --observation-ms "$observation" \
-    --warm-ahead "$warm_ahead" --resultsDir "$output" || child_status=$?
+  node "$runner" --chrome "$chrome" --ffmpeg "$encoder" "${args[@]}" || child_status=$?
   if [[ "$(hash_binary "$encoder")" != "$digest" || "$(hash_binary "$chrome")" != "$chrome_sha" ]]; then
     printf 'The %s FFmpeg or Chrome executable changed during qualification.\n' "$label" >&2
     return 1
@@ -267,7 +298,12 @@ for label in stock in-house; do
     receipts+=("$results/$label/$path")
   done
 done
-if ! jq -se --argjson capped "$capped" --argjson cases "${#receipt_paths[@]}" --arg browserBuild "$browser_build" '
+if [[ "$profile" == media-recovery ]]; then
+  if ! jq -se 'length == 2 and .[0].browserVersion == .[1].browserVersion' "${receipts[@]}" >/dev/null; then
+    echo 'Media recovery receipts must agree on the Chrome build.' >&2
+    exit 1
+  fi
+elif ! jq -se --argjson capped "$capped" --argjson cases "${#receipt_paths[@]}" --arg browserBuild "$browser_build" '
   . as $receipts |
   [range(0; $cases) | $receipts[.].plan == $receipts[. + $cases].plan] | all
   and ([range(0; $cases) | $receipts[.].media.sha256 == $receipts[0].media.sha256 and
@@ -287,7 +323,9 @@ if [[ "$(git rev-parse HEAD)" != "$commit" || -n "$(git status --porcelain)" ]];
 fi
 
 for label in stock in-house; do
-  if [[ -n "$verdict_path" ]]; then
+  if [[ "$profile" == media-recovery ]]; then
+    printf '%s FFmpeg %s verdict: pass.\n' "$label" "$profile"
+  elif [[ -n "$verdict_path" ]]; then
     verdict=$(jq -r "$verdict_path" "$results/$label/${receipt_paths[0]}")
     printf '%s FFmpeg %s verdict: %s\n' "$label" "$profile" "$verdict"
     if [[ "$verdict" != pass ]]; then status=1; fi

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export async function createFmp4Fixture({ seconds = 90, alternateAudio = false, encrypted = false, mixedCodecs = false, segmentSeconds = 2 } = {}) {
+export async function createFmp4Fixture({ seconds = 90, alternateAudio = false, encrypted = false, mixedCodecs = false, segmentSeconds = 2, ffmpegPath = "ffmpeg" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "relayswarm-fmp4-"));
   try {
     if (encrypted) {
@@ -14,7 +14,7 @@ export async function createFmp4Fixture({ seconds = 90, alternateAudio = false, 
     for (const [name, size, bitrate] of [["low", "426x240", 350], ["high", "640x360", 1000]]) {
       await mkdir(join(directory, name));
       await new Promise((resolve, reject) => {
-        const child = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `testsrc2=size=${size}:rate=30`,
+        const child = spawn(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `testsrc2=size=${size}:rate=30`,
           "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", String(seconds), "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "zerolatency",
           "-pix_fmt", "yuv420p", "-profile:v", "baseline", "-level:v", "3.1", "-b:v", `${bitrate}k`, "-maxrate", `${bitrate}k`, "-bufsize", `${bitrate * 2}k`, "-g", String(segmentSeconds * 30), "-sc_threshold", "0",
           ...(alternateAudio ? ["-an"] : ["-c:a", "aac", "-b:a", "64k"]), "-f", "hls", "-hls_time", String(segmentSeconds), "-hls_list_size", "0", "-hls_playlist_type", "vod", "-hls_segment_type", encrypted ? "mpegts" : "fmp4", ...(encrypted ? ["-hls_key_info_file", join(directory, "key-info")] : []),
@@ -28,7 +28,7 @@ export async function createFmp4Fixture({ seconds = 90, alternateAudio = false, 
     async function encodeExtra(name, args) {
       await mkdir(join(directory, name));
       await new Promise((resolve, reject) => {
-        const child = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args, "-t", String(seconds), "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4",
+        const child = spawn(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", ...args, "-t", String(seconds), "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4",
           "-hls_flags", "independent_segments", "-hls_segment_filename", join(directory, name, "segment-%05d.m4s"), join(directory, name, "index.m3u8")], { stdio: ["ignore", "ignore", "pipe"] });
         const timeout = setTimeout(() => child.kill("SIGKILL"), 60000);
         let stderr = ""; child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });

@@ -9340,6 +9340,12 @@ both receipts. They include the exact executable and encoded media digests.
 Pull-request checks cover the report code, Linux routing and a short stock
 4K playback smoke. Use `--4k-smoke` to run that smoke with both builds.
 
+Use `--media-recovery` with the same binary arguments and a fresh results
+directory to qualify the five loopback fMP4 MSE recovery journeys. Find the
+receipts at `stock/media-recovery.json` and `in-house/media-recovery.json`.
+Both builds must pass all five journeys with the same Chrome version. The
+launcher runs the second build even if the first fails.
+
 ### Live audience-delay comparison
 
 Use `--audience-delay` for the loopback experiment with two-second live HLS

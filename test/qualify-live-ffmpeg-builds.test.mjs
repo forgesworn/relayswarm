@@ -8,7 +8,6 @@ import { test } from "node:test";
 
 const linux = { skip: process.platform !== "linux" && "Launcher requires Linux" };
 const launcher = "scripts/qualify-live-ffmpeg-builds.sh";
-const player = "test/playback-qualification-browser.mjs";
 const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 // Supply finished receipts at the launcher's normal child-process boundary.
@@ -28,14 +27,39 @@ appendFileSync(process.env.RELAYSWARM_TEST_PLAYER_CALLS, JSON.stringify(args) + 
 if (label === "stock" && scenario === "child-fail") process.exit(9);
 
 mkdirSync(output);
+const source = { commit: process.env.RELAYSWARM_TEST_COMMIT, dirty: false };
+const media = {
+  encoder: "ffmpeg version fixture-" + label,
+  encoderBinarySha256: createHash("sha256").update(readFileSync(encoder)).digest("hex"),
+  sha256: (label === "stock" ? "a" : "b").repeat(64),
+};
+
+if (basename(process.argv[1]) === "media-recovery-browser.mjs") {
+  const journeys = [
+    ["vod-repaired", "recovered"], ["live-repaired", "recovered"],
+    ["repeated-corruption", "failed"], ["cancel-recovery", "cancelled"], ["progress-timeout", "failed"],
+  ].map(([name, outcome]) => ({ name, ok: true, report: { player: { mediaRecovery: { outcome } } } }));
+  const ok = label !== "stock" || scenario !== "recovery-fail";
+  const receipt = {
+    v: 1, kind: "real-mse-bounded-recovery", source, media, journeys, ok,
+    failures: ok ? [] : ["MSE recovery failed"],
+    scope: { network: "loopback HTTP", physicalDevices: false },
+    browserVersion: "fixture-chrome",
+  };
+  if (label === "in-house") {
+    if (scenario === "missing-journey") journeys.pop();
+    if (scenario === "unexpected-outcome") journeys[0].report.player.mediaRecovery.outcome = "failed";
+    if (scenario === "wrong-encoder") media.encoderBinarySha256 = "0".repeat(64);
+    if (scenario === "chrome-drift") receipt.browserVersion = "different-chrome";
+    if (scenario === "expired") receipt.expired = true;
+  }
+  writeFileSync(join(output, "media-recovery.json"), JSON.stringify(receipt));
+  process.exit(ok ? 0 : 1);
+}
+
 writeFileSync(join(output, "live-audience-delay.json"), JSON.stringify({
-  source: { commit: process.env.RELAYSWARM_TEST_COMMIT, dirty: false },
+  source, media,
   kind: "relayswarm-live-audience-delay", v: 2,
-  media: {
-    encoder: "ffmpeg version fixture-" + label,
-    encoderBinarySha256: createHash("sha256").update(readFileSync(encoder)).digest("hex"),
-    sha256: (label === "stock" ? "a" : "b").repeat(64),
-  },
   plan: {
     profile: label === "in-house" && scenario === "wrong-profile" ? "equal-peer-egress" : "loopback",
     repeats: 2, observationMs: 30000, targetLatencySeconds: { donor: 8, audience: [8, 11] },
@@ -48,7 +72,7 @@ writeFileSync(join(output, "live-audience-delay.json"), JSON.stringify({
 }));
 `;
 
-function fixture(t) {
+function fixture(t, profile = "audience-delay") {
   const root = mkdtempSync(join(tmpdir(), "relayswarm-ffmpeg-launcher-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo"), bin = join(root, "bin");
@@ -57,6 +81,8 @@ function fixture(t) {
   const encoderCalls = join(root, "encoder-calls"), playerCalls = join(root, "player-calls");
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const recoveryProfile = profile === "media-recovery";
+  const player = recoveryProfile ? "test/media-recovery-browser.mjs" : "test/playback-qualification-browser.mjs";
 
   mkdirSync(join(repo, "scripts"), { recursive: true });
   mkdirSync(join(repo, "test"));
@@ -81,7 +107,7 @@ printf '%s\\n' 'ffmpeg version fixture-${label}'
 
   return {
     run({ scenario = "success", pin = hash(inHouse) } = {}) {
-      const result = spawnSync(join(repo, launcher), ["--audience-delay", "--in-house-sha256", pin, stock, inHouse, chrome, results], {
+      const result = spawnSync(join(repo, launcher), [`--${profile}`, "--in-house-sha256", pin, stock, inHouse, chrome, results], {
         cwd: repo, encoding: "utf8", timeout: 15_000,
         env: { ...env, RELAYSWARM_TEST_SCENARIO: scenario,
           RELAYSWARM_TEST_PLAYER_CALLS: playerCalls, RELAYSWARM_TEST_ENCODER_CALLS: encoderCalls,
@@ -95,10 +121,36 @@ printf '%s\\n' 'ffmpeg version fixture-${label}'
     buildsExist: () => existsSync(results),
     expectedInvocations: [[stock, "stock"], [inHouse, "in-house"]].map(([encoder, label]) => [
       "--chrome", chrome, "--ffmpeg", encoder,
-      "--live-audience-delay", "--repeats", "2", "--observation-ms", "30000", "--warm-ahead", "off",
+      ...(recoveryProfile ? [] : ["--live-audience-delay", "--repeats", "2", "--observation-ms", "30000", "--warm-ahead", "off"]),
       "--resultsDir", join(results, label),
     ]),
   };
+}
+
+test("paired MSE recovery accepts both complete journeys with distinct media digests", linux, t => {
+  const f = fixture(t, "media-recovery");
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.playerInvocations(), f.expectedInvocations);
+  assert.match(result.stdout, /stock FFmpeg media-recovery verdict: pass/);
+  assert.match(result.stdout, /in-house FFmpeg media-recovery verdict: pass/);
+});
+
+for (const [scenario, description, message] of [
+  ["recovery-fail", "runs the second build after the first fails", /stock FFmpeg exited 1/],
+  ["missing-journey", "rejects a partial receipt", /in-house FFmpeg did not produce a complete media-recovery receipt/],
+  ["unexpected-outcome", "rejects an incorrect recovery outcome", /in-house FFmpeg did not produce a complete media-recovery receipt/],
+  ["wrong-encoder", "rejects a receipt from a different encoder", /in-house FFmpeg did not produce a complete media-recovery receipt/],
+  ["expired", "rejects an expired receipt", /in-house FFmpeg did not produce a complete media-recovery receipt/],
+  ["chrome-drift", "rejects a different Chrome version", /Media recovery receipts must agree on the Chrome build/],
+]) {
+  test(`paired MSE recovery ${description}`, linux, t => {
+    const f = fixture(t, "media-recovery");
+    const result = f.run({ scenario });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(f.playerInvocations(), f.expectedInvocations);
+    assert.match(result.stderr, message);
+  });
 }
 
 test("paired FFmpeg launcher rejects a wrong independent pin before starting either executable", linux, t => {
