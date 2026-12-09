@@ -100,6 +100,19 @@ attributed first rendered fragment, leaving the full comparison incomplete.
 The concurrent startup drop can occur on either packager.
 [Hosted stock comparison receipts](https://github.com/forgesworn/relayswarm/actions/runs/48293974194/artifacts/16279813315)
 
+### Five-minute stock reference
+
+On macOS arm64, stock FFmpeg 8.0.1 and Chrome 158.0.8127.108 passed the
+300-second synthetic 720p trial with zero drops, stalls or fatal errors
+across all four viewers. Each role accepted the same 308 objects in both
+rooms. Peer-first fetched 84,606,613 B from origin for the common media,
+down from 104,491,400 B (19.0%). Requests outside that common set totalled
+2,638 B in each room. The saving came from the receiver, whose median live
+lag was 8.86 s in peer-first and 8.89 s in HTTP-only. All first rendered
+fragments were attributed to the same source keyframe. This is a single
+local run of the stock reference.
+[Measured playback source](https://github.com/forgesworn/relayswarm/commit/e9db3f184fad2eeaaaca4d60418b855f11fcfb1b)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s
