@@ -1181,12 +1181,13 @@ function peerPlaybackOptions(originFallbackMs = 300) {
 // segment key is synchronous; all other algorithms and inputs stay native.
 function synchronousFixtureSegmentKey(t) {
   const subtle = globalThis.crypto.subtle, digest = subtle.digest.bind(subtle);
-  const known = Buffer.from(`${base.swarmId}\n/seg.ts`);
+  let known = Buffer.from(`${base.swarmId}\n/seg.ts`);
   t.mock.method(subtle, "digest", (algorithm, input) => {
     if (algorithm !== "SHA-256" || !(input instanceof Uint8Array) || !Buffer.from(input).equals(known)) return digest(algorithm, input);
     const bytes = createHash("sha256").update(input).digest();
     return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   });
+  return pathname => { known = Buffer.from(`${base.swarmId}\n${pathname}`); };
 }
 
 class ServingChannel extends RecordedChannel {
@@ -4452,8 +4453,9 @@ test("two holders that hold every key: aggregate declines never make the unasked
   try {
     const via = f.candidate();
     const both = key => { f.holderChannel.receive(haveFrame(key)); f.siblingChannel.receive(haveFrame(key)); };
-    const run = async () => {
+    const run = async (stageKey) => {
       const segment = f.next(); via.announce(segment.key); await sleep(30); f.touch(); f.siblingChannel.receive(serving()); both(segment.key);
+      stageKey?.(`/${segment.name}.ts`);
       await f.load(segment.name); await sleep(5); both(); return segment;
     };
     await run(); await run();
@@ -4461,8 +4463,12 @@ test("two holders that hold every key: aggregate declines never make the unasked
     // 10 ms of room: even a measured first byte cannot fit, so these loads go to origin unasked.
     f.hls.media = { currentTime: 10, buffered: { length: 1, start: () => 0, end: () => 12.01 } };
     const asked = f.requests.length;
-    for (let i = 0; i < 5; i++) await run();
-    assert.equal(f.counters()["projected-late"], 5); assert.equal(f.requests.length, asked, "no holder was asked");
+    // Keep native key scheduling out of these policy decisions. Calibration above still uses real timing.
+    const stageKey = synchronousFixtureSegmentKey(t);
+    for (let i = 0; i < 5; i++) await run(stageKey);
+    const projectedLate = f.counters()["projected-late"];
+    assert.equal(projectedLate, 5, projectedLate === 5 ? undefined : f.evidence("expected five projected-late decisions"));
+    assert.equal(f.requests.length, asked, "no holder was asked");
     f.hls.media = undefined; f.shift.ms += 10_001; f.touch(); f.siblingChannel.receive(serving());
     assert.equal(f.discovery().heldMiss, 0);
     assert.ok(f.rows().every(row => !row.staleHolders?.length), "neither holder is ever stale");
