@@ -11834,6 +11834,21 @@ test('owned steady warm late NEW observation preserves source completion before 
     holdNewAllocation: true, holdNewUntilBody: true }));
 
 
+const bufferedWorkerSetupTimer = setTimeout;
+async function waitForBufferedWorker(fixture) {
+  // Worker initialisation uses native IPC. Keep the playback clock stopped
+  // until the real init reply arrives, before training or demand starts.
+  const deadline = process.hrtime.bigint() + 5_000_000_000n;
+  for (;;) {
+    const { state, reason } = fixture.swarm.metrics().core.transferWorker;
+    if (state === 'ready') return;
+    const details = `state=${state}, reason=${reason ?? 'none'}`;
+    assert(state === 'waiting-core' || state === 'loading', `transfer worker setup failed (${details})`);
+    assert(process.hrtime.bigint() < deadline, `transfer worker did not become ready within 5s (${details})`);
+    await new Promise(resolve => bufferedWorkerSetupTimer(resolve, 10));
+  }
+}
+
 async function bufferedMixedFixture(t, clock, options = {}) {
   lateRaceKeyClock(t);
   let training = true;
@@ -11844,7 +11859,14 @@ async function bufferedMixedFixture(t, clock, options = {}) {
   f.ctx = { ...multiContext, frag: { ...multiContext.frag, start: 10, duration: .1 } };
   f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1,
     buffered: { length: 0 } };
-  if (options.swarmOptions?.transferWorkerUrl) await clock.advanceUntil(() => f.swarm.metrics().core.transferWorker.state === 'ready', 1000);
+  if (options.swarmOptions?.transferWorkerUrl) {
+    try {
+      await waitForBufferedWorker(f);
+    } catch (error) {
+      await f.close();
+      throw error;
+    }
+  }
   if (options.untrained) f.channels[0].receive(JSON.stringify({ t: 'have', keys: [] }));
   if (!options.skipTraining) sameBytes(await clock.settle(f.load(f.ctx)), f.bytes);
   if (!options.skipTraining) await clock.advance(2);
