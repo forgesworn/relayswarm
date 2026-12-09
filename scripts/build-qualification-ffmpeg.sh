@@ -12,6 +12,7 @@ signer=FCF986EA15E6E293A5644F10B4322F04D67658D8
 image=ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 snapshot=20261208T000000Z
 
+mkdir -p -- "$(dirname -- "$1")"
 mkdir -- "$1"
 build=$(realpath -- "$1")
 mkdir "$build/provenance"
