@@ -31,7 +31,7 @@ absolute movement in the donor median.
 | Encoder | Change in origin bodies for the same accepted media | Change in whole-room origin bodies |
 |---|---:|---:|
 | Ubuntu FFmpeg 6.1.1-3ubuntu5 | 0 B | +26,509,128 B (+6.04%) |
-| Team-built FFmpeg 9.1 | −114,688 B (−0.026%) | +26,394,440 B (+6.01%) |
+| Team-built upstream FFmpeg 9.1 | −114,688 B (−0.026%) | +26,394,440 B (+6.01%) |
 
 In all four pairs the delayed audience fetched two earlier UHD segments
 outside the common accepted set. Together with its different initial HD
@@ -42,6 +42,12 @@ the strict playback and savings verdicts. The comparison accounts for media
 HTTP bodies in a hosted loopback room. Wire traffic, CPU and provider cost
 are outside the measurement.
 
+The delayed audience started at media time 5 s, from 8 s in the baseline
+rooms. It requested the UHD objects starting at 6 s and 8 s before the
+authenticated peer channel opened. The first request had zero peer wait
+budget. The second had a positive budget and no advertised holder. The
+donor never acquired either UHD object in these rooms.
+
 The team build used signed, unpatched FFmpeg 9.1 release source. Its Linux
 executable SHA-256 was
 `27927d95a05d0d343bbbc19b76620745a2822d685e683b6cde87afb6de67db97`.
@@ -50,6 +56,19 @@ include the build recipe, Ubuntu package versions and hashes, and both
 encoders' exact identities. The receipt archive SHA-256 was
 `768fc0cb9c1f9b5e36faee11b74f7f67894d36d102a806cc79775af5560b0148`.
 Historical custom build provenance remains open.
+
+### Sapflow media replay (9 December 2026)
+
+RelaySwarm `aee03a9` replayed the immutable 720p H.264/AAC fMP4 files
+previously captured from Sapflow `b266889` over RTMP and SRT. Chrome
+158.0.8127.108 on macOS arm64 decoded video and audio from both clips in
+every viewer. The participant receiving only media verified 686,891 bytes
+from a peer across four segments of the SRT clip and received zero peer
+bytes for the RTMP clip. Every viewer counted one `waiting` event and
+zero measured stalled milliseconds. All had zero dropped frames and fatal
+errors in the observation window. This was finite replay with one rendition.
+Live Sapflow with a paired audience delay remains unmeasured.
+[Capture manifest](https://github.com/forgesworn/forgesworn.dev/blob/6335ec480ada5cf0e9716654dd53112fa41d5f3c/site/media/demo/manifest.json)
 
 ## Live delivery qualification (8 December 2026)
 
