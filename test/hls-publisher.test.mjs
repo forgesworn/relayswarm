@@ -186,7 +186,7 @@ test("publisher rejects bytes mutated during a successful full-length read", asy
   assert.equal(publisher.getMetrics().inFlight, 0);
 });
 
-test("atomic playlist races retry fresh verified data once, evict old contexts and bound repeated mutation", async (t) => {
+test("playlist races retry fresh verified data, evict old contexts and bound repeated mutation", async (t) => {
   const { open } = await import("node:fs/promises");
   const directory = await fixture(t), path = join(directory, "index.m3u8");
   const publisher = await createHlsPublisher({ mediaDir: directory, manifest: "index.m3u8" });
@@ -204,22 +204,25 @@ test("atomic playlist races retry fresh verified data once, evict old contexts a
       if (mode !== "idle") {
         mutations++;
         if (mode === "once") mode = "idle";
-        // Rename after the old bytes were read and before their stat checks.
+        // Mutate after the old bytes were read and before their stat checks.
         const temporary = join(directory, "replacement.tmp");
         const body = `${replacementBody}\n# replacement ${mutations}\n`;
-        await writeFile(temporary, body);
-        try {
-          await rename(temporary, path);
-        } catch (error) {
-          if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
-          if (!reportedRenameError) {
-            t.diagnostic(`Windows open-playlist replacement returned ${error.code}; testing a real in-place mutation instead.`);
-            reportedRenameError = true;
+        if (mode === "in-place") await writeFile(path, body);
+        else {
+          await writeFile(temporary, body);
+          try {
+            await rename(temporary, path);
+          } catch (error) {
+            if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+            if (!reportedRenameError) {
+              t.diagnostic(`Windows open-playlist replacement returned ${error.code}; testing a real in-place mutation instead.`);
+              reportedRenameError = true;
+            }
+            // Some Windows filesystems reject replacing an open destination.
+            // Still mutate its bytes before verification and exercise the same guard.
+            await writeFile(path, body);
+            await rm(temporary);
           }
-          // Some Windows filesystems reject replacing an open destination.
-          // Still mutate its bytes before verification and exercise the same guard.
-          await writeFile(path, body);
-          await rm(temporary);
         }
       }
     }
@@ -244,17 +247,21 @@ test("atomic playlist races retry fresh verified data once, evict old contexts a
   assert.equal(publisher.getMetrics().commitmentCacheEntries, 1);
   assert.equal(publisher.getMetrics().hashCacheEntries, 1);
 
-  mode = "repeat";
-  const before = publisher.getMetrics(), readsBefore = reads;
-  const rejected = await Promise.allSettled([publisher.media("/media/fresh.ts"), publisher.commitment(freshRange)]);
-  assert.ok(rejected.every((result) => result.status === "rejected" && result.reason.status === 503 && /changed during reading/u.test(result.reason.message)));
-  assert.equal(reads - readsBefore, 2); // Concurrent callers share the same two attempts.
-  assert.equal(publisher.getMetrics().playlistRetries - before.playlistRetries, 1);
-  assert.equal(publisher.getMetrics().changedReads - before.changedReads, 2);
-  assert.equal(publisher.getMetrics().cacheHits, before.cacheHits);
-  assert.equal(publisher.getMetrics().hashReads, before.hashReads);
-  assert.equal(publisher.getMetrics().commitmentsSigned, before.commitmentsSigned);
-  assert.equal(publisher.getMetrics().inFlight, 0);
+  const repeatModes = process.platform === "win32" ? ["in-place"] : ["repeat", "in-place"];
+  for (const repeatMode of repeatModes) {
+    mode = repeatMode;
+    const before = publisher.getMetrics(), readsBefore = reads;
+    const rejected = await Promise.allSettled([publisher.media("/media/fresh.ts"), publisher.commitment(freshRange)]);
+    assert.ok(rejected.every((result) => result.status === "rejected" && result.reason.status === 503 && /changed during reading/u.test(result.reason.message)));
+    const attempts = mode === "in-place" ? 2 : 3;
+    assert.equal(reads - readsBefore, attempts); // Concurrent callers share all attempts.
+    assert.equal(publisher.getMetrics().playlistRetries - before.playlistRetries, attempts - 1);
+    assert.equal(publisher.getMetrics().changedReads - before.changedReads, attempts);
+    assert.equal(publisher.getMetrics().cacheHits, before.cacheHits);
+    assert.equal(publisher.getMetrics().hashReads, before.hashReads);
+    assert.equal(publisher.getMetrics().commitmentsSigned, before.commitmentsSigned);
+    assert.equal(publisher.getMetrics().inFlight, 0);
+  }
   mode = "idle";
   assert.equal((await publisher.commitment(freshRange)).id, event.id); // Fresh successful validation releases the failed refresh.
 

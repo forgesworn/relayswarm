@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rename, readFile, rm } from "node:fs/promises";
+import { mkdtemp, open, writeFile, rename, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -91,6 +91,46 @@ test("HTTP GET and HEAD wait for actual atomic publication and return its author
   assert.equal(Number(headResponse.headers.get("content-length")), Buffer.byteLength(body));
   assert.equal(demo.playlistReloadMetrics().released, 2);
   await until(() => demo.playlistReloadMetrics().watchers === 0);
+});
+
+test("HTTP master survives two atomic rotations of its live rendition", { timeout: 10000, skip: process.platform === "win32" }, async t => {
+  const { directory, url, request } = await fixture(t);
+  const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\nstream.m3u8\n";
+  const rendition = join(directory, "stream.m3u8"), temporary = join(directory, "next.tmp");
+  await writeFile(rendition, playlist(4));
+  await writeFile(join(directory, "index.m3u8"), master);
+  const probe = await open(rendition, "r"), prototype = Object.getPrototypeOf(probe), originalRead = prototype.read;
+  await probe.close();
+
+  let sequence = 4;
+  t.mock.method(prototype, "read", async function (buffer, ...rest) {
+    const result = await originalRead.call(this, buffer, ...rest);
+    if (sequence < 6 && buffer.subarray(0, result.bytesRead).toString() === playlist(sequence)) {
+      await writeFile(temporary, playlist(++sequence));
+      await rename(temporary, rendition);
+    }
+    return result;
+  });
+
+  const [response, head] = await Promise.all([request(url), request(url, { method: "HEAD" })]);
+  const body = await response.text();
+  assert.equal(sequence, 6);
+  assert.equal(response.status, 200, body);
+  assert.equal(body, master);
+  assert.equal(head.status, 200);
+  assert.equal(Number(head.headers.get("content-length")), Buffer.byteLength(master));
+  assert.equal(await head.text(), "");
+  const published = await request(new URL("stream.m3u8", url));
+  assert.equal(published.status, 200);
+  assert.match(await published.text(), /#EXT-X-MEDIA-SEQUENCE:6\n/u);
+  const commitment = new URL("/commitment?path=/media/segment.ts&level=0&sequence=4&cc=0", url);
+  const retired = await request(commitment);
+  assert.equal(retired.status, 404);
+  await retired.arrayBuffer();
+  commitment.searchParams.set("sequence", "6");
+  const current = await request(commitment);
+  assert.equal(current.status, 200);
+  assert.equal(JSON.parse((await current.json()).content).sequence, 6);
 });
 
 test("HTTP blocked capacity preserves byte service, disconnect releases a slot, and shutdown drains watchers", { timeout: 10000 }, async t => {
