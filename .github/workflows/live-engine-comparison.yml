@@ -26,13 +26,17 @@ on:
         description: Compare native Sapflow with three extra seconds of receiver lag on Linux
         type: boolean
         default: false
+      sapflow_startup:
+        description: Compare one and four simultaneous origin-only Sapflow starts on Linux
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -50,7 +54,7 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -118,6 +122,54 @@ jobs:
           node test/sapflow-audience-delay-report.mjs "${receipts[@]}" > artifacts/sapflow-playback/delay-report.json || report=$?
           cat artifacts/sapflow-playback/delay-report.json
           test "$quality" -eq 0 && test "$report" -eq 0
+      - name: Compare one and four simultaneous origin-only starts
+        if: ${{ !cancelled() && steps.sapflow-input.outcome == 'success' && inputs.sapflow_startup }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish"
+                --input "$RUNNER_TEMP/sapflow-playback-input.flv" --chrome /opt/google/chrome/chrome)
+          result=0 comparison=0 index=0
+          receipts=()
+          for pages in 1 4 4 1; do
+            index=$((index + 1))
+            receipt="artifacts/sapflow-playback/startup-$index-$pages.json"
+            receipts+=("$receipt")
+            npm run test:playback:sapflow -- "${args[@]}" --receipt "$receipt" --origin-startup-pages "$pages" || result=$?
+          done
+          node --input-type=module - "${receipts[@]}" > artifacts/sapflow-playback/startup-report.json <<'NODE' || comparison=$?
+          import { readFileSync } from "node:fs";
+          const arms = process.argv.slice(2).map((file, index) => {
+            try {
+              const { startup, ok, liveSequenceStart, rooms } = JSON.parse(readFileSync(file, "utf8"));
+              const viewers = rooms?.[0]?.viewers?.map(viewer => ({ role: viewer.role, firstMediaTime: viewer.firstMediaTime,
+                accepted: viewer.firstAcceptedFragment, rendered: viewer.firstRenderedFragment, droppedFrames: viewer.droppedVideoFrames }));
+              const valid = startup?.concurrentPages === [1, 4, 4, 1][index] && startup.targetSeconds === 8 &&
+                Number.isFinite(startup.startEpochMs) && startup.cutoffEpochMs === startup.startEpochMs + 30_000 &&
+                Number.isSafeInteger(startup.armedSequence) && Number.isSafeInteger(liveSequenceStart) &&
+                rooms?.length === 1 && rooms[0].mode === "off" &&
+                viewers?.length === startup.concurrentPages;
+              return { startup, liveSequenceStart, strictPlayback: ok, valid, viewers };
+            } catch {
+              return { valid: false, unreadable: index + 1 };
+            }
+          });
+          const viewers = arms.flatMap(arm => arm.viewers ?? []);
+          const ready = viewers.every(viewer => ["accepted", "rendered"].every(key =>
+            Number.isSafeInteger(viewer[key]?.sequence) && /^[0-9a-f]{64}$/u.test(viewer[key].sha256)) &&
+            Number.isFinite(viewer.firstMediaTime) && viewer.firstMediaTime === viewer.rendered.mediaTime);
+          const sameObjects = ready && ["accepted", "rendered"].every(key => new Set(viewers.map(viewer =>
+            `${viewer[key].sequence}/${viewer[key].discontinuity ?? viewer[key].cc}/${viewer[key].sha256}`)).size === 1);
+          const times = viewers.map(viewer => viewer.firstMediaTime);
+          const firstMediaSpreadSeconds = ready && times.length ? Math.max(...times) - Math.min(...times) : null;
+          const comparable = arms.length === 4 && arms.every((arm, index) => arm.valid &&
+            arm.liveSequenceStart === arms[0].liveSequenceStart && arm.startup.armedSequence === arms[0].startup.armedSequence &&
+            (!index || arm.startup.startEpochMs >= arms[index - 1].startup.cutoffEpochMs)) &&
+            sameObjects && firstMediaSpreadSeconds <= 1 / 24;
+          console.log(JSON.stringify({ comparable, firstMediaSpreadSeconds, arms }, null, 2));
+          if (!comparable) process.exitCode = 1;
+          NODE
+          cat artifacts/sapflow-playback/startup-report.json
+          test "$result" -eq 0 && test "$comparison" -eq 0
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
