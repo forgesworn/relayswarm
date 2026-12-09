@@ -1,13 +1,13 @@
 import { readFile } from "node:fs/promises";
 
 const intervalMs = 1000;
-const maxSamples = 32;
 const maxGapMs = 1.5 * intervalMs;
 const now = () => performance.timeOrigin + performance.now();
 
 // Linux PSI reports cumulative microseconds with at least one runnable task
 // stalled for CPU. The read bracket bounds the time of the kernel snapshot.
-export function startPlaybackHostCpu({ publicationEpochMs, cutoffEpochMs }) {
+export function startPlaybackHostCpu({ publicationEpochMs, cutoffEpochMs }, { sustained = false } = {}) {
+  const maxSamples = sustained ? 302 : 32;
   const samples = [];
   let pending = false, stopped = false, timer, failure, receipt;
 

@@ -96,9 +96,10 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
       !expectedEnginePlan)) {
     issues.push("The sustained profile requires one or two calibrated 300-second origin and RelaySwarm pairs.");
   }
-  if (adaptiveDelivery && (sustained || !equalPeerEgress || plan.observationMs !== 30_000 || plan.repeats !== 2 ||
+  const adaptiveWindowMs = sustained ? SUSTAINED_LIVE_WINDOW_MS : 30_000;
+  if (adaptiveDelivery && (!equalPeerEgress || plan.observationMs !== adaptiveWindowMs || plan.repeats !== 2 ||
       !expectedEnginePlan || ROLES.some(role => plan.targetLatencySeconds?.[role] !== 8))) {
-    issues.push("Adaptive delivery requires two calibrated 30-second origin and RelaySwarm pairs with 8s targets in both seats.");
+    issues.push(`Adaptive delivery requires two calibrated ${adaptiveWindowMs / 1000}-second origin and RelaySwarm pairs with 8s targets in both seats.`);
   }
   const sizes = matchedMediaCatalogue(media);
   const expectedArms = plan.repeats * engines.length;

@@ -189,10 +189,13 @@ export function summarizeSapflowAdaptiveProbe(fixture, receipts, { bounded = fal
     return off.sameRunner && on.sameRunner && same(off.packagers[packager].identity, on.packagers[packager].identity) &&
       off.packagers[packager].playerEngine === on.packagers[packager].playerEngine && same(offEnvironment, onEnvironment) && same(offProfile, onProfile);
   });
+  const sustained = delivery.off.sustained === true && delivery.on.sustained === true;
+  const observationMs = sustained ? delivery.off.observationMs : 30_000;
   const windows = TREATMENTS.flatMap(treatment => PACKAGERS.flatMap(packager => delivery[treatment].packagers[packager].arms))
     .sort((a, b) => a.publicationEpochMs - b.publicationEpochMs);
   const separateWindows = windows.length === 16 && windows.every((window, index) =>
     Number.isFinite(window.publicationEpochMs) && Number.isFinite(window.cutoffEpochMs) &&
+    window.cutoffEpochMs - window.publicationEpochMs === observationMs &&
     (index === 0 || windows[index - 1].cutoffEpochMs <= window.publicationEpochMs));
   const packagers = Object.fromEntries(PACKAGERS.map(packager => [packager,
     [1, 2].map(trial => comparePair(receipts ?? {}, delivery, packager, trial, bounded))]));
@@ -203,7 +206,8 @@ export function summarizeSapflowAdaptiveProbe(fixture, receipts, { bounded = fal
   const strictPlayback = Object.values(delivery).every(treatment => treatment.strictPlayback);
   const verifiedOriginImprovement = comparable && pairs.every(pair => pair.verifiedOriginImprovement);
   return { v: 1, kind: "relayswarm-sapflow-adaptive-probe", ok: comparable && strictPlayback && verifiedOriginImprovement,
-    ...(bounded && { candidate: "bounded" }), execution, comparable, strictPlayback, verifiedOriginImprovement, packagers, delivery,
+    ...(bounded && { candidate: "bounded" }), ...(sustained && { sustained, observationMs }),
+    execution, comparable, strictPlayback, verifiedOriginImprovement, packagers, delivery,
     scope: "Synthetic adaptive playback with a 10 Mbit/s donor peer-link cap. HTTP counts response bodies; peer payload is reported separately. Wire and provider cost are unassessed." };
 }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { summarizeSapflowAdaptiveDelivery } from "./sapflow-adaptive-delay-report.mjs";
+import { summarizeSapflowAdaptiveProbe } from "./sapflow-adaptive-probe-report.mjs";
 import { fixtureDigest } from "./support/prepare-live-boundary-packagers.mjs";
 
 const PACKAGERS = ["sapflow", "ffmpeg"];
@@ -10,11 +11,12 @@ const digest = char => char.repeat(64);
 const chrome = "159.0.8154.58";
 const chromeSha = digest("d");
 
-function fixture() {
-  const snapshotSegments = 31, firstSequence = 7, masterSha256 = digest("f");
+function fixture({ sustained = false } = {}) {
+  const sourceSeconds = sustained ? 320 : 64;
+  const snapshotSegments = sourceSeconds / 2 - 1, firstSequence = 7, masterSha256 = digest("f");
   const inputs = LADDER.map(([width, height], index) => ({ name: index === 0 ? "hd" : "uhd", width, height,
     sha256: digest(index === 0 ? "c" : "b"), audioSha256: digest("a"),
-    keyframes: Array.from({ length: 32 }, () => ({ sha256: digest("e") })) }));
+    keyframes: Array.from({ length: sourceSeconds / 2 }, () => ({ sha256: digest("e") })) }));
   const publications = Object.fromEntries(PACKAGERS.map(packager => [packager, inputs.map(({ name, keyframes }) => ({
     name, initFile: "init.mp4", initBytes: 100, initSha256: digest("a"), playlistSha256: digest("b"),
     segments: Array.from({ length: snapshotSegments }, (_, index) => ({ sequence: firstSequence + index,
@@ -22,7 +24,7 @@ function fixture() {
       keyframeSha256: keyframes[index].sha256 })),
   }))]));
   const fixtureSha256ByPackager = Object.fromEntries(PACKAGERS.map(packager => [packager, fixtureDigest(masterSha256, publications[packager])]));
-  return { version: 1, profile: "adaptive-audience", segmentSeconds: 2, firstSequence, snapshotSegments, masterSha256,
+  return { version: 1, profile: "adaptive-audience", segmentSeconds: 2, frameRate: 30, sourceSeconds, firstSequence, snapshotSegments, masterSha256,
     inputs, publications, fixtureSha256ByPackager,
     tools: Object.fromEntries(["sapflow", "rtmp-publish", "ffmpeg", "ffprobe"].map((tool, i) => [tool, { sha256: digest(String(i)) }])) };
 }
@@ -45,10 +47,11 @@ function egress(start, cutoff, peer) {
   };
 }
 
-function trialRow(engine, trial, start) {
-  const peer = engine === "relayswarm", cutoffEpochMs = start + 30_000;
-  const timeline = Array.from({ length: 15 }, (_, index) => ({ atEpochMs: start + index * 2000, driftMs: 0,
+function trialRow(engine, trial, start, observationMs, totalSegments) {
+  const peer = engine === "relayswarm", cutoffEpochMs = start + observationMs;
+  const timeline = Array.from({ length: observationMs / 2000 }, (_, index) => ({ atEpochMs: start + index * 2000, driftMs: 0,
     publishedSegments: 8 + index, firstSequence: Math.max(7, index + 3), lastSequence: 14 + index }));
+  const uhdId = totalSegments + 3;
   const visibility = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
   const viewers = ROLES.map(role => {
     const donor = role === "donor", serving = peer && donor;
@@ -60,42 +63,48 @@ function trialRow(engine, trial, start) {
       warmAheadEnabled: false, steadyPeerWindow: false, targetLatencyMs: 8000,
       firstFrameMs: 200, firstFrameEpochMs: start + 200, captureEpochMs: cutoffEpochMs,
       visibility: { atClick: visibility, atCapture: visibility }, visibleThroughout: true,
-      fourKWindow: { horizonMs: 30_000, coveredMs: 30_000, fourKMs: 28_000 },
+      fourKWindow: { horizonMs: observationMs, coveredMs: observationMs, fourKMs: observationMs - 2000 },
       droppedFrames: 0, stalls: 0, stalledMs: 0, fatalErrors: 0,
-      liveLagSamples: Array.from({ length: 30 }, (_, index) => ({ atEpochMs: start + 200 + index * 1000, latencyMs: 8000 })),
+      liveLagSamples: Array.from({ length: observationMs / 1000 }, (_, index) => ({ atEpochMs: start + 200 + index * 1000, latencyMs: 8000 })),
       observationQuality: { lastFrameEpochMs: cutoffEpochMs - 20, lastDroppedFrames: 0, terminalDroppedFrames: 0, cutoffUncertainDrops: 0,
         positiveAudio: true, inViewportThroughout: true, nativeErrors: 0 },
       acquisitionHorizon: { mounts: 1, initial: { ...configuration }, terminal: { ...configuration }, dropped: 0, ladder: LADDER,
-        loads: [0, 1].map(level => ({ level, sequence: 7 + level, discontinuity: 0, autoLevelEnabled: true,
-          atEpochMs: start + 100 + level * 1000 })) },
+        loads: Array.from({ length: observationMs === 300_000 ? 150 : 2 }, (_, index) => ({
+          level: Number(index > 0), sequence: 7 + index, discontinuity: 0, autoLevelEnabled: true,
+          atEpochMs: start + 100 + index * 2000 })) },
     };
   });
   const roomHttp = { viewers: ROLES.map(role => {
     const fragmentBody = peer && role === "audience" ? 7_000 : 8_000;
     return { role, originBodyBytes: 100 + 2000 + fragmentBody, originIncompleteBytes: 0, originRequests: 3,
-      matchedMedia: { accepted: [[1, 2_000], [34, 8_000]], acceptedBefore: 2, acceptedAfter: 2,
-        http: [[0, 100, 1], [1, 2_000, 1], [34, fragmentBody, 1]] } };
+      matchedMedia: { accepted: [[1, 2_000], [uhdId, 8_000]], acceptedBefore: 2, acceptedAfter: 2,
+        http: [[0, 100, 1], [1, 2_000, 1], [uhdId, fragmentBody, 1]] } };
   }) };
   return { trial, engine, cutoffEpochMs, delaySeconds: 0, failures: [], viewers, roomHttp, egress: egress(start, cutoffEpochMs, peer),
-    publication: { publicationEpochMs: start, publishedSegments: 22, segmentMs: 2000, timeline, error: null, exhausted: false } };
+    publication: { publicationEpochMs: start, publishedSegments: timeline.at(-1).publishedSegments, totalSegments,
+      segmentMs: 2000, timeline, error: null, exhausted: false } };
 }
 
-function receipts(source) {
+function receipts(source, { sustained = false, epoch = 1_000_000 } = {}) {
+  const observationMs = sustained ? 300_000 : 30_000;
+  const stride = observationMs + 10_000;
   return Object.fromEntries(PACKAGERS.map((packager, index) => {
     const sha256 = source.fixtureSha256ByPackager[packager];
     const objects = source.publications[packager].flatMap((row, level) => [[level, null, row.initBytes],
       ...row.segments.map(({ sequence, bytes }) => [level, sequence, bytes])]);
-    const start = 1_000_000 + index * 200_000;
+    const start = epoch + index * 5 * stride;
     return [packager, { v: 1, kind: "relayswarm-live-engine-comparison", source: { commit: "a".repeat(40), dirty: false },
       environment: { platform: "linux", kernel: "fixture", arch: "x64", browser: "headless Chromium", browserVersion: chrome,
         chromeSha256: chromeSha },
-      finishedAt: new Date(start + 180_000).toISOString(), playbackPackager: { name: packager, fixtureSha256: sha256 },
+      finishedAt: new Date(start + 4 * stride).toISOString(), playbackPackager: { name: packager, fixtureSha256: sha256 },
       media: { sha256, objects, kind: "live", container: "fmp4", segmentSeconds: 2, packager,
+        durationSeconds: source.snapshotSegments * 2, frameRate: 30,
         packagerBinarySha256: source.tools[packager].sha256, encoderBinarySha256: source.tools.ffmpeg.sha256 },
-      plan: { repeats: 2, observationMs: 30_000, adaptiveDelivery: true, profile: "equal-peer-egress", warmAhead: false,
+      plan: { repeats: 2, observationMs, adaptiveDelivery: true, ...(sustained && { sustained }), profile: "equal-peer-egress", warmAhead: false,
         originMedia: "unpaced", engines: ["origin", "relayswarm"], targetLatencySeconds: { donor: 8, audience: 8 },
         audienceForwardBufferSeconds: [6, 6], donorUploadBytesPerSecond: 1_250_000, packagerOrigin: packager },
-      failures: [], trials: ["origin", "relayswarm", "relayswarm", "origin"].map((engine, i) => trialRow(engine, 1 + Math.floor(i / 2), start + i * 40_000)),
+      failures: [], trials: ["origin", "relayswarm", "relayswarm", "origin"].map((engine, i) =>
+        trialRow(engine, 1 + Math.floor(i / 2), start + i * stride, observationMs, source.snapshotSegments)),
     }];
   }));
 }
@@ -146,4 +155,96 @@ test("adaptive delivery retains measurable savings when playback fails the zero-
   assert.equal(score.comparable, true);
   assert.equal(score.strictPlayback, false);
   assert.equal(score.verifiedOriginReduction, true);
+});
+
+test("sustained adaptive delivery scores two reversed five-minute pairs on the full fixture for each packager", () => {
+  const source = fixture({ sustained: true }), arms = receipts(source, { sustained: true });
+  const score = summarizeSapflowAdaptiveDelivery(source, arms);
+  assert.equal(score.ok, true, JSON.stringify(score.packagers.sapflow.issues));
+  assert.equal(score.sustained, true);
+  assert.equal(score.observationMs, 300_000);
+  for (const packager of Object.values(score.packagers)) {
+    assert.equal(packager.scored.execution.completeArms, 4);
+    assert.equal(packager.scored.sustainedOutcome, "pass");
+    assert.equal(packager.scored.adaptiveDeliveryOutcome, "pass");
+    assert.equal(packager.arms[0].adaptive[0].loadsByRendition[1].requests, 149);
+  }
+});
+
+test("sustained adaptive delivery withholds promotion for incorrect horizons, gaps, or source", () => {
+  for (const mutate of [
+    ({ arms }) => { delete arms.sapflow.plan.sustained; },
+    ({ arms }) => { arms.sapflow.plan.observationMs = 30_000; },
+    ({ arms }) => { arms.sapflow.trials[0].cutoffEpochMs -= 1; },
+    ({ arms }) => { arms.sapflow.trials[0].viewers[1].liveLagSamples.splice(150, 1); },
+    ({ arms }) => { arms.sapflow.trials[0].publication.timeline.splice(75, 1); },
+    ({ arms }) => { arms.sapflow.trials[0].publication.totalSegments = 31; },
+    ({ arms }) => { arms.sapflow.trials[0].viewers[1].acquisitionHorizon.dropped = 1; },
+    ({ arms }) => { arms.sapflow.media.durationSeconds = 64; },
+    ({ source }) => { source.sourceSeconds = 64; },
+    ({ source }) => { source.inputs[1].keyframes.pop(); },
+    ({ source }) => { source.publications.sapflow[1].segments[75].sha256 = digest("e"); },
+  ]) {
+    const source = fixture({ sustained: true }), arms = receipts(source, { sustained: true });
+    mutate({ source, arms });
+    const score = summarizeSapflowAdaptiveDelivery(source, arms);
+    assert.equal(score.ok, false, mutate.toString());
+    assert.equal(score.comparable, false, mutate.toString());
+  }
+});
+
+test("short and sustained adaptive acquisition witnesses retain their separate trace limits", () => {
+  for (const [sustained, limit] of [[false, 96], [true, 384]]) {
+    const source = fixture({ sustained }), arms = receipts(source, { sustained });
+    const horizon = arms.sapflow.trials[0].viewers[1].acquisitionHorizon;
+    horizon.loads = Array.from({ length: limit }, () => ({ ...horizon.loads[0] }));
+    assert.equal(summarizeSapflowAdaptiveDelivery(source, arms).comparable, true);
+    horizon.loads.push({ ...horizon.loads[0] });
+    assert.equal(summarizeSapflowAdaptiveDelivery(source, arms).comparable, false);
+  }
+});
+
+function boundedCampaign(source) {
+  const off = receipts(source, { sustained: true }), on = receipts(source, { sustained: true, epoch: 5_000_000 });
+  for (const [setting, packagers] of [["off", off], ["bounded", on]]) {
+    for (const receipt of Object.values(packagers)) {
+      receipt.plan.measuredAdaptiveProbe = setting;
+      for (const row of receipt.trials) {
+        const peer = row.engine === "relayswarm";
+        for (const viewer of row.viewers) {
+          const active = setting === "bounded" && peer && viewer.role === "audience";
+          viewer.adaptiveProbeConfigured = active;
+          viewer.adaptivePeerWindowConfigured = active;
+          if (peer) viewer.swarmTrace = { v: 1, capacity: 8192, dropped: 0, epochAtBaseMs: row.publication.publicationEpochMs, rows: [] };
+          if (!active) continue;
+          viewer.verifiedPeerBytes += 1000;
+          const http = row.roomHttp.viewers.find(viewer => viewer.role === "audience");
+          http.originBodyBytes -= 1000;
+          http.matchedMedia.http.at(-1)[1] -= 1000;
+          viewer.swarmTrace.rows = [
+            { k: "load", load: 1, at: 1000, sn: 8, level: 1, cc: 0, budgetGeometry: { durationMs: 2000 }, limitMs: 1500 },
+            { k: "xfer", op: "start", load: 1, at: 1001, deadline: 1800, size: 8000, pieceSize: 1000, pieces: 8,
+              qualificationAdaptivePeerWindowMs: 800, out: { finished: false,
+                c: [{ t: "request", peer: 1, p: [0, 1] }, { t: "origin", p: [1, 8] }] } },
+            { k: "xfer", op: "delivered", load: 1, at: 1300, source: 1, p: [0, 1], bytes: 1000, out: { c: [] } },
+          ];
+        }
+      }
+    }
+  }
+  return { off, on };
+}
+
+test("bounded sustained adaptive comparison requires all sixteen five-minute windows", () => {
+  const source = fixture({ sustained: true }), campaign = boundedCampaign(source);
+  const score = summarizeSapflowAdaptiveProbe(source, campaign, { bounded: true });
+  assert.equal(score.execution.ok, true, JSON.stringify(score.execution));
+  assert.equal(score.ok, true);
+  assert.equal(score.sustained, true);
+  assert.equal(score.observationMs, 300_000);
+  assert.equal(score.packagers.ffmpeg[1].completedBoundedRange, true);
+  campaign.on.ffmpeg.trials[3].cutoffEpochMs -= 1;
+  const incomplete = summarizeSapflowAdaptiveProbe(source, campaign, { bounded: true });
+  assert.equal(incomplete.execution.separateWindows, false);
+  assert.equal(incomplete.ok, false);
 });

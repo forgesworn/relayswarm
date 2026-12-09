@@ -1,7 +1,7 @@
 // Serialised by Playwright and called by the existing qualification-only hook
 // before hls.js loads its source. Preserve stock ABR and the loader.
-export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDropSegments, startupProbe }) {
-  const limit = 96, loads = [], emergencyAborts = [];
+export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDropSegments, startupProbe, sustained = false }) {
+  const limit = sustained ? 384 : 96, loads = [], emergencyAborts = [];
   let player, initial, startupProbeConfig = null, mounts = 0, dropped = 0, fatalErrors = 0;
   const appendLimit = 384, rangeLimit = 16, rows = [];
   let dropBounds, omitted = 0, detached = false;

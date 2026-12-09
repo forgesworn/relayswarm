@@ -34,10 +34,10 @@ function encodeHls(rendition, durationSeconds) {
 }
 
 // A seekable intermediate supplies codec configuration before FLV media tags.
-export function encodeUhdPlaybackQualificationMp4({ ffmpegPath, output, durationSeconds, maxBytes, signal }) {
+export function encodeUhdPlaybackQualificationMp4({ ffmpegPath, output, durationSeconds, maxBytes, signal, timeout = 180_000 }) {
   const uhd = renditions.find(({ name }) => name === "uhd");
   return run(ffmpegPath, [...encode(uhd, durationSeconds), "-nostdin", "-n",
-    "-fs", String(maxBytes), "-f", "mp4", output], { signal, timeout: 180_000 });
+    "-fs", String(maxBytes), "-f", "mp4", output], { signal, timeout });
 }
 
 export function fixturePlaylistSegments(playlist) {

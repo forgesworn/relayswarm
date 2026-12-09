@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { constants, createReadStream } from "node:fs";
+import { constants, createReadStream, createWriteStream } from "node:fs";
 import { access, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -17,9 +18,8 @@ const packagerFirstSequence = 7, framesPerSegment = frameRate * segmentSeconds;
 const adaptiveSnapshot = { firstSequence: packagerFirstSequence, snapshotSegments: 8 };
 // Open on the same source GOP as the donor in the hosted live UHD trials.
 const uhdSnapshot = { firstSequence: 11, snapshotSegments: 12 };
-// The closing GOP of the pinned 64-second FLV publishes the 31st full segment.
-const audienceSnapshot = { firstSequence: packagerFirstSequence, snapshotSegments: 31 };
-const audienceSeconds = 64;
+const audienceSeconds = 64, sustainedAudienceSeconds = 320;
+const movingWindowSegments = 12;
 const audienceLevels = [
   { name: "hd", width: 1280, height: 720 },
   { name: "uhd", width: 3840, height: 2160 },
@@ -32,6 +32,12 @@ const filePattern = /^[a-f0-9]{12}_(?:init\d*|seg\d+)\.mp4$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const packagers = ["sapflow", "ffmpeg"];
 const masterName = "master.m3u8";
+
+function audienceSnapshot(sourceSeconds) {
+  assert.ok(sourceSeconds === audienceSeconds || sourceSeconds === sustainedAudienceSeconds, "Invalid live-audience source duration");
+  // The final GOP publishes the preceding complete segment before the sender ends.
+  return { firstSequence: packagerFirstSequence, snapshotSegments: sourceSeconds / segmentSeconds - 1 };
+}
 
 async function fileHash(path, signal) {
   const digest = createHash("sha256");
@@ -121,22 +127,23 @@ async function inspectUhdInput(path, expectedHash, probe, signal) {
   return { name: "uhd", path, sha256, width: video.width, height: video.height, keyframes, seconds: packets.length / frameRate };
 }
 
-async function inspectAudienceInput(level, path, ffprobe, signal) {
+async function inspectAudienceInput(level, path, ffprobe, sourceSeconds, signal) {
   const { size } = await stat(path);
-  assert.ok(size > 0 && size < (level.name === "uhd" ? 240 : 32) * MiB, "Audience FLV is outside the fixture byte limit");
+  const scale = sourceSeconds / audienceSeconds;
+  assert.ok(size > 0 && size < scale * (level.name === "uhd" ? 240 : 32) * MiB, "Audience FLV is outside the fixture byte limit");
   const { stdout } = await run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-show_packets", "-show_data_hash", "sha256",
     "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,width,height,sample_rate:packet=stream_index,flags,dts_time,pts_time,data_hash,size",
-    "-of", "json", path], { signal, timeout: 20_000, maxBuffer: 4 * MiB });
+    "-of", "json", path], { signal, timeout: 20_000 * scale, maxBuffer: 4 * MiB * scale });
   const { format, streams, packets } = JSON.parse(stdout);
   const video = streams.find(stream => stream.codec_type === "video");
   const audio = streams.find(stream => stream.codec_type === "audio");
-  assert.ok(format.format_name === "flv" && Math.abs(Number(format.duration) - audienceSeconds) < 0.15 &&
+  assert.ok(format.format_name === "flv" && Math.abs(Number(format.duration) - sourceSeconds) < 0.15 &&
     streams.length === 2 && video?.codec_name === "h264" && video.width === level.width && video.height === level.height &&
     audio?.codec_name === "aac" && audio.sample_rate === "48000", `Unexpected ${level.name} audience FLV`);
   const videoPackets = packets.filter(packet => packet.stream_index === video.index);
   const audioPackets = packets.filter(packet => packet.stream_index === audio.index);
-  assert.equal(videoPackets.length, audienceSeconds * frameRate);
-  assert.ok(Math.abs(audioPackets.length - audienceSeconds * 48_000 / 1024) <= 3, "Incomplete audience AAC packet inventory");
+  assert.equal(videoPackets.length, sourceSeconds * frameRate);
+  assert.ok(Math.abs(audioPackets.length - sourceSeconds * 48_000 / 1024) <= 3, "Incomplete audience AAC packet inventory");
   assert.ok(packets.every(packet => Number(packet.size) > 0 && Number(packet.size) < 4 * MiB), "Oversized audience FLV packet");
   const epoch = Number(videoPackets[0].dts_time);
   assert.ok(epoch >= 0 && epoch < 0.1, "Unexpected source video epoch");
@@ -155,9 +162,10 @@ async function inspectAudienceInput(level, path, ffprobe, signal) {
     audioSha256: hash(audioPackets.map(packetHash).join("\n")), audioTimeline: audioPackets.map(packet => packet.dts_time) };
 }
 
-async function audienceInputs(path, expectedHash, tools, scratch, signal) {
+async function audienceInputs(path, expectedHash, tools, scratch, sourceSeconds, signal) {
   assert.match(expectedHash, /^[a-f0-9]{64}$/u, "Expected the prepared UHD source SHA-256");
-  const uhd = await inspectAudienceInput(audienceLevels[1], await realpath(path), tools.ffprobe.path, signal);
+  const scale = sourceSeconds / audienceSeconds;
+  const uhd = await inspectAudienceInput(audienceLevels[1], await realpath(path), tools.ffprobe.path, sourceSeconds, signal);
   assert.equal(uhd.sha256, expectedHash, "The prepared UHD source changed");
   const hdPath = join(scratch, "hd.flv");
   await run(tools.ffmpeg.path, ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-copyts", "-i", uhd.path,
@@ -165,8 +173,8 @@ async function audienceInputs(path, expectedHash, tools, scratch, signal) {
     "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
     "-b:v", "3000k", "-minrate", "3000k", "-maxrate", "3000k", "-bufsize", "6000k", "-x264-params", "nal-hrd=cbr",
     "-g", String(framesPerSegment), "-sc_threshold", "0", "-bf", "0", "-c:a", "copy", "-map_metadata", "-1",
-    "-fs", String(32 * MiB), "-flvflags", "no_sequence_end", "-f", "flv", hdPath], { signal, timeout: 120_000 });
-  const hd = await inspectAudienceInput(audienceLevels[0], hdPath, tools.ffprobe.path, signal);
+    "-fs", String(32 * MiB * scale), "-flvflags", "no_sequence_end", "-f", "flv", hdPath], { signal, timeout: 120_000 * scale });
+  const hd = await inspectAudienceInput(audienceLevels[0], hdPath, tools.ffprobe.path, sourceSeconds, signal);
   assert.equal(hd.audioSha256, uhd.audioSha256, "The audience rungs need identical encoded AAC");
   assert.deepEqual(hd.audioTimeline, uhd.audioTimeline, "The audience rungs need the same AAC timeline");
   assert.deepEqual(hd.keyframes.map(frame => frame.dtsSeconds), uhd.keyframes.map(frame => frame.dtsSeconds),
@@ -189,7 +197,9 @@ function child(program, args, env) {
     subprocess.once("close", (code, signal) => { exit ??= String(code ?? signal); done(); });
   });
   return {
-    check() { assert.equal(exit, undefined, `${program} exited (${exit}): ${stderr}`); },
+    check(allowCleanExit = false) {
+      if (!allowCleanExit || exit !== "0") assert.equal(exit, undefined, `${program} exited (${exit}): ${stderr}`);
+    },
     async close() {
       if (subprocess.exitCode !== null || subprocess.signalCode !== null) return closed;
       subprocess.kill("SIGTERM");
@@ -239,16 +249,36 @@ async function waitForSapflow(process, ports, signal) {
   }
 }
 
-async function localRead(path, limit) {
+export async function spoolAsset(source, path, limit, signal) {
+  const digest = createHash("sha256");
+  let size = 0;
+  await pipeline(source, async function* (body) {
+    for await (const bytes of body) {
+      size += bytes.length;
+      assert.ok(size <= limit, "Spooled asset exceeds the publication byte limit");
+      digest.update(bytes);
+      yield bytes;
+    }
+  }, createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal });
+  assert.ok(size > 0, "Empty publication asset");
+  return { size, sha256: digest.digest("hex") };
+}
+
+async function localRead(path, limit, destination, signal) {
   const info = await stat(path).catch(error => { if (error.code !== "ENOENT") throw error; });
   if (!info) return null;
   assert.ok(info.isFile() && info.size > 0 && info.size <= limit, "File is outside the publication bounds");
+  if (destination) {
+    const asset = await spoolAsset(createReadStream(path, { signal }), destination, limit, signal);
+    assert.equal(asset.size, info.size, "Published file changed during capture");
+    return asset;
+  }
   const bytes = await readFile(path);
   assert.ok(bytes.length > 0 && bytes.length <= limit, "File is outside the publication bounds");
   return bytes;
 }
 
-async function httpRead(base, name, limit, signal) {
+async function httpRead(base, name, limit, signal, destination) {
   const response = await fetch(new URL(name, base), { redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(1800)]) })
     .catch(error => {
       // Before the first completed segment Sapflow may park a playlist read.
@@ -256,6 +286,7 @@ async function httpRead(base, name, limit, signal) {
     });
   if (!response || response.status === 404) { await response?.body?.cancel(); return null; }
   assert.equal(response.status, 200, `Unexpected upstream status for ${name}`);
+  if (destination) return spoolAsset(response.body, destination, limit, signal);
   const chunks = [];
   let size = 0;
   for await (const bytes of response.body) {
@@ -267,7 +298,7 @@ async function httpRead(base, name, limit, signal) {
   return Buffer.concat(chunks, size);
 }
 
-async function captureRendition(read, level, expectedTarget, { firstSequence, snapshotSegments }, signal) {
+export async function captureRendition(read, level, expectedTarget, { firstSequence, snapshotSegments }, signal, spool) {
   const text = (await read("stream.m3u8", 65_536))?.toString();
   if (!text) return null;
   assert.doesNotMatch(text, /#EXT-X-(?:ENDLIST|PART|SKIP|START|KEY|BYTERANGE|PRELOAD-HINT|RENDITION-REPORT|SERVER-CONTROL)\b/u);
@@ -275,11 +306,15 @@ async function captureRendition(read, level, expectedTarget, { firstSequence, sn
   const { records } = parseHlsMedia(text, playlistPath, 0);
   const durations = [...text.matchAll(/^#EXTINF:(\d+(?:\.\d+)?),[^\r\n]*\r?$/gmu)].map(match => Number(match[1]));
   assert.equal(records.length, durations.length, "Ambiguous segment duration geometry");
-  const first = records.findIndex(record => record.sequence === firstSequence);
-  if (first < 0 || records.length - first < snapshotSegments) return null;
+  const captured = spool?.segments.length ?? 0, nextSequence = firstSequence + captured;
+  const first = records.findIndex(record => record.sequence === nextSequence);
+  if (first < 0 || (!spool && records.length - first < snapshotSegments)) {
+    if (spool) assert.ok(nextSequence > records.at(-1).sequence, `The ${level.name} publication passed uncaptured sequence ${nextSequence}`);
+    return null;
+  }
   const sourceTargetDuration = Number(/^#EXT-X-TARGETDURATION:(\d+)\r?$/mu.exec(text)?.[1]);
   assert.equal(sourceTargetDuration, expectedTarget, "Unexpected packager target duration");
-  const selected = records.slice(first, first + snapshotSegments);
+  const selected = records.slice(first, first + snapshotSegments - captured);
   const asset = path => {
     const name = path.slice(playlistPath.length - "index.m3u8".length);
     assert.ok(path === `/media/${level.name}/${name}` && filePattern.test(name), "Unexpected publication asset path");
@@ -287,29 +322,41 @@ async function captureRendition(read, level, expectedTarget, { firstSequence, sn
   };
   const initFile = asset(selected[0].map?.path ?? "");
   assert.match(initFile, /_init\d*\.mp4$/u);
-  const init = await read(initFile, MiB);
+  if (spool?.initFile !== undefined) assert.equal(initFile, spool.initFile, "The published initialisation changed during capture");
+  const init = spool?.init ?? await read(initFile, MiB, spool && join(spool.directory, initFile));
   assert.ok(init, "The rendition playlist references a missing initialisation");
-  const segments = [];
+  if (spool) Object.assign(spool, { init, initFile });
+  const segments = spool?.segments ?? [];
   for (const [index, record] of selected.entries()) {
     signal.throwIfAborted();
     const duration = durations[first + index];
-    assert.ok(record.sequence === firstSequence + index && record.discontinuity === 0 && record.part === null &&
+    assert.ok(record.sequence === nextSequence + index && record.discontinuity === 0 && record.part === null &&
       record.rangeStart === null && record.rangeEnd === null && !record.encryption && asset(record.map?.path ?? "") === initFile &&
       Math.abs(duration - segmentSeconds) < 0.08, "Unexpected fragment timeline or geometry");
     const name = asset(record.path);
     assert.match(name, /_seg\d+\.mp4$/u);
-    const bytes = await read(name, level.width === 3840 ? 8 * MiB : 4 * MiB);
-    assert.ok(bytes, "The rendition playlist references a missing fragment");
-    segments.push({ name, bytes, duration, sequence: record.sequence });
+    const data = await read(name, level.width === 3840 ? 8 * MiB : 4 * MiB, spool && join(spool.directory, name));
+    assert.ok(data, "The rendition playlist references a missing fragment");
+    segments.push({ name, ...(spool ? { file: data } : { bytes: data }), duration, sequence: record.sequence });
   }
+  if (segments.length < snapshotSegments) return null;
   assert.equal(new Set(segments.map(segment => segment.name)).size, segments.length);
-  return { input: level, init, initFile, segments, sourceTargetDuration };
+  return { input: level, init, initFile, segments, sourceTargetDuration, ...(spool && { directory: spool.directory }) };
 }
 
-async function capture(packager, tools, inputs, scratch, snapshot, signal) {
+async function capture(packager, tools, inputs, scratch, snapshot, signal, spoolDirectory) {
   const processes = [], publication = new Map();
   const env = { PATH: process.env.PATH, TMPDIR: scratch };
-  const retainedSegments = String(Math.max(24, snapshot.snapshotSegments + 1));
+  const retainedSegments = String(spoolDirectory ? movingWindowSegments : Math.max(24, snapshot.snapshotSegments + 1));
+  const spools = new Map();
+  if (spoolDirectory) {
+    await mkdir(spoolDirectory);
+    for (const input of inputs) {
+      const directory = join(spoolDirectory, input.name);
+      await mkdir(directory);
+      spools.set(input, { directory, segments: [] });
+    }
+  }
   const start = (program, args, options) => processes.push(child(program, args, options));
   try {
     if (packager === "sapflow") {
@@ -322,18 +369,19 @@ async function capture(packager, tools, inputs, scratch, snapshot, signal) {
       await waitForSapflow(processes[0], [httpPort, rtmpPort], signal);
       for (const input of inputs) {
         const stream = `event-live-boundary-${input.name}`, upstream = new URL(`http://127.0.0.1:${httpPort}/live/${stream}/`);
-        publication.set(input, (name, limit) => httpRead(upstream, name, limit, signal));
+        publication.set(input, (name, limit, destination) => httpRead(upstream, name, limit, signal, destination));
         start(tools["rtmp-publish"].path, [address, "live", stream, input.path], options);
       }
     } else {
       for (const input of inputs) {
         const directory = join(scratch, `ffmpeg-${input.name}`);
         await mkdir(directory);
-        publication.set(input, (name, limit) => localRead(join(directory, name), limit));
+        publication.set(input, (name, limit, destination) => localRead(join(directory, name), limit, destination, signal));
         start(tools.ffmpeg.path, ["-nostdin", "-hide_banner", "-loglevel", "error", "-readrate", "1", "-copyts", "-i", input.path,
           "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "hls", "-hls_time", String(segmentSeconds),
           "-hls_segment_type", "fmp4", "-hls_list_size", retainedSegments, "-start_number", String(packagerFirstSequence),
-          "-hls_fmp4_init_filename", "000000000000_init.mp4", "-hls_flags", "independent_segments+temp_file+omit_endlist",
+          "-hls_fmp4_init_filename", "000000000000_init.mp4", "-hls_flags",
+          "independent_segments+temp_file+omit_endlist" + (spoolDirectory ? "+delete_segments" : ""),
           "-hls_segment_filename", join(directory, "000000000000_seg%d.mp4"), join(directory, "stream.m3u8")], env);
       }
     }
@@ -342,11 +390,11 @@ async function capture(packager, tools, inputs, scratch, snapshot, signal) {
     const output = new Map();
     while (output.size < inputs.length) {
       signal.throwIfAborted();
-      for (const process of processes) process.check();
+      for (const [index, process] of processes.entries()) process.check(Boolean(spoolDirectory) && (packager === "ffmpeg" || index > 0));
       for (const [input, read] of publication) {
         if (output.has(input)) continue;
         // Sapflow adds one second of target duration headroom to the initial GOP.
-        const rendition = await captureRendition(read, input, packager === "sapflow" ? 3 : 2, snapshot, signal);
+        const rendition = await captureRendition(read, input, packager === "sapflow" ? 3 : 2, snapshot, signal, spools.get(input));
         if (rendition) output.set(input, rendition);
       }
       assert.ok(performance.now() < deadline, `${packager} did not publish the bounded aligned window`);
@@ -358,14 +406,24 @@ async function capture(packager, tools, inputs, scratch, snapshot, signal) {
   }
 }
 
-function verifySegments(arm, probe, signal) {
-  for (const { input, init, segments } of arm) {
+async function readSpooledAsset(directory, name, { size, sha256 }, signal) {
+  const path = join(directory, name);
+  await checkedFile(path, size, { size });
+  const bytes = await readFile(path, { signal });
+  assert.ok(bytes.length === size && hash(bytes) === sha256, "Spooled publication asset changed after capture");
+  return bytes;
+}
+
+async function verifySegments(arm, probe, signal) {
+  for (const { input, init, initFile, segments, directory } of arm) {
+    const initialisation = directory ? await readSpooledAsset(directory, initFile, init, signal) : init;
     let elapsed = 0, epoch;
     for (const segment of segments) {
       signal.throwIfAborted();
+      const bytes = directory ? await readSpooledAsset(directory, segment.name, segment.file, signal) : segment.bytes;
       const stdout = execFileSync(probe, ["-v", "error", "-select_streams", "v:0", "-show_packets", "-show_data_hash", "sha256",
         "-show_entries", "packet=flags,dts_time,pts_time,data_hash", "-of", "json", "pipe:0"],
-      { input: Buffer.concat([init, segment.bytes]), encoding: "utf8", timeout: 5000, maxBuffer: MiB });
+      { input: Buffer.concat([initialisation, bytes]), encoding: "utf8", timeout: 5000, maxBuffer: MiB });
       const { packets } = JSON.parse(stdout), first = packets?.[0];
       assert.ok(first?.flags.includes("K"), "A packaged fragment must start on a video key packet");
       assert.equal(packets.length, framesPerSegment, "A packaged fragment must cover one complete source GOP");
@@ -397,20 +455,23 @@ function mediaPlaylist(initFile, segments, firstSequence) {
 }
 
 async function writeSnapshot(directory, arm, firstSequence, liveAudience) {
-  await mkdir(directory);
+  if (!arm[0].directory) await mkdir(directory);
   const result = [];
-  for (const { input, init, initFile, segments, sourceTargetDuration } of arm) {
+  for (const { input, init, initFile, segments, sourceTargetDuration, directory: spooledDirectory } of arm) {
     const rendition = join(directory, input.name);
-    await mkdir(rendition);
-    await writeFile(join(rendition, initFile), init);
-    for (const { name, bytes } of segments) await writeFile(join(rendition, name), bytes);
+    if (spooledDirectory) assert.equal(spooledDirectory, rendition);
+    else {
+      await mkdir(rendition);
+      await writeFile(join(rendition, initFile), init);
+      for (const { name, bytes } of segments) await writeFile(join(rendition, name), bytes);
+    }
     const playlist = mediaPlaylist(initFile, segments, firstSequence);
     await writeFile(join(rendition, "index.m3u8"), playlist);
-    result.push({ name: input.name, sourceTargetDuration, playlistSha256: hash(playlist), initSha256: hash(init),
+    result.push({ name: input.name, sourceTargetDuration, playlistSha256: hash(playlist), initSha256: spooledDirectory ? init.sha256 : hash(init),
       ...((liveAudience || input.name === "uhd") && { initFile }),
-      ...(liveAudience && { initBytes: init.length }),
-      segments: segments.map(({ name, bytes, duration, sequence, keyframeSha256, firstVideoDtsSeconds }) =>
-        ({ name, sequence, duration, bytes: bytes.length, sha256: hash(bytes), keyframeSha256,
+      ...(liveAudience && { initBytes: spooledDirectory ? init.size : init.length }),
+      segments: segments.map(({ name, bytes, file, duration, sequence, keyframeSha256, firstVideoDtsSeconds }) =>
+        ({ name, sequence, duration, bytes: file?.size ?? bytes.length, sha256: file?.sha256 ?? hash(bytes), keyframeSha256,
           ...(liveAudience && { firstVideoDtsSeconds }) })) });
   }
   return result;
@@ -432,11 +493,12 @@ export function fixtureDigest(masterSha256, renditions) {
   ])]));
 }
 
-function verifyAudiencePublication({ inputs, publications }) {
+function verifyAudiencePublication({ inputs, publications, sourceSeconds, firstSequence, snapshotSegments }) {
+  assert.deepEqual({ firstSequence, snapshotSegments }, audienceSnapshot(sourceSeconds), "Invalid live-audience capture window");
   for (const [level, expected] of audienceLevels.entries()) {
     const input = inputs[level];
     assert.ok(input?.name === expected.name && input.width === expected.width && input.height === expected.height &&
-      sha256Pattern.test(input.sha256) && sha256Pattern.test(input.audioSha256) && input.keyframes?.length === audienceSeconds / segmentSeconds,
+      sha256Pattern.test(input.sha256) && sha256Pattern.test(input.audioSha256) && input.keyframes?.length === sourceSeconds / segmentSeconds,
     "The audience fixture requires the shared 720p/2160p inputs");
     for (const [index, frame] of input.keyframes.entries()) {
       assert.ok(sha256Pattern.test(frame.sha256) &&
@@ -454,7 +516,7 @@ function verifyAudiencePublication({ inputs, publications }) {
       assert.ok(row?.name === name && row.sourceTargetDuration === (packager === "sapflow" ? 3 : 2) &&
         filePattern.test(row.initFile) && /_init\d*\.mp4$/u.test(row.initFile) &&
         Number.isSafeInteger(row.initBytes) && row.initBytes > 0 && row.initBytes <= MiB &&
-        sha256Pattern.test(row.initSha256) && sha256Pattern.test(row.playlistSha256) && row.segments?.length === audienceSnapshot.snapshotSegments,
+        sha256Pattern.test(row.initSha256) && sha256Pattern.test(row.playlistSha256) && row.segments?.length === snapshotSegments,
       `Invalid ${packager} ${name} rendition ledger`);
       assert.equal(new Set(row.segments.map(segment => segment.name)).size, row.segments.length, "Ambiguous fragment names");
       const epoch = row.segments[0].firstVideoDtsSeconds;
@@ -462,7 +524,7 @@ function verifyAudiencePublication({ inputs, publications }) {
       epochs.push(epoch);
       let elapsed = 0;
       for (const [index, segment] of row.segments.entries()) {
-        assert.ok(segment.sequence === audienceSnapshot.firstSequence + index && filePattern.test(segment.name) && /_seg\d+\.mp4$/u.test(segment.name) &&
+        assert.ok(segment.sequence === firstSequence + index && filePattern.test(segment.name) && /_seg\d+\.mp4$/u.test(segment.name) &&
           Number.isSafeInteger(segment.bytes) && segment.bytes > 0 && segment.bytes <= (width === 3840 ? 8 : 4) * MiB &&
           sha256Pattern.test(segment.sha256) && segment.keyframeSha256 === inputs[level].keyframes[index].sha256 &&
           Math.abs(segment.duration - segmentSeconds) < 0.08 && Math.abs(segment.firstVideoDtsSeconds - epoch - index * segmentSeconds) <= 0.002 &&
@@ -488,9 +550,8 @@ export async function loadLiveAudiencePackagerFixture(fixtureJsonPath, packager,
   await checkedFile(file, MiB);
   const publication = JSON.parse(await readFile(file, { encoding: "utf8", signal }));
   const { inputs, publications, tools, masterSha256, fixtureSha256ByPackager } = publication;
-  assert.ok(publication.version === 1 && publication.profile === "adaptive-audience" && publication.sourceSeconds === audienceSeconds &&
+  assert.ok(publication.version === 1 && publication.profile === "adaptive-audience" &&
     publication.segmentSeconds === segmentSeconds && publication.frameRate === frameRate &&
-    publication.firstSequence === audienceSnapshot.firstSequence && publication.snapshotSegments === audienceSnapshot.snapshotSegments &&
     inputs?.length === audienceLevels.length && ["sapflow", "rtmp-publish", "ffmpeg", "ffprobe"].every(name => sha256Pattern.test(tools?.[name]?.sha256)) &&
     typeof tools?.ffmpeg?.version === "string" && tools.ffmpeg.version.startsWith("ffmpeg version "), "Invalid live-audience fixture manifest");
   verifyAudiencePublication(publication);
@@ -539,13 +600,18 @@ export async function loadLiveAudiencePackagerFixture(fixtureJsonPath, packager,
 
 async function main(signal) {
   const names = ["ffmpeg", "ffprobe", "sapflow", "rtmp-publish"];
-  const { values } = parseArgs({ options: { ...Object.fromEntries([...names, "output", "uhd-input", "input-sha256"]
+  const { values } = parseArgs({ options: { ...Object.fromEntries([...names, "output", "uhd-input", "input-sha256", "duration-seconds"]
     .map(name => [name, { type: "string" }])), "live-audience": { type: "boolean" } } });
   assert.ok(values.output, "--output must name a new directory");
   const uhdInput = values["uhd-input"], liveAudience = values["live-audience"];
   assert.equal(Boolean(uhdInput), Boolean(values["input-sha256"]), "Supply --uhd-input and --input-sha256 together");
   assert.ok(!liveAudience || uhdInput, "--live-audience requires --uhd-input and --input-sha256");
-  const snapshot = liveAudience ? audienceSnapshot : uhdInput ? uhdSnapshot : adaptiveSnapshot;
+  const duration = values["duration-seconds"];
+  assert.ok(duration === undefined || liveAudience && (duration === "64" || duration === "320"),
+    "--duration-seconds expects 64 or 320 with --live-audience");
+  const sourceSeconds = duration === undefined ? audienceSeconds : Number(duration);
+  const sustainedAudience = liveAudience && sourceSeconds === sustainedAudienceSeconds;
+  const snapshot = liveAudience ? audienceSnapshot(sourceSeconds) : uhdInput ? uhdSnapshot : adaptiveSnapshot;
   const { firstSequence, snapshotSegments } = snapshot;
   const tools = Object.fromEntries(await Promise.all(names.map(async name => [name, await identify(name, values[name], signal)])));
   const output = resolve(values.output);
@@ -555,15 +621,16 @@ async function main(signal) {
     const scratch = await mkdtemp(join(output, ".build-"));
     try {
       const inputs = liveAudience
-        ? await audienceInputs(resolve(uhdInput), values["input-sha256"], tools, scratch, signal)
+        ? await audienceInputs(resolve(uhdInput), values["input-sha256"], tools, scratch, sourceSeconds, signal)
         : uhdInput
         ? [await inspectUhdInput(resolve(uhdInput), values["input-sha256"], tools.ffprobe.path, signal)]
         : await encode(tools.ffmpeg.path, tools.ffprobe.path, scratch, signal);
       const publications = {};
       for (const packager of packagers) {
-        const arm = await capture(packager, tools, inputs, scratch, snapshot, signal);
-        verifySegments(arm, tools.ffprobe.path, signal);
-        publications[packager] = await writeSnapshot(join(output, packager), arm, firstSequence, liveAudience);
+        const directory = join(output, packager);
+        const arm = await capture(packager, tools, inputs, scratch, snapshot, signal, sustainedAudience ? directory : undefined);
+        await verifySegments(arm, tools.ffprobe.path, signal);
+        publications[packager] = await writeSnapshot(directory, arm, firstSequence, liveAudience);
         if (liveAudience) for (const { path, sha256 } of inputs) {
           assert.equal(await fileHash(path, signal), sha256, "Encoded input changed during preparation");
         }
@@ -578,7 +645,7 @@ async function main(signal) {
       const receipt = { version: 1,
         scope: liveAudience ? "shared encoded 720p/UHD input packaged separately for paced loopback HLS" :
           uhdInput ? "frozen UHD published segments" : "fixed whole-segment live syntax for startup mechanics",
-        sourceSeconds: liveAudience ? audienceSeconds : uhdInput ? inputs[0].seconds : inputSeconds,
+        sourceSeconds: liveAudience ? sourceSeconds : uhdInput ? inputs[0].seconds : inputSeconds,
         segmentSeconds, frameRate, firstSequence, snapshotSegments, masterSha256, tools,
         inputs: inputs.map(({ name, width, height, sha256, keyframes, audioSha256 }) => ({ name, width, height, sha256, keyframes, audioSha256 })),
         publications,

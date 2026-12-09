@@ -6,13 +6,12 @@ import { constants, createReadStream } from "node:fs";
 import { access, chmod, link, lstat, mkdtemp, open, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { encodeUhdPlaybackQualificationMp4 } from "../playback-qualification-fixture.mjs";
+import { encodeUhdPlaybackQualificationMp4, SUSTAINED_FIXTURE_SECONDS } from "../playback-qualification-fixture.mjs";
 
 const run = promisify(execFile);
-const durationSeconds = 64;
-const maxTagBytes = 4 * 1024 * 1024;
-const maxFileBytes = 240 * 1024 * 1024;
-const maxTags = 6_000;
+const MiB = 1024 * 1024;
+const shortDurationSeconds = 64;
+const maxTagBytes = 4 * MiB;
 
 async function sha256(path, signal) {
   const hash = createHash("sha256");
@@ -20,7 +19,7 @@ async function sha256(path, signal) {
   return hash.digest("hex");
 }
 
-async function checkTags(path, signal) {
+async function checkTags(path, { durationSeconds, maxFileBytes, maxTags, signal }) {
   const file = await open(path, "r");
   const header = Buffer.alloc(13);
   const payload = Buffer.alloc(5);
@@ -90,10 +89,10 @@ async function checkTags(path, signal) {
   }
 }
 
-async function inspectMedia(ffprobe, path, signal) {
+async function inspectMedia(ffprobe, path, { durationSeconds, timeout, signal }) {
   const { stdout } = await run(ffprobe, ["-v", "error", "-show_entries",
     "format=duration,format_name,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate",
-    "-of", "json", path], { signal, timeout: 20_000 });
+    "-of", "json", path], { signal, timeout });
   const { streams, format } = JSON.parse(stdout);
   assert.equal(streams?.length, 2, "Expected two streams");
   const video = streams.find(({ codec_type }) => codec_type === "video");
@@ -121,7 +120,15 @@ async function requireNew(path) {
 }
 
 async function main(signal) {
-  const { values } = parseArgs({ options: Object.fromEntries(["ffmpeg", "ffprobe", "output", "receipt"].map(name => [name, { type: "string" }])) });
+  const { values } = parseArgs({ options: Object.fromEntries(["ffmpeg", "ffprobe", "output", "receipt", "duration-seconds"].map(name => [name, { type: "string" }])) });
+  const requestedDuration = values["duration-seconds"] ?? String(shortDurationSeconds);
+  assert.ok([shortDurationSeconds, SUSTAINED_FIXTURE_SECONDS].map(String).includes(requestedDuration),
+    `--duration-seconds must be ${shortDurationSeconds} or ${SUSTAINED_FIXTURE_SECONDS}`);
+  const durationSeconds = Number(requestedDuration);
+  const durationScale = durationSeconds / shortDurationSeconds;
+  const maxFileMiB = 240 * durationScale;
+  const maxFileBytes = maxFileMiB * MiB;
+  const maxTags = 6_000 * durationScale;
   for (const name of ["ffmpeg", "ffprobe", "output"]) assert.ok(values[name], `--${name} is required`);
   const output = resolve(values.output);
   const receipt = values.receipt === undefined ? undefined : resolve(values.receipt);
@@ -132,7 +139,7 @@ async function main(signal) {
     await access(dirname(receipt), constants.W_OK);
   }
   const { bsize, bavail } = await statfs(dirname(output));
-  assert.ok(bsize * bavail >= 3 * maxFileBytes, "UHD fixture needs at least 720 MiB free");
+  assert.ok(bsize * bavail >= 3 * maxFileBytes, `UHD fixture needs at least ${3 * maxFileMiB} MiB free`);
 
   const [ffmpeg, ffprobe] = await Promise.all([values.ffmpeg, values.ffprobe].map(async value => {
     const path = await realpath(resolve(value));
@@ -146,12 +153,13 @@ async function main(signal) {
   const compressed = join(scratch, "encoded.mp4");
   const staged = join(scratch, "input.flv");
   try {
-    await encodeUhdPlaybackQualificationMp4({ durationSeconds, ffmpegPath: ffmpeg, output: compressed, maxBytes: maxFileBytes, signal });
+    await encodeUhdPlaybackQualificationMp4({ durationSeconds, ffmpegPath: ffmpeg, output: compressed,
+      maxBytes: maxFileBytes, signal, ...(durationSeconds === SUSTAINED_FIXTURE_SECONDS && { timeout: 600_000 }) });
     await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-i", compressed,
       "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1", "-c", "copy",
-      "-fs", String(maxFileBytes), "-flvflags", "no_sequence_end", "-f", "flv", staged], { signal, timeout: 30_000 });
-    const tags = await checkTags(staged, signal);
-    const media = await inspectMedia(ffprobe, staged, signal);
+      "-fs", String(maxFileBytes), "-flvflags", "no_sequence_end", "-f", "flv", staged], { signal, timeout: 30_000 * durationScale });
+    const tags = await checkTags(staged, { durationSeconds, maxFileBytes, maxTags, signal });
+    const media = await inspectMedia(ffprobe, staged, { durationSeconds, timeout: 20_000 * durationScale, signal });
     const digest = await sha256(staged, signal);
     const sourceSha256 = await sha256(compressed, signal);
     const result = { ok: true, input: output, sha256: digest, ...tags, media,

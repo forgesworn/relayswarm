@@ -1,12 +1,12 @@
 // Playwright serialises this installer for the test page. The ordinary frame
 // callback owns scheduling and can supply its existing drop-counter sample.
-export function installPlaybackFrameDrops() {
+export function installPlaybackFrameDrops({ sustained = false } = {}) {
   window.createPlaybackFrameDrops = (video, startEpochMs, cutoffEpochMs) => {
     const brackets = [];
     const baselineDrops = video.getVideoPlaybackQuality().droppedVideoFrames;
     let lastAt = startEpochMs, lastMetadata = null, lastDrops = baselineDrops;
     let samples = 0, omittedBrackets = 0, counterResets = 0;
-    const bucketMs = 1000, bucketCapacity = 32;
+    const bucketMs = 1000, bucketCapacity = sustained ? 300 : 32;
     const buckets = Number.isFinite(startEpochMs) && Number.isFinite(cutoffEpochMs) && cutoffEpochMs > startEpochMs ? [] : null;
     let observedDrops = 0, increases = 0;
     let firstIncrease = null, lastIncrease = null;

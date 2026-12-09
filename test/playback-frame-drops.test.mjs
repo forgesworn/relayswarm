@@ -3,12 +3,14 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 
-function setup(cutoffEpochMs, baseline = 0, reuseSample = false) {
+function setup(cutoffEpochMs, baseline = 0, reuseSample = false, sustained = false) {
   let drops = baseline, reads = 0;
   const window = {};
   const video = { currentTime: 10, readyState: 4, buffered: { length: 1, start: () => 9, end: () => 15 },
     getVideoPlaybackQuality() { reads++; return { droppedVideoFrames: drops }; } };
-  runInNewContext(`(${installPlaybackFrameDrops})()`, { window, document: { visibilityState: "visible" }, performance: { timeOrigin: 1000 } });
+  runInNewContext(`(${installPlaybackFrameDrops})({ sustained })`, {
+    window, sustained, document: { visibilityState: "visible" }, performance: { timeOrigin: 1000 },
+  });
   const witness = window.createPlaybackFrameDrops(video, 1010, cutoffEpochMs);
   return {
     observe(now, count, height = 2160) {
@@ -138,4 +140,20 @@ test("leaves a clock regression unlocated instead of placing its drops in a buck
   assert.equal(windowTiming.firstIncrease, null);
   assert.equal(windowTiming.lastIncrease, null);
   assert.deepEqual(windowTiming.buckets, []);
+});
+
+test("retains the final sustained bucket and excludes the count after cutoff", () => {
+  const probe = setup(301_010, 0, true, true);
+  probe.observe(299_900, 0);
+  probe.observe(300_010, 2);
+  probe.observe(300_011, 5);
+
+  const { windowTiming, unbracketedTerminalDelta } = probe.snapshot(5);
+  assert.equal(windowTiming.bucketCapacity, 300);
+  assert.equal(windowTiming.observedDrops, 2);
+  assert.equal(windowTiming.overflowDrops, 0);
+  assert.deepEqual(windowTiming.buckets, [
+    { index: 299, drops: 2, increases: 1, boundarySpanningDrops: 0 },
+  ]);
+  assert.equal(unbracketedTerminalDelta, 3);
 });

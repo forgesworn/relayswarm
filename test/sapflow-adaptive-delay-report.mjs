@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
-import { summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
+import { SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
 import { fixtureDigest } from "./support/prepare-live-boundary-packagers.mjs";
 
 const PACKAGERS = ["sapflow", "ffmpeg"];
@@ -11,6 +11,10 @@ const TOOLS = ["sapflow", "rtmp-publish", "ffmpeg", "ffprobe"];
 const DELIVERY_ENGINES = ["origin", "relayswarm"];
 const DELIVERY_ROLES = ["donor", "audience"];
 const OBSERVATION_MS = 30_000;
+const SUSTAINED_SOURCE_SECONDS = 320;
+const SUSTAINED_SNAPSHOT_SEGMENTS = 159;
+const SUSTAINED_FIRST_SEQUENCE = 7;
+const PRIMED_SEGMENTS = 8;
 const sha256 = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const positiveInteger = value => count(value) && value > 0;
@@ -35,7 +39,7 @@ function fixtureCatalogue(fixture, packager) {
     ? objects : null;
 }
 
-function playbackWitness(viewer, row) {
+function playbackWitness(viewer, row, sustained) {
   const { initial, terminal, mounts, dropped, loads, ladder } = viewer.acquisitionHorizon ?? {};
   const audience = viewer.role === "audience";
   const target = audience ? 8 + row.delaySeconds : 8;
@@ -43,7 +47,8 @@ function playbackWitness(viewer, row) {
   const configuration = [initial, terminal].every(config => config?.maxBufferLength === buffer &&
     config.maxMaxBufferLength === maxBuffer && config.liveSyncDuration === target &&
     config.autoLevelEnabled === true && config.enableWorker === true);
-  const validLoads = Array.isArray(loads) && loads.length > 0 && loads.length <= 96 && loads.every((load, index) =>
+  const loadLimit = sustained ? 384 : 96;
+  const validLoads = Array.isArray(loads) && loads.length > 0 && loads.length <= loadLimit && loads.every((load, index) =>
     Number.isFinite(load?.atEpochMs) && load.atEpochMs >= (index ? loads[index - 1].atEpochMs : row.publication?.publicationEpochMs) &&
     load.atEpochMs <= row.cutoffEpochMs && count(load.sequence) && [0, 1].includes(load.level) && load.discontinuity === 0 &&
     load.autoLevelEnabled === true);
@@ -85,7 +90,7 @@ function deliveryWitness(row, identity) {
     DELIVERY_ROLES.every(role => roles.some(viewer => viewer.role === role)) };
 }
 
-function inspectPackager(packager, receipt, fixture, delivery) {
+function inspectPackager(packager, receipt, fixture, { delivery, sustained, observationMs }) {
   const { plan, media, playbackPackager, environment, source, trials } = receipt ?? {};
   const issues = [];
   const identity = { commit: source?.commit, browserVersion: environment?.browserVersion, chromeSha256: environment?.chromeSha256,
@@ -104,7 +109,10 @@ function inspectPackager(packager, receipt, fixture, delivery) {
       media?.sha256 !== fixtureSha256 || media.kind !== "live" || media.container !== "fmp4" || media.segmentSeconds !== 2 ||
       media.packager !== packager || media.packagerBinarySha256 !== fixture.tools?.[packager]?.sha256 ||
       media.encoderBinarySha256 !== fixture.tools?.ffmpeg?.sha256 ||
-      !catalogue || !same(media.objects, catalogue)) issues.push("Packager fixture or ordered media catalogue does not match preparation");
+      !catalogue || !same(media.objects, catalogue) ||
+      (sustained && (media.durationSeconds !== SUSTAINED_SNAPSHOT_SEGMENTS * 2 || media.frameRate !== 30))) {
+    issues.push("Packager fixture or ordered media catalogue does not match preparation");
+  }
 
   const fixedProfile = delivery
     ? plan?.profile === "equal-peer-egress" && plan.adaptiveDelivery === true && plan.repeats === 2 &&
@@ -112,26 +120,34 @@ function inspectPackager(packager, receipt, fixture, delivery) {
     : plan?.profile === "loopback" && Number.isSafeInteger(plan.repeats) && plan.repeats >= 2 &&
       same(plan.targetLatencySeconds?.audience, [8, 11]);
   const fixedPlan = fixedProfile &&
-    plan.observationMs === OBSERVATION_MS && plan.warmAhead === false && plan.originMedia === "unpaced" &&
+    (plan.sustained === true) === sustained && plan.observationMs === observationMs &&
+    plan.warmAhead === false && plan.originMedia === "unpaced" &&
     plan.targetLatencySeconds?.donor === 8 &&
     same(plan.audienceForwardBufferSeconds, [6, 6]) && plan.donorUploadBytesPerSecond === 1_250_000 && plan.packagerOrigin === packager;
   if (!fixedPlan) issues.push(delivery ? "The fixed 8s/8s capped delivery plan is missing or differs"
     : "The fixed 8s/11s paired plan is missing or differs");
   const arms = (Array.isArray(trials) ? trials : []).map((row, index) => {
     const viewers = (Array.isArray(row?.viewers) ? row.viewers : []).filter(Boolean);
-    const adaptive = viewers.map(viewer => playbackWitness(viewer, row));
+    const adaptive = viewers.map(viewer => playbackWitness(viewer, row, sustained));
     const trial = Math.floor(index / 2) + 1;
     const first = index % 2 === (trial % 2 ? 0 : 1);
     const delaySeconds = delivery || first ? 0 : 3;
     const engine = DELIVERY_ENGINES[first ? 0 : 1];
     const start = row?.publication?.publicationEpochMs;
     if (row?.trial !== trial || row.delaySeconds !== delaySeconds || !Number.isFinite(start) ||
-        row.cutoffEpochMs - start !== OBSERVATION_MS || (delivery && row.engine !== engine) ||
+        row.cutoffEpochMs - start !== observationMs || (delivery && row.engine !== engine) ||
         (index > 0 && !(start >= trials[index - 1]?.cutoffEpochMs))) {
       issues.push(`Arm ${index + 1} is missing or out of serial reversed order`);
     }
     if (adaptive.length !== 2 || !["donor", "audience"].every(role => adaptive.some(witness => witness.role === role && witness.valid))) {
       issues.push(`Arm ${index + 1} lacks stock adaptive playback and buffer geometry evidence`);
+    }
+    const publication = row?.publication, primed = publication?.timeline?.[0];
+    if (sustained && (publication?.segmentMs !== 2000 || publication.totalSegments !== SUSTAINED_SNAPSHOT_SEGMENTS ||
+        primed?.publishedSegments !== PRIMED_SEGMENTS || primed.firstSequence !== SUSTAINED_FIRST_SEQUENCE ||
+        primed.lastSequence !== SUSTAINED_FIRST_SEQUENCE + PRIMED_SEGMENTS - 1 ||
+        publication.publishedSegments >= SUSTAINED_SNAPSHOT_SEGMENTS)) {
+      issues.push(`Arm ${index + 1} lacks the sustained fixture publication exposure`);
     }
     const httpViewers = row?.roomHttp?.viewers;
     if (Array.isArray(httpViewers) && httpViewers.some(viewer => {
@@ -187,15 +203,22 @@ function inspectPackager(packager, receipt, fixture, delivery) {
 
 function summarizeAdaptiveComparison(fixture, receipts, delivery) {
   fixture ??= {};
+  const sustained = delivery && PACKAGERS.some(name => receipts?.[name]?.plan?.sustained === true);
+  const observationMs = sustained ? SUSTAINED_LIVE_WINDOW_MS : OBSERVATION_MS;
   const inputs = fixture.inputs;
+  const sustainedFixture = !sustained || (fixture.sourceSeconds === SUSTAINED_SOURCE_SECONDS && fixture.frameRate === 30 &&
+    fixture.firstSequence === SUSTAINED_FIRST_SEQUENCE && fixture.snapshotSegments === SUSTAINED_SNAPSHOT_SEGMENTS);
   const sharedFixture = fixture.version === 1 && fixture.profile === "adaptive-audience" && fixture.segmentSeconds === 2 &&
-    count(fixture.firstSequence) &&
-    positiveInteger(fixture.snapshotSegments) && fixture.snapshotSegments > 8 + OBSERVATION_MS / 2000 &&
+    count(fixture.firstSequence) && sustainedFixture &&
+    positiveInteger(fixture.snapshotSegments) && fixture.snapshotSegments > PRIMED_SEGMENTS + observationMs / 2000 &&
     sha256(fixture.masterSha256) && TOOLS.every(tool => sha256(fixture.tools?.[tool]?.sha256)) &&
     Array.isArray(inputs) && inputs.length === LADDER.length && LADDER.every(([name, width, height], index) =>
       inputs[index]?.name === name && inputs[index].width === width && inputs[index].height === height && sha256(inputs[index].sha256) &&
-      sha256(inputs[index].audioSha256)) && inputs[0].audioSha256 === inputs[1].audioSha256;
-  const packagers = Object.fromEntries(PACKAGERS.map(name => [name, inspectPackager(name, receipts?.[name], fixture, delivery)]));
+      sha256(inputs[index].audioSha256) &&
+      (!sustained || inputs[index].keyframes?.length === SUSTAINED_SOURCE_SECONDS / fixture.segmentSeconds)) &&
+    inputs[0].audioSha256 === inputs[1].audioSha256;
+  const packagers = Object.fromEntries(PACKAGERS.map(name =>
+    [name, inspectPackager(name, receipts?.[name], fixture, { delivery, sustained, observationMs })]));
   const { sapflow, ffmpeg } = packagers;
   const sameRunner = same(sapflow.identity, ffmpeg.identity) && sapflow.repeats === ffmpeg.repeats &&
     (!delivery || sapflow.playerEngine !== null && sapflow.playerEngine === ffmpeg.playerEngine);
@@ -205,7 +228,7 @@ function summarizeAdaptiveComparison(fixture, receipts, delivery) {
   const strictPlayback = sapflow.strictPlayback && ffmpeg.strictPlayback;
   const verifiedOriginReduction = comparable && sapflow.verifiedOriginReduction && ffmpeg.verifiedOriginReduction;
   return { version: 1, kind: delivery ? "relayswarm-sapflow-adaptive-delivery" : "relayswarm-sapflow-adaptive-delay",
-    comparable, strictPlayback, verifiedOriginReduction,
+    ...(sustained && { sustained, observationMs }), comparable, strictPlayback, verifiedOriginReduction,
     ok: comparable && strictPlayback && verifiedOriginReduction, sharedFixture, sameRunner, separateWindows, packagers,
     scope: (delivery ? "Loopback adaptive playback comparing plain HLS with RelaySwarm at 8s/8s under a 10 Mbit/s donor peer-link cap within each packager."
       : "Loopback adaptive playback with matched +3s audience targets within each packager.") +

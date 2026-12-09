@@ -105,6 +105,7 @@ const liveEngineComparison = values["live-engine-comparison"];
 const adaptivePackager = values["adaptive-packager"];
 const adaptiveFixture = values["adaptive-packager-fixture"];
 const adaptiveDelivery = liveEngineComparison && adaptivePackager !== undefined;
+const sustainedAdaptive = sustained && adaptiveDelivery;
 const measuredAdaptiveProbe = values["adaptive-measured-probe"];
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
@@ -135,8 +136,10 @@ assert.ok(!startupProbeTrial || (adaptiveFrameDiagnostics && equalPeerEgress && 
 assert.ok(!peerRepairTrial || (["control", "refuse"].includes(peerRepair) && adaptiveDelivery && equalPeerEgress && repeats === 1 &&
   measuredAdaptiveProbe === "bounded" && !singleAdaptiveOriginTrial),
   "An adaptive peer repair trial requires one calibrated bounded RelaySwarm room and control or refuse.");
-assert.ok(!adaptiveDelivery || (equalPeerEgress && (singleAdaptiveOriginTrial || peerRepairTrial || repeats === 2) && !sustained && !startupDiagnostics),
-  "Adaptive packager delivery requires two calibrated 30-second engine pairs.");
+assert.ok(!adaptiveDelivery || (equalPeerEgress && (singleAdaptiveOriginTrial || peerRepairTrial || repeats === 2) && !startupDiagnostics),
+  "Adaptive packager delivery requires two calibrated engine pairs outside single-room trials.");
+assert.ok(!sustainedAdaptive || (repeats === 2 && frameDropDiagnostics && ["off", "bounded"].includes(measuredAdaptiveProbe)),
+  "Sustained adaptive delivery requires two engine pairs with frame-drop diagnostics and the off or bounded setting.");
 assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on", "bounded"].includes(measuredAdaptiveProbe),
   "An adaptive measured probe setting requires the calibrated adaptive delivery comparison.");
 const liveBaselineSeconds = 8;
@@ -562,12 +565,13 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     await page.route(origin + "/client.js", route => route.fulfill({ contentType: "text/javascript", body }));
     await page.addInitScript(config => { window.playbackQualificationNovageConfig = config; }, { tracker, upload: live.upload, objects });
   }
-  if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops);
+  if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops, { sustained: sustainedAdaptive });
   if (startupDiagnostics) await page.addInitScript(installPlaybackStartupTiming);
   if (comparison?.horizon || adaptivePackager) await page.addInitScript(installLiveAudienceHorizon, {
     capAudience: (comparison?.horizon === "audience-6s" || adaptivePackager !== undefined) && role === "audience",
     recordLadder: adaptivePackager !== undefined,
     recordDropSegments: frameDropDiagnostics && adaptivePackager !== undefined,
+    sustained: sustainedAdaptive,
     ...(startupProbeTrial && { startupProbe }),
   });
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live),
@@ -904,7 +908,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       const { publicationEpochMs } = fixture.start();
       row.cutoffEpochMs = publicationEpochMs + observationMs;
       const bounds = { publicationEpochMs, cutoffEpochMs: row.cutoffEpochMs };
-      if (adaptiveFrameDiagnostics) stopHostCpu = startPlaybackHostCpu(bounds);
+      if (adaptiveFrameDiagnostics) stopHostCpu = startPlaybackHostCpu(bounds, { sustained: sustainedAdaptive });
       const started = await Promise.allSettled(viewers.map(async ({ page }) => {
         await page.evaluate(windowBounds => { window.playbackQualificationBounds = windowBounds; }, bounds);
         await page.locator("#start").click();
@@ -1143,6 +1147,8 @@ try {
   if (adaptivePackager) {
     const { loadLiveAudiencePackagerFixture } = await import("./support/prepare-live-boundary-packagers.mjs");
     fixture = await loadLiveAudiencePackagerFixture(adaptiveFixture, adaptivePackager, { signal: abort.signal });
+    assert.equal(fixture.media.durationSeconds, durationSeconds - fixture.media.segmentSeconds,
+      "The captured adaptive fixture does not match the selected comparison duration.");
     const chromeHash = createHash("sha256");
     for await (const chunk of createReadStream(values.chrome, { signal: abort.signal })) chromeHash.update(chunk);
     liveRun.receipt.environment.chromeSha256 = chromeHash.digest("hex");
