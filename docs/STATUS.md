@@ -184,6 +184,32 @@ fragments were attributed to the same source keyframe. This is a single
 local run of the stock reference.
 [Measured playback source](https://github.com/forgesworn/relayswarm/commit/e9db3f184fad2eeaaaca4d60418b855f11fcfb1b)
 
+### Measured peer probes with matched UHD input
+
+On Ubuntu x64, four 30-second Chrome 159.0.8154.58 trials at `0400bfe` used
+the same 3840×2160 H.264/AAC input with two-second segments. Sapflow
+`4518a19` ran with the probe off then on, and stock FFmpeg 6.1.1 ran on then
+off. All viewers rendered the same source key packet for their role. Each
+pair had 35 common accepted objects across its donor and audience. Both arms
+used eight- and eleven-second live targets for those roles, a 1,250,000 B/s
+donor upload cap and a 3,700,000 B/s Chrome pacing rule for audience HTTP
+media. Chrome measured the pacing rule in every audience window.
+
+The audience buffer left too little peer time at 11 of 12 buffered entries
+in each trial. All four trials reached one exclusive-origin transfer start.
+The widened probe was never proposed, and no verified peer bytes reached an
+accepted object by the observation cutoff. Origin bodies for common accepted
+media stayed identical within each pair. With the probe on, the total window
+used 288,152 B more under Sapflow and 54,000 B less under FFmpeg, entirely
+outside common accepted media.
+
+Each audience stalled once for 732–756 ms. Sapflow recorded 129 dropped
+frames with the probe off, including 128 in one donor window, and zero with
+it on. FFmpeg recorded seven with it off and three with it on. There were
+zero fatal errors. The strict playback and probe benefit gates failed. The
+feature remains opt-in.
+[Hosted UHD source, playback and trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48305447959/artifacts/16285647316)
+
 ## Capped UHD delivery (9 December 2026)
 
 The integrated source `e478451` completed two matched 300-second pairs per
