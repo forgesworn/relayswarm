@@ -231,6 +231,23 @@ trials had zero fatal playback errors. The boundary setting is exercised by
 the qualification harness.
 [Hosted UHD startup receipts](https://github.com/forgesworn/relayswarm/actions/runs/48308585236/artifacts/16286722849)
 
+At `a13739e`, a second matched Ubuntu run captured native Chrome media
+events in each viewer process. Both boundary-on trials passed the strict
+playback gate. The default Sapflow and stock FFmpeg audiences stalled for
+735 and 739 ms respectively. Starting at the boundary removed both stalls,
+brought the first frame forward by 127–142 ms and added 0.16–0.18 s to
+median audience lag. Among common accepted media, Sapflow used the same
+origin bytes and the stock FFmpeg audience fetched 458,752 B less in this
+run.
+
+The earlier 18-frame stock FFmpeg burst did not recur. The native renderer
+reported six drops in the Sapflow control donor, with 5.92–9.73 s playable
+at the observed drops, and two in the stock FFmpeg control audience at its
+opening stall. The Linux trace showed the adjacent frames selected and
+submitted, and recorded only 1× playback. Decoder output times for those
+frames were unavailable. The startup setting remains in the harness.
+[Hosted UHD native trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48311414896/artifacts/16290566449)
+
 ## Capped UHD delivery (9 December 2026)
 
 The integrated source `e478451` completed two matched 300-second pairs per
