@@ -12311,6 +12311,43 @@ for (const bad of ['ignored-range', 'corrupt-peer', 'corrupt-probe']) {
   });
 }
 
+for (const worker of [false, true]) test(`buffered mixed keeps verified origin ranges after a holder closes (${worker ? 'worker' : 'main'})`, async t => {
+  const clock = virtualClock(t), bridge = worker ? transferWorkerFixture(t) : null; let f;
+  try {
+    f = await bufferedMixedFixture(t, clock, {
+      untrained: true,
+      holders: [{ Channel: PhasedFlowChannel, firstByteMs: 500, flowMs: 350 }],
+      rangeMetadata: ({ rangeStart, rangeEnd }) => ({
+        status: 206, getResponseHeader: () => `bytes ${rangeStart}-${rangeEnd - 1}/*`,
+      }),
+      swarmOptions: bridge ? { transferWorkerUrl: 'https://worker.example/transfer.js', WorkerImpl: bridge.WorkerImpl } : {},
+    });
+    const wholeBefore = f.wholeLoads.length, rangesBefore = f.ranges.length, before = f.swarm.metrics();
+    const pending = beginCountedMultiLoad(f, f.ctx);
+    await clock.advanceUntil(() => f.channels[0].wants.length > 0 &&
+      f.swarm.metrics().core.multiHolder.originBytes > before.core.multiHolder.originBytes, 200);
+    assert(f.ranges.length > rangesBefore);
+    assert.equal(pending.calls.success.length, 0);
+    f.channels[0].close();
+
+    sameBytes(await clock.settle(pending.response), f.bytes);
+    const after = f.swarm.metrics();
+    assert.equal(f.wholeLoads.length, wholeBefore, 'the closed holder must not restart the whole GET');
+    const ranges = f.ranges.slice(rangesBefore).sort(([left], [right]) => left - right);
+    let next = 0;
+    for (const [start, end] of ranges) { assert.equal(start, next); next = end + 1; }
+    assert.equal(next, f.bytes.length, 'origin ranges cover the complete segment without overlap');
+    assert.equal(after.core.multiHolder.originBytes - before.core.multiHolder.originBytes, f.bytes.length);
+    assert.equal(after.bytes.fromOrigin - before.bytes.fromOrigin, f.bytes.length);
+    assert.equal(after.bytes.peerFirst, before.bytes.peerFirst);
+    assert(after.peerRequestDiagnostics.records.some(row => row.outcome === 'closed' && row.closeReason === 'channel-close'));
+    await clock.advance(500);
+    assert.equal(pending.calls.success.length, 1);
+    assert.equal(pending.calls.abort.length + pending.calls.error.length, 0);
+    assert.equal(f.swarm.metrics().peerAdmission.claimedLinks, 0);
+  } finally { if (f) await clock.settle(f.close()); clock.restore(); }
+});
+
 test('buffered mixed rejects mismatched Content-Range with valid bytes and recovers within the original budget', async t => {
   const clock = virtualClock(t);
   let f, wrongRange = false;
