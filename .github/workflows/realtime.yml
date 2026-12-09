@@ -5,12 +5,18 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      objectTransportDelay:
+        description: Compare Chrome object transports with and without fixed Linux loopback delay
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   native-realtime:
+    if: ${{ !inputs.objectTransportDelay }}
     name: Native realtime (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -62,4 +68,40 @@ jobs:
             target/native-turn-lifecycle.json
             target/native-browser.json
           if-no-files-found: error
+          retention-days: 14
+
+  object-transport-delay:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.objectTransportDelay && github.ref_type == 'branch' && github.repository == 'forgesworn/RelaySwarm' }}
+    name: Chrome object transports with fixed Linux loopback delay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chrome
+      - name: Build the pinned local WebTransport test server
+        shell: bash
+        env:
+          GOTOOLCHAIN: go1.27.4
+        run: |
+          go -C test/support/webtransport-loopback build -mod=readonly -trimpath -o "$RUNNER_TEMP/webtransport-loopback" .
+      - name: Compare verified delivery through the isolated Linux loopback qdisc
+        shell: bash
+        run: |
+          sudo -n python3 -B test/support/bench-loopback-delay.py \
+            --node "$(command -v node)" --chrome /opt/google/chrome/chrome \
+            --webtransport-binary "$RUNNER_TEMP/webtransport-loopback" > "$RUNNER_TEMP/loopback-delay.json"
+      - name: Retain the per-arm deadline, route and qdisc evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: chrome-object-transport-loopback-delay
+          path: ${{ runner.temp }}/loopback-delay.json
+          if-no-files-found: warn
           retention-days: 14
