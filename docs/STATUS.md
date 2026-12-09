@@ -413,6 +413,33 @@ savings gate failed in every pair. Exact tool identities, segment hashes
 and browser receipts are in the hosted archive.
 [Hosted adaptive delay receipts](https://github.com/forgesworn/relayswarm/actions/runs/48338591400/artifacts/16303096748)
 
+### Capped peer delivery at the eight-second live target
+
+At `bc54cfe`, Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1 packaged the
+same encoded 720p and 2160p inputs for advancing HLS playback. Both viewers
+used an eight-second live target with Auto quality selection. Each packager
+ran two 30-second pairs of plain HLS and RelaySwarm in reversed order on
+Ubuntu x64 with Chrome 159.0.8154.58. The audience forward buffer was six
+seconds. A calibrated 10 Mbit/s egress limit applied to the donor's peer link.
+
+| Packager | Plain HLS room origin | RelaySwarm room origin | Saved per pair |
+|----------|----------------------:|-----------------------:|---------------:|
+| Sapflow | 216,186,944 B | 214,696,000 B | 1,490,944 B (0.69%) |
+| Stock FFmpeg | 216,097,232 B | 214,606,288 B | 1,490,944 B (0.69%) |
+
+Both repeats produced the same counts for each packager. Each viewer role
+accepted 18 common media objects per pair. The saving came entirely from
+the audience, which verified 1,490,944 peer bytes across UHD sequences
+15–28 in every pair. Savings on those common objects matched the whole-room
+savings. The audience used 1.38% less origin traffic on either packager.
+
+All 16 viewer windows passed the strict playback gate, with zero dropped
+frames, stalls or media errors and 92.27–92.55% of the window at UHD. The
+8-second profile therefore passed the two-viewer loopback playback and
+origin-savings gates on both packagers. The archive includes the calibration,
+Chrome executable hashes, packager identities and raw browser receipts.
+[Hosted capped adaptive delivery receipts](https://github.com/forgesworn/relayswarm/actions/runs/48342686516/artifacts/16305675919)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
