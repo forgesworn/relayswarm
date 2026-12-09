@@ -3607,8 +3607,19 @@ same media object at the same position with the worker enabled. There were
 zero stalls and fatal errors. The shared trial had zero drops. One viewer in
 the separate-process trial dropped one frame 850 ms after first render on
 the opening segment with 9.20 s buffered. This was one trial per setting on
-macOS. The matched Linux comparison includes Sapflow and stock FFmpeg.
-[Linux comparison](https://github.com/forgesworn/relayswarm/actions/runs/48300407870)
+macOS.
+
+The matched Ubuntu x64 comparison at `187b7be` ran two four-viewer trials
+per packager and process setting in Chrome 159.0.8154.58. All 32 viewers
+created the hls.js transmux worker and rendered the same opening keyed video
+packet. One shared-process Sapflow viewer dropped one frame, 183 ms after
+first render with 7.85 s buffered. The other Sapflow viewers and all stock
+FFmpeg 6.1.1 viewers had zero drops. All 32 viewers had zero stalls and fatal
+errors. The 42.969 ms first-render position spread in the FFmpeg trials
+exceeded the 41.667 ms comparability limit. The comparison failed both the
+strict playback and comparability gates and leaves the effect of browser
+process separation unresolved.
+[Hosted browser process receipts](https://github.com/forgesworn/relayswarm/actions/runs/48300407870/artifacts/16284921126)
 
 ### Five-minute Sapflow and stock FFmpeg delivery
 
