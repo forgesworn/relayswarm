@@ -128,9 +128,12 @@ function installInteractionWitness() {
       const { width, height, mediaTime } = metadata;
       if (!witness.frames.some(row => row.width === width && row.height === height) && witness.frames.length < 4) {
         const box = video.getBoundingClientRect();
+        const intersectWidth = Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0));
+        const intersectHeight = Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, 0));
         const { droppedVideoFrames, totalVideoFrames } = video.getVideoPlaybackQuality();
         witness.frames.push({ atMs, width, height, mediaTime, droppedVideoFrames, totalVideoFrames,
-          visible: document.visibilityState === "visible" && box.width > 0 && box.height > 0 });
+          visible: document.visibilityState === "visible" && intersectWidth > 0 && intersectHeight > 0,
+          viewport: { height: innerHeight, top: box.top, bottom: box.bottom, intersectHeight } });
       }
       video.requestVideoFrameCallback(frame);
     };
@@ -154,7 +157,8 @@ async function choose(page, level) {
 }
 
 async function playbackCase(browser, demo, input, { boundary, holdFirst, switchAfter }, result) {
-  const context = await browser.newContext();
+  // Keep the live picture and the Start button in view at the same time.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 1440 } });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const gate = Promise.withResolvers();
