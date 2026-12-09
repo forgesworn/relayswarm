@@ -384,6 +384,35 @@ burst and the earlier frozen-playback failure leave the render-cadence
 cause open. The control covers one added request in hosted loopback.
 [Hosted standby-tab receipts](https://github.com/forgesworn/relayswarm/actions/runs/48334386273/artifacts/16300233206)
 
+### Three extra seconds on advancing adaptive playback
+
+On Ubuntu x64 with Chrome 159.0.8154.58, Sapflow `4518a19` and stock
+Ubuntu FFmpeg 6.1.1 packaged the same encoded 720p and 2160p inputs into
+independently verified fMP4 fixtures. The browser replayed each fixture as
+advancing HLS over loopback. For each packager, the 8- and 11-second audience
+targets ran twice in reversed order, with a fixed six-second audience
+forward buffer, an eight-second donor and a 1,250,000 B/s donor upload cap.
+
+The 11-second setting added 2.98–3.07 s of median audience lag. All 16
+30-second viewer windows passed the strict playback gate, with zero drops,
+stalls or media errors and 92.39–96.00% of the window at UHD. Every viewer
+started at 720p and moved to 2160p on Auto.
+
+| Packager | Whole-room origin change per pair | Origin change for the same accepted objects per pair |
+|----------|-----------------------------------|-----------------------------------------------------|
+| Sapflow | 6,437,843 B more | 229,376 B less |
+| Stock FFmpeg | 6,550,019 B more | 114,688 B less |
+
+The donor's origin bytes were identical within each pair. The delayed
+audience started at sequence 9 instead of 11 and accepted one additional
+UHD segment within the window. That shift added about 6.67 MB of origin
+traffic per pair outside the common accepted objects. Verified peer bytes
+reached the audience in all four 11-second arms, with a net decrease in both
+Sapflow pairs and mixed results in the stock pairs. The strict whole-room
+savings gate failed in every pair. Exact tool identities, segment hashes
+and browser receipts are in the hosted archive.
+[Hosted adaptive delay receipts](https://github.com/forgesworn/relayswarm/actions/runs/48338591400/artifacts/16303096748)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
