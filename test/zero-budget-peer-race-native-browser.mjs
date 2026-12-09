@@ -15,6 +15,7 @@ import { build } from "esbuild";
 import { chromium } from "playwright-core";
 import { startLocalRelay } from "./support/local-relay.mjs";
 import { runNativeBufferedProbe } from "./support/native-buffered-probe.mjs";
+import { launchPeerEgressRoom } from "./support/peer-egress-browser-room.mjs";
 
 function browserFixture(createHlsSwarm, loadCore, probe) {
   const wait = async (predicate, message, ms = 12_000) => {
@@ -260,7 +261,7 @@ function browserFixture(createHlsSwarm, loadCore, probe) {
       probeEvidence = { wholeMs, fitRateBytesPerMs: rate, fitMs: Math.max(...records.map(row => row.firstByteMs)) + 2 * pieceSize / rate + 25,
         recoveryMs: 200 + wholeMs * (6 * pieceSize / size), selected: null, overrideApplied: false };
     },
-    async nativeProbe() {
+    async nativeProbe(expected) {
       const live = connections.filter(pc => pc.connectionState === 'connected');
       const stats = live.length === 1 ? await live[0].getStats() : null;
       const pairId = stats && [...stats.values()].find(row => row.type === 'transport' && row.selectedCandidatePairId)?.selectedCandidatePairId;
@@ -268,6 +269,7 @@ function browserFixture(createHlsSwarm, loadCore, probe) {
       return { connections: live.length, open: channels.filter(row => row.channel.readyState === 'open').length,
         peerDetails: swarm.peerConnectionDetails().length, sent: channels.reduce((sum, row) => sum + row.sent, 0),
         received: channels.reduce((sum, row) => sum + row.received, 0),
+        ...(expected && { addressesMatch: local?.address === expected.localAddress && remote?.address === expected.remoteAddress }),
         path: pair ? { state: pair.state, nominated: pair.nominated, local: local?.candidateType, remote: remote?.candidateType,
           protocol: local?.protocol, remoteProtocol: remote?.protocol } : null };
     },
@@ -285,9 +287,13 @@ function browserFixture(createHlsSwarm, loadCore, probe) {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const probe = process.argv.includes('--buffered-probe');
+const peerEgressCap = process.argv.includes('--peer-egress-cap');
 const pairIndex = process.argv.indexOf('--probe-pairs');
 const probePairs = pairIndex < 0 ? 2 : Number(process.argv[pairIndex + 1]);
 assert(pairIndex < 0 || probe && Number.isSafeInteger(probePairs) && probePairs >= 1 && probePairs <= 2, '--probe-pairs is 1 or 2 within --buffered-probe');
+assert(!peerEgressCap || probe && probePairs === 2, '--peer-egress-cap requires --buffered-probe and two counterbalanced pairs');
+assert(!peerEgressCap || process.platform === 'linux' && process.getuid?.() > 0,
+  '--peer-egress-cap requires the Linux namespace fixture and a non-root runner user');
 const payload = Uint8Array.from({ length: probe ? 1536 * 1024 : 6 * 1024 * 1024 }, (_, index) => (index * 131 + 17) % 251);
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const expectedHash = sha256(payload), pieceSize = commitmentPieceSize(payload.length);
@@ -316,11 +322,17 @@ const bundle = await build({ stdin: { contents: `import { createHlsSwarm } from 
 const requests = [], timers = new Set();
 let relay, server, browser, guard, pages = [];
 const results = [], errors = [];
+const stopCapped = new AbortController();
+const interruptCapped = () => stopCapped.abort(new Error('Capped buffered probe interrupted'));
 const receiptIndex = process.argv.indexOf("--receipt");
 const saveReceipt = async value => {
   if (receiptIndex >= 0) await writeFile(process.argv[receiptIndex + 1], `${JSON.stringify(value, null, 2)}\n`);
 };
 try {
+  if (peerEgressCap) {
+    process.once('SIGINT', interruptCapped);
+    process.once('SIGTERM', interruptCapped);
+  }
   relay = await startLocalRelay({ replayEphemeral: false });
   server = createServer((request, response) => {
     const url = new URL(request.url, "http://localhost");
@@ -357,11 +369,15 @@ try {
     send();
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
-  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true,
-    args: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
   const base = `http://127.0.0.1:${server.address().port}`;
+  const executablePath = process.env.CHROME_PATH || (peerEgressCap ? '/opt/google/chrome/chrome' : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+  const browserArgs = ['--disable-features=WebRtcHideLocalIpsWithMdns', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
+  if (!peerEgressCap) browser = await chromium.launch({ executablePath, headless: true, args: browserArgs });
   if (probe) {
+    const launchCapped = peerEgressCap ? () => launchPeerEgressRoom({ executablePath, browserArgs,
+      loopbackUrls: [base, relay.url], signal: stopCapped.signal }) : null;
     const result = await runNativeBufferedProbe({ browser, base, descriptors, probePairs, requests, saveReceipt,
+      launchCapped, signal: peerEgressCap ? stopCapped.signal : null,
       wasmSha256: sha256(wasm), bundleSha256: sha256(bundle.outputFiles[0].contents), openRoom(arm) {
         probeArm = arm;
         bootstrap = makeBootstrap();
@@ -463,6 +479,8 @@ try {
   console.error(JSON.stringify(failure, null, 2));
   throw error;
 } finally {
+  process.off('SIGINT', interruptCapped);
+  process.off('SIGTERM', interruptCapped);
   clearTimeout(guard); for (const timer of timers) clearTimeout(timer);
   await browser?.close();
   server?.closeAllConnections();

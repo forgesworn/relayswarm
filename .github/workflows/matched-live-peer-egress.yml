@@ -40,6 +40,10 @@ on:
         description: Record Chrome frame-counter timing during a sustained comparison
         type: boolean
         default: false
+      bufferedNativeProbe:
+        description: Compare one/two initial signed pieces under the 10 Mbit/s fixture cap, without video
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,7 +53,7 @@ jobs:
     if: >-
       github.repository == 'forgesworn/RelaySwarm' &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'))
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !inputs.bufferedNativeProbe))
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.sustainedComparison && (inputs.repeats == '2' && 55 || 35) || 20 }}
     steps:
@@ -127,4 +131,42 @@ jobs:
           name: matched-live-peer-egress
           path: artifacts/matched-live-peer-egress/**/*.json
           if-no-files-found: warn
+          retention-days: 14
+
+  buffered-native-probe:
+    if: >-
+      github.repository == 'forgesworn/RelaySwarm' &&
+      github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.bufferedNativeProbe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node --test test/support/rtc-path-witness.test.mjs test/support/native-buffered-probe.test.mjs
+      - run: npx playwright-core install --with-deps chrome
+      - name: Compare signed piece assignments in four isolated rooms
+        env:
+          CHROME_PATH: /opt/google/chrome/chrome
+        run: |
+          mkdir -p artifacts/buffered-native-probe
+          receipt=artifacts/buffered-native-probe/results.json
+          status=0
+          node test/zero-budget-peer-race-native-browser.mjs --buffered-probe --probe-pairs 2 --peer-egress-cap \
+            --receipt "$receipt" > artifacts/buffered-native-probe/chrome.log 2>&1 || status=$?
+          jq '{ok, complete, browserVersion, comparisons, attempts: [.attempts[]? | {arm, phase, ok, error, network: .network.targetDelta, teardown: .network.teardown}]}' "$receipt"
+          test "$status" -eq 0
+          jq -e '.ok and .complete and .profile.nativeLinkShaped and ([.comparisons[].order] == [[1,2],[2,1]]) and
+            (.attempts | length == 4) and all(.attempts[]; .ok and .network.teardown.ok and .network.after.profile.capBitsPerSecond == 10000000)' "$receipt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: buffered-native-probe
+          path: artifacts/buffered-native-probe/
+          if-no-files-found: error
           retention-days: 14
