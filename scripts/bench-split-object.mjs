@@ -146,10 +146,24 @@ try {
       observation.sample = sample;
       assert.ok(Number.isFinite(sample.readyMs) && sample.readyMs >= 0);
       const requests = reuse ? sample.requests : [sample];
-      assert.equal(requests.length, sequence.length);
+      assert.ok(requests.length > 0 && requests.length <= sequence.length);
       for (const [index, request] of requests.entries()) assertRequest(request, sequence[index]);
-      if (arm.name !== "chromeWebTransport") assert.ok(sample.path, "Missing reciprocal native ICE evidence");
-      if (reuse && arm.name === "chromeWebRtc") assert.deepEqual(sample.donorRequests, sequence);
+      if (sample.interruption) {
+        assert.ok(reuse && arm.name === "chromeWebRtc", "Unexpected interruption outside the reused WebRTC arm");
+        const { afterPosition, reason, drainMs } = sample.interruption;
+        assert.equal(afterPosition, requests.length);
+        assert.equal(requests.at(-1).deadlineMet, false);
+        assert.ok(["request-abort", "request-timeout"].includes(reason));
+        assert.ok(Number.isFinite(drainMs) && drainMs >= 0);
+        assert.deepEqual(sample.path.stableThroughClose, { donor: true, audience: true });
+        observation.blockedPositions = sequence.slice(afterPosition).map((object, index) =>
+          ({ position: afterPosition + index + 1, size: object.size }));
+      } else assert.equal(requests.length, sequence.length);
+      if (arm.name !== "chromeWebTransport") {
+        assert.ok(sample.path.before, "Missing initial reciprocal native ICE evidence");
+        if (!sample.interruption) assert.deepEqual(sample.path.after, sample.path.before);
+      }
+      if (reuse && arm.name === "chromeWebRtc") assert.deepEqual(sample.donorRequests, sequence.slice(0, requests.length));
       const verifiedBytes = requests.reduce((sum, request) => sum + request.verifiedBytes, 0);
       // Wait for bounded close traffic outside the renderer's timed interval.
       await delay(40, null, { signal: controller.signal });
@@ -164,8 +178,14 @@ try {
   assert.equal(rows.length, delayProfiles.length * samples * arms.length * (reuse ? 1 : objects.length));
   const measured = rows.flatMap(row => reuse ? row.sample.requests : [row.sample]);
   receipt.summary = { zeroUpperMs: zeroUpper, delayLowerMs: delayLower, measuredAttempts: measured.length,
-    onTime: measured.filter(row => row.deadlineMet).length,
-    ...(reuse && { measuredSessions: rows.length }) };
+    onTime: measured.filter(row => row.deadlineMet).length };
+  if (reuse) {
+    const blockedPositions = rows.reduce((sum, row) => sum + (row.blockedPositions?.length ?? 0), 0);
+    const plannedPositions = rows.length * objects.length * 2;
+    assert.equal(plannedPositions, measured.length + blockedPositions);
+    Object.assign(receipt.summary, { measuredSessions: rows.length, plannedPositions, blockedPositions,
+      interruptedSessions: rows.filter(row => row.sample.interruption).length });
+  }
 } catch (error) {
   receipt.failures.push(error.phase ? `${error.phase}: ${error.message}` : error.message);
   if (pending) {

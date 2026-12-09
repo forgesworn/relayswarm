@@ -10,7 +10,7 @@ export function createSplitObjectSeat(core, { role, address, peerAddress, bytesL
     pc.addEventListener("datachannel", ({ channel }) => resolve(channel), { once: true });
   });
   let channel, link, raw, failure, sawRequest = false;
-  let wakeDrain, witnessedIce, witnessedPair, selectionChanges = 0;
+  let wakeDrain, witnessedIce, witnessedPair, linkClosure, selectionChanges = 0;
   const donorRequests = [];
   const selectionChanged = () => { selectionChanges++; };
   const recordFailure = error => { failure ??= error; wakeDrain?.(); };
@@ -62,7 +62,13 @@ export function createSplitObjectSeat(core, { role, address, peerAddress, bytesL
           }
           donorRequests.push(object);
           return sources.get(key);
-        }, onClose: closed => recordFailure(new Error("WASM PeerLink closed: " + closed.closeReason)),
+        }, onClose: closed => {
+          const error = new Error("WASM PeerLink closed: " + closed.closeReason);
+          const currentIce = pc.sctp?.transport?.iceTransport;
+          linkClosure ??= { reason: closed.closeReason, error,
+            stablePath: Boolean(witnessedIce && selectionChanges === 0 && (!currentIce || currentIce === witnessedIce)) };
+          recordFailure(error);
+        },
         ...(objects && { onScheduleChange: current => { if (!current.busy) wakeDrain?.(); } }) });
       if (link.kind !== "wasm" || link.closed) throw new Error("WASM PeerLink failed to initialise");
     }
@@ -113,7 +119,7 @@ export function createSplitObjectSeat(core, { role, address, peerAddress, bytesL
     checkFailure();
     const controller = new AbortController();
     const at = performance.now();
-    const timer = setTimeout(() => controller.abort(), Math.max(0, deadlineMs - (performance.now() - at)));
+    const timer = setTimeout(() => controller.abort(), Math.max(0, Math.ceil(deadlineMs - (performance.now() - at))));
     let report, bytes;
     try {
       if (raw) {
@@ -159,9 +165,15 @@ export function createSplitObjectSeat(core, { role, address, peerAddress, bytesL
             guard = setTimeout(() => reject(new Error("Reused receiver did not complete its cancellation drain")), link.drainTimeoutMs + 250);
           });
         } finally { clearTimeout(guard); wakeDrain = undefined; }
+        const drainMs = performance.now() - drainStarted;
+        row.deadlineDiagnostics.drainMs = drainMs;
+        const expectedReason = { abort: "request-abort", timeout: "request-timeout" }[row.deadlineDiagnostics.outcome];
+        if (linkClosure && failure === linkClosure.error && expectedReason && linkClosure.reason === expectedReason &&
+            row.verifiedBytes === 0) {
+          return { requests, interruption: { afterPosition: index + 1, reason: expectedReason, drainMs } };
+        }
         checkFailure();
         if (link.busy || channel.readyState !== "open") throw new Error("Reused receiver did not become idle on the same channel");
-        row.deadlineDiagnostics.drainMs = performance.now() - drainStarted;
       } catch (error) {
         return { requests, failure: { index: index + 1, stage, message: error.message.slice(0, 200) } };
       }
@@ -169,11 +181,30 @@ export function createSplitObjectSeat(core, { role, address, peerAddress, bytesL
     return { requests };
   }
 
+  async function sequenceTerminal(reason) {
+    // The receiver's expected Core close may already have removed its stats.
+    // Its terminal callback must attest the still-witnessed pre-request pair.
+    const expected = donor ? ["channel-close", "native-closed"] : [reason];
+    if (donor && !failure) {
+      try { await path(); } catch (error) {
+        if (!linkClosure || failure !== linkClosure.error) throw error;
+      }
+    }
+    if (!donor || failure) {
+      if (!linkClosure || failure !== linkClosure.error || !expected.includes(linkClosure.reason)) {
+        checkFailure();
+        throw new Error("The reused receiver did not witness the expected terminal close");
+      }
+      if (!linkClosure.stablePath) throw new Error("Selected ICE pair changed before the reused channel closed");
+    }
+    return { stableThroughClose: true, donorRequests };
+  }
+
   return {
     offer: () => description(() => pc.createOffer()),
     async answer(offer) { await pc.setRemoteDescription(offer); return description(() => pc.createAnswer()); },
     accept: answer => pc.setRemoteDescription(answer),
-    ready, prepare, path, request, sequence,
+    ready, prepare, path, request, sequence, sequenceTerminal,
     sawRequest: () => { checkFailure(); return raw?.sawRequest() ?? sawRequest; },
     sequenceRequests: () => { checkFailure(); return donorRequests; },
     close() {
@@ -222,12 +253,26 @@ async function runSplitObjectSession(pages, input, { addresses, bounded, readyTi
     let result;
     if (input.objects) {
       partial = { readyMs, senderLowThresholdBytes: sender.lowThresholdBytes, path: { before } };
-      const { requests, failure } = await bounded(call("audience", "sequence", input.deadlineMs),
+      const { requests, failure, interruption } = await bounded(call("audience", "sequence", input.deadlineMs),
         input.objects.length * (input.deadlineMs + 3_250) + 5_000, "Split WebRTC request sequence");
       partial.requests = requests;
       if (failure) {
         partial.failure = failure;
         throw new Error(`Sequence request ${failure.index} ${failure.stage} failed: ${failure.message}`);
+      }
+      if (interruption) {
+        partial.interruption = interruption;
+        phase = "path-after";
+        assert.ok(interruption.afterPosition >= 1 && interruption.afterPosition <= input.objects.length);
+        assert.equal(requests.length, interruption.afterPosition, "Interrupted sequence did not retain its exact request prefix");
+        const [donor, audience] = await bounded(both("sequenceTerminal", () => interruption.reason), readyTimeoutMs,
+          "Split WebRTC interrupted path witness");
+        partial.donorRequests = donor.donorRequests;
+        assert.deepEqual(donor.donorRequests, input.objects.slice(0, interruption.afterPosition),
+          "The reused donor did not see the exact interrupted request prefix");
+        assert.ok(donor.stableThroughClose && audience.stableThroughClose, "Missing interrupted ICE path witness");
+        partial.path.stableThroughClose = { donor: true, audience: true };
+        return partial;
       }
       const donorRequests = await bounded(call("donor", "sequenceRequests"), readyTimeoutMs, "Split donor request sequence receipt");
       partial.donorRequests = donorRequests;

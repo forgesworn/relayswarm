@@ -227,18 +227,29 @@ RelaySwarm's WASM WebRTC PeerLink with WebTransport. Each trial sends the
 matching six-object sequence on one connection per arm. The 200,000 B,
 670,000 B and 6 MiB objects repeat once, with six trial pairs per delay phase.
 Each of the three size rotations occurs with both arm orders. Each hosted
-receipt covers 48 sessions and 288 object attempts over the four phases.
+receipt covers 48 sessions and 288 scheduled object positions over the four
+phases.
 
 The first request measures an established connection's initial object.
 Requests two through six use the same connection. The receiver starts each
 request after the preceding integrity check, with no deliberate pacing.
 On timeout, the existing PeerLink must finish its cancellation drain or the
 WebTransport request must cancel its stream before demand resumes. The
-receipt records the time spent waiting for that cleanup separately from the
-missed request's deadline. The link counters attest aggregate session
-traffic. The three-second deadline and verification rule apply to every
-object. The fixture measures serial synthetic requests with one recipient
-and shaped delay inside one Linux host.
+receipt records cleanup time separately from request time. If a PeerLink
+closes at the end of its cancellation drain, the missed request receives
+zero credit and later positions on that session are counted as blocked.
+The matched schedule still runs on subsequent sessions. The link counters
+attest aggregate session traffic. The three-second deadline and verification
+rule apply to every object. The fixture measures serial synthetic requests
+with one recipient and shaped delay inside one Linux host.
+
+The first hosted attempt at `2babed9` stopped on both runners after the
+first 6 MiB request on a WebRTC session missed the deadline in a delayed
+phase. Chrome had received 3,997,696 B on one runner and 3,588,096 B on the
+other. Each receiver closed at the end of the cancellation drain with
+`request-abort`. The receipts retain both misses and confirm fixture
+teardown. The interrupted run did not complete the comparison.
+[Initial hosted attempt](https://github.com/forgesworn/relayswarm/actions/runs/48207510312)
 
 ### Chrome low-buffer threshold comparison
 
