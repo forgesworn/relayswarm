@@ -9,7 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { chromium } from "playwright-core";
-import { sameExecutableFile, selectFixtureFfmpeg } from "./support/broadcast-fixture-ffmpeg.mjs";
+import { fingerprintFixtureExecutable, sameExecutableFile, selectFixtureFfmpeg } from "./support/broadcast-fixture-ffmpeg.mjs";
 
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/opt/google/chrome/chrome" },
@@ -88,6 +88,12 @@ async function readableExecutable(operation) {
   catch (error) { if (["EACCES", "EPERM"].includes(error.code)) return null; throw error; }
 }
 
+async function isSelectedEncoder(exe, executable) {
+  return executable === selectedFfmpeg.path
+    && sameExecutableFile(await readableExecutable(() => stat(exe, { bigint: true })), selectedFfmpeg.fileIdentity)
+    && await readableExecutable(() => readlink(exe)) === executable;
+}
+
 async function encoderWriters(generation = null) {
   // Include stock and selected paths, even after unlink, so a detached or
   // unexpected writer cannot satisfy the exclusion and retirement checks.
@@ -105,11 +111,11 @@ async function encoderWriters(generation = null) {
     const low = args.find((arg) => arg.startsWith(`${media}/run-`) && arg.endsWith("/low/index.m3u8"));
     const run = low?.slice(media.length + 1, -"/low/index.m3u8".length);
     if (!run || (generation && run !== generation) || !args.includes(join(media, run, "high/index.m3u8"))) return null;
-    const selectedExecutable = executable === selectedFfmpeg.path
-      && sameExecutableFile(await readableExecutable(() => stat(exe, { bigint: true })), selectedFfmpeg.fileIdentity)
-      && await readableExecutable(() => readlink(exe)) === executable;
+    const selectedExecutable = await isSelectedEncoder(exe, executable);
     const current = await processIdentity(Number(pid));
-    return sameProcess(first, current) && live(current) ? { ...current, run, selectedExecutable } : null;
+    return sameProcess(first, current) && live(current)
+      ? { ...current, run, selectedExecutable, selectedEncoder: selectedExecutable }
+      : null;
   }));
   return found.filter(Boolean);
 }
@@ -117,12 +123,13 @@ async function encoderWriters(generation = null) {
 async function workerUnder(cli, run, deadline) {
   return until(`encoder descended from ${cli.name}`, deadline, async () => {
     const [worker, ...others] = await encoderWriters(run);
-    if (!worker?.selectedExecutable || others.length) return false;
+    if (!worker || others.length) return false;
     const group = await processIdentity(worker.parent);
     const guardian = group && await processIdentity(group.parent);
     const parent = guardian && await processIdentity(guardian.parent);
-    return live(group) && live(guardian) && group.group === group.pid && worker.group === group.group && sameProcess(parent, cli.identity)
-      ? { worker, group, guardian } : false;
+    if (!live(group) || !live(guardian) || group.group !== group.pid || worker.group !== group.group || !sameProcess(parent, cli.identity)) return false;
+    assert.ok(worker.selectedEncoder, `${cli.name} did not start the selected FFmpeg executable`);
+    return { worker, group, guardian };
   });
 }
 
@@ -241,8 +248,11 @@ async function sourceTracks(input) {
 async function retainedProcesses() {
   const current = await Promise.all([router, producer].map((record) => processIdentity(record.identity.pid)));
   assert.ok([router, producer].every((record, index) => !record.exit && live(current[index]) && sameProcess(record.identity, current[index])), "Router and source must remain the same processes throughout");
-  const source = await readableExecutable(() => stat(`/proc/${producer.identity.pid}/exe`, { bigint: true }));
-  assert.ok(sameExecutableFile(source, selectedFfmpeg.fileIdentity), "The source must run the identified FFmpeg executable throughout");
+  const source = `/proc/${producer.identity.pid}/exe`;
+  assert.ok(await isSelectedEncoder(source, await readableExecutable(() => readlink(source))), "The source must run the identified FFmpeg executable throughout");
+  const observedProducer = await processIdentity(producer.identity.pid);
+  assert.ok(live(observedProducer) && sameProcess(producer.identity, observedProducer), "Source changed during the executable check");
+  receipt.encoder.producerVerified = true;
   return current;
 }
 
@@ -339,6 +349,7 @@ async function run() {
   selectedFfmpeg = await selectFixtureFfmpeg(values.ffmpeg, { signal: signal.signal });
   const { path: ffmpeg, provenance } = selectedFfmpeg;
   Object.assign(receipt.scope, provenance);
+  receipt.encoder = { version: provenance.ffmpegVersion, binarySha256: provenance.ffmpegBinarySha256, producerVerified: false };
   const binary = resolve(values.mediamtx);
   const verified = await exec(process.execPath, [fileURLToPath(new URL("./broadcast-browser.mjs", import.meta.url)), "--verify-mediamtx-only", "--mediamtx", binary], { timeout: 10_000, signal: signal.signal });
   Object.assign(receipt.scope, JSON.parse(verified.stdout));
@@ -433,6 +444,9 @@ async function run() {
   assert.deepEqual(await generationFiles(frozen.run), oldFiles, "Retired generation file metadata changed after retirement");
   receipt.after.retiredGenerationUnchanged = { lowFiles: oldFiles.low.length, highFiles: oldFiles.high.length };
   assert.ok(viewers.every(({ record }) => record.navigations === 1 && record.pageErrors.length === 0), "Viewer navigation or uncaught page error during recovery");
+  const finalEncoder = await fingerprintFixtureExecutable(ffmpeg, { signal: signal.signal });
+  assert.ok(sameExecutableFile(finalEncoder.fileIdentity, selectedFfmpeg.fileIdentity)
+    && finalEncoder.sha256 === receipt.encoder.binarySha256, "FFmpeg executable changed during recovery");
   receipt.stage = "finished";
   log(`recovered both original viewers in ${receipt.after.killToBothDecodedMs} ms`);
 }
