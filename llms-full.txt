@@ -9204,10 +9204,21 @@ routes through the shaped loopback interface. The qdisc recorded zero drops.
 | Zero added delay | 190.25 / 170.20 ms | 212.00 / 203.70 ms |
 | Approximately 24.05 ms RTT | 797.10 / 835.00 ms | 1,045.50 / 1,519.70 ms |
 
-Each cell has 12 attempts per arm. Both implementations took longer under
-delay, including the minimal JavaScript control. Separate-host behaviour,
-loss tolerance and comparison with an equivalent QUIC topology remain open.
-[Hosted timing, route and cleanup evidence](https://github.com/forgesworn/relayswarm/actions/runs/48202008519)
+Each cell has 12 attempts per arm.
+[First hosted timing, route and cleanup receipt](https://github.com/forgesworn/relayswarm/actions/runs/48202008519)
+
+The repeat at `47a2d56` used identical benchmark code and the same Chrome
+version on a different hosted runner kernel. The delayed profile measured
+approximately 24.18 ms RTT. The repeat met 120 of 144 deadlines. All 24
+misses occurred at 6 MiB under delay, 12 in each arm. Every missed request
+received metadata and began delivering the object. At the deadline the WASM
+arm had received 5,701,632–6,111,232 B and the control had received
+5,668,864–5,881,856 B. Every miss earned zero verified bytes and the qdisc
+recorded zero drops. Across the two runs, each arm met 24/24 zero-delay
+6 MiB deadlines and 12/24 delayed ones. The deadline failure appeared in
+both implementations on the second host. Separate-host behaviour, loss
+tolerance and an equivalent QUIC topology remain open.
+[Repeat timing, route and cleanup receipt](https://github.com/forgesworn/relayswarm/actions/runs/48202786973)
 
 ### Chrome low-buffer threshold comparison
 
