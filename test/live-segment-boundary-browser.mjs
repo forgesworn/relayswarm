@@ -21,6 +21,14 @@ const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) => execFileSync("git", args, { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 }).trim();
 const external = values["media-dir"] ? resolve(values["media-dir"]) : null;
 const receiptPath = resolve(values.receipt ?? join(values.resultsDir, "live-segment-boundary.json"));
+const scenarios = [
+  { name: "ordinary-auto-start", boundary: false },
+  { name: "boundary-auto-start", boundary: true },
+  { name: "ordinary-auto-start-and-switch", boundary: false, switchAfter: true },
+  { name: "boundary-auto-start-and-switch", boundary: true, switchAfter: true },
+  { name: "ordinary-manual-choice-before-buffer", boundary: false, holdFirst: true },
+  { name: "boundary-manual-choice-before-buffer", boundary: true, holdFirst: true },
+];
 const receipt = { v: 1, kind: "relayswarm-live-segment-boundary", ok: false,
   scope: { network: "loopback", autoplayOverride: false, delivery: "origin only", sameFixtureWithinRun: true,
     exposure: "initial live fMP4 playback and explicit quality choice", input: external ? "supplied live playlists" : "synthetic advancing live playlists" },
@@ -145,7 +153,7 @@ async function choose(page, level) {
   assert.deepEqual(await quality.selectOption(String(level)), [String(level)]);
 }
 
-async function playbackCase(browser, demo, input, { boundary, holdFirst }, result) {
+async function playbackCase(browser, demo, input, { boundary, holdFirst, switchAfter }, result) {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -163,7 +171,7 @@ async function playbackCase(browser, demo, input, { boundary, holdFirst }, resul
       const path = new URL(route.request().url()).pathname;
       const demand = firstDemand(await observation(page).catch(() => ({ records: [] })));
       const object = input.mediaObjects.get(path);
-      if (demand?.state.segmentBoundary !== true || demand.mediaPath !== path || demand.fragment.level !== object.level || demand.fragment.sequence !== object.sequence) return route.continue();
+      if (demand?.state.segmentBoundary !== boundary || demand.mediaPath !== path || demand.fragment.level !== object.level || demand.fragment.sequence !== object.sequence) return route.continue();
       // Hold a real origin response, after the app started loading that object.
       result.held = { request: path, ...object };
       try {
@@ -192,7 +200,7 @@ async function playbackCase(browser, demo, input, { boundary, holdFirst }, resul
       const before = await observation(page);
       result.beforeChoice = before.state;
       result.firstDemand = firstDemand(before);
-      assert.equal(before.state.segmentBoundary, true, "The qualifying first media request did not arm the boundary");
+      assert.equal(before.state.segmentBoundary, boundary, "First genuine media demand disagreed with the URL option");
       assert.equal(before.state.startupBuffered, false);
       assert.deepEqual(before.state.media.buffered, []);
       assert.equal(before.state.autoLevel, true);
@@ -221,11 +229,11 @@ async function playbackCase(browser, demo, input, { boundary, holdFirst }, resul
       assert.equal(result.firstDemand?.state.segmentBoundary, boundary, "First genuine media demand disagreed with the URL option");
       assert.equal(after.state.segmentBoundary, false, "The startup option remained active after the first frame");
       assert.equal(after.state.autoLevel, true);
-      if (boundary) {
-        result.firstPlayableBuffer = after.records.find(({ event, fragment, state }) =>
-          event === "FRAG_BUFFERED" && fragment?.main && !fragment.bitrateTest && state.startupBuffered === true);
-        assert.equal(result.firstPlayableBuffer?.state.segmentBoundary, false, "The option must retire at the first playable buffer");
-        for (const key of ["level", "sequence", "cc"]) assert.equal(result.firstPlayableBuffer.fragment[key], result.firstDemand.fragment[key]);
+      result.firstPlayableBuffer = after.records.find(({ event, fragment, state }) =>
+        event === "FRAG_BUFFERED" && fragment?.main && !fragment.bitrateTest && state.startupBuffered === true);
+      assert.equal(result.firstPlayableBuffer?.state.segmentBoundary, false, "The option must retire at the first playable buffer");
+      for (const key of ["level", "sequence", "cc"]) assert.equal(result.firstPlayableBuffer.fragment[key], result.firstDemand.fragment[key]);
+      if (switchAfter) {
         const initialHeight = await page.evaluate(() => window.boundaryInteraction.frames[0].height);
         const wanted = input.levels.findIndex(level => level.height !== initialHeight);
         assert.ok(wanted === 0 || wanted === 1);
@@ -298,11 +306,7 @@ try {
   receipt.observedBundle = demo.observation;
   browser = await chromium.launch({ executablePath: values.chrome, headless: true, timeout: 10000 });
   receipt.chrome = browser.version();
-  for (const config of [
-    { name: "ordinary-auto-start", boundary: false, holdFirst: false },
-    { name: "boundary-auto-start-and-switch", boundary: true, holdFirst: false },
-    { name: "boundary-manual-choice-before-buffer", boundary: true, holdFirst: true },
-  ]) {
+  for (const config of scenarios) {
     const result = { ...config, ok: false };
     receipt.cases.push(result);
     await playbackCase(browser, demo, await inspectLadder(directory), config, result);
@@ -319,7 +323,7 @@ try {
     try { await close(); receipt.cleanup[name] = true; }
     catch (error) { receipt.cleanup[name] = false; receipt.failures.push(`${name}: ${String(error)}`); }
   }
-  receipt.ok = receipt.failures.length === 0 && receipt.cases.length === 3 && receipt.cases.every(result => result.ok);
+  receipt.ok = receipt.failures.length === 0 && receipt.cases.length === scenarios.length && receipt.cases.every(result => result.ok);
   await writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx" });
   console.log(JSON.stringify({ ok: receipt.ok, receipt: receiptPath, failures: receipt.failures,
     cases: receipt.cases.map(({ name, ok, firstFrameMs, renderedChoice }) => ({ name, ok, firstFrameMs, renderedChoice })) }));
