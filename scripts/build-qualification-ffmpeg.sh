@@ -17,11 +17,23 @@ mkdir -- "$1"
 build=$(realpath -- "$1")
 mkdir "$build/provenance"
 provenance=$build/provenance
-curl_options=(--fail --silent --show-error --location --retry 2 --max-time 90)
-curl "${curl_options[@]}" "$source_url" -o "$build/ffmpeg-source.tar.xz"
-curl "${curl_options[@]}" "$source_url.asc" -o "$build/release-signature.asc"
-curl "${curl_options[@]}" https://ffmpeg.org/ffmpeg-devel.asc -o "$build/signer.asc"
-printf '%s  %s\n' "$source_sha" "$build/ffmpeg-source.tar.xz" | sha256sum --check
+curl_options=(--fail --silent --show-error --location --connect-timeout 15 --max-time 90)
+archive=$build/ffmpeg-source.tar.xz
+download_url=
+for mirror in https://deb.debian.org/debian/pool/main/f/ffmpeg/ffmpeg_9.1.orig.tar.xz \
+  https://sources.buildroot.net/ffmpeg/ffmpeg-9.1.tar.xz "$source_url"; do
+  if curl "${curl_options[@]}" "$mirror" -o "$archive" &&
+    printf '%s  %s\n' "$source_sha" "$archive" | sha256sum --check; then
+    download_url=$mirror
+    break
+  fi
+done
+if [[ -z "$download_url" ]]; then
+  echo 'Could not download the pinned FFmpeg source archive.' >&2
+  exit 1
+fi
+curl "${curl_options[@]}" --retry 2 "$source_url.asc" -o "$build/release-signature.asc"
+curl "${curl_options[@]}" --retry 2 https://ffmpeg.org/ffmpeg-devel.asc -o "$build/signer.asc"
 gpg --batch --no-options --dearmor -o "$build/signer.gpg" "$build/signer.asc"
 gpgv --keyring "$build/signer.gpg" --status-fd 1 "$build/release-signature.asc" "$build/ffmpeg-source.tar.xz" \
   > "$provenance/release-signature-verification.txt"
@@ -79,11 +91,12 @@ if grep -q 'not found' "$provenance/ffmpeg-runtime-links.txt"; then
 fi
 awk '/=> \// {print $3}' "$provenance/ffmpeg-runtime-links.txt" | sort -u | xargs -r sha256sum \
   > "$provenance/ffmpeg-runtime-libraries.sha256"
-jq -n --arg source "$source_url" --arg signer "$signer" \
+jq -n --arg source "$source_url" --arg downloadUrl "$download_url" --arg signer "$signer" \
   --arg image "$image" --arg aptSnapshot "$snapshot" --arg archiveSha256 "$source_sha" \
   --arg buildRecipeSha256 "$(sha256sum "$0" | cut -d ' ' -f 1)" \
   --arg ffmpegSha256 "$(awk '$2 == "ffmpeg" {print $1}' "$provenance/SHA256SUMS")" \
-  '{source: {url: $source, version: "9.1", openPgpSigner: $signer, patches: [], archiveSha256: $archiveSha256},
+  '{source: {url: $source, downloadUrl: $downloadUrl,
+     version: "9.1", openPgpSigner: $signer, patches: [], archiveSha256: $archiveSha256},
     build: {image: $image, aptSnapshot: $aptSnapshot, recipeSha256: $buildRecipeSha256},
     ffmpegSha256: $ffmpegSha256}' > "$provenance/build.json"
 cat "$provenance/build.json"
