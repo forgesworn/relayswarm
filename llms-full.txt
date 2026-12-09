@@ -9779,7 +9779,7 @@ An entry remains open until the evidence described below exists.
 
 ## Source checkpoint — 9 December 2026
 
-This checkpoint covers `main` at `10a44ee` and the hosted runs linked below.
+This checkpoint covers `main` through `10a0e61` and the revisions linked below.
 The latest published experimental prerelease is
 [v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5).
 The October entries record earlier deployed pilots.
@@ -9797,6 +9797,24 @@ The October entries record earlier deployed pilots.
   playback and sharing. Origin body bytes for common accepted media were
   identical. Whole-room origin body bytes rose 6.04% across the two pairs.
   [Audience-lag comparison](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#live-delivery-qualification-8-december-2026)
+- **P01/P10 transport recovery.** After a holder disconnect, buffered mixed
+  transfers keep verified origin ranges and repair within the original
+  deadline. The main-thread and worker regressions each fetched exactly 1 MiB
+  from origin across disjoint HTTP 206 responses. JavaScript and Rust also keep
+  the original upload watchdog when a stale WebRTC low-water event arrives
+  while the send buffer is still above its limit. Four focused regressions
+  passed together on merged `10a0e61`. The hosted end-to-end and realtime
+  workflows passed on both pull request heads, including the stock FFmpeg 4K
+  smoke tests.
+  [Holder disconnect](https://github.com/forgesworn/relayswarm/pull/166) ·
+  [Upload backpressure](https://github.com/forgesworn/relayswarm/pull/168)
+- **P02 browser recovery.** Draft `0a50b9a` requires fresh playback evidence
+  after a fatal Media Source Extensions reset. The recovery and demo client
+  suites passed 134 cases. Hosted Chrome passed the recovery suite with stock
+  FFmpeg 8.0.1, including VOD and live media repair. Paired recovery
+  qualification remains open pending the in-house build.
+  [Recovery draft](https://github.com/forgesworn/relayswarm/pull/167) ·
+  [Stock playback job](https://github.com/forgesworn/relayswarm/actions/runs/48211657447/job/147989131839)
 - **P04 admission.** Merged fixes preserve shared request capacity after an
   address refusal and charge completed ticket issuance against the window in
   effect when the ticket completes. Field capacity remains open.
