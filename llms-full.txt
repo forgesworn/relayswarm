@@ -3989,6 +3989,52 @@ same-media and repeatable origin-savings gates. The bounded window remains
 restricted to the qualification build.
 [Hosted completion-window receipts](https://github.com/forgesworn/relayswarm/actions/runs/48353184467/artifacts/16310388668)
 
+### Rechecking a low peer rate against verified transfers
+
+The qualification build at `4ab2f3c` can widen the first request when
+the shorter window fits fewer than two pieces at the stored peer rate.
+The existing estimator requires at least three different accepted
+segments and 300 ms of combined short flow. For this case the samples
+must be newer than the last sustained flow measurement and belong to
+the same live rendition, continuity and admitted connection. The loader
+supplies the probe size to Core for that load and keeps the stored rate
+available for subsequent loads.
+
+Replaying the low-saving Sapflow receipt gave a one-piece capacity at
+the recorded rate for sequences 17–28. Four short transfers accepted
+on sequences 17–20 supplied 392.9 ms of verified flow. The estimator
+would then have offered three pieces at sequence 21 using its recorded
+deadline. The controlled loader regression reproduced the one-piece limit on
+`a3736a1` and verified two recoveries on `4ab2f3c`. In both recoveries,
+HTTP started within 25 ms and before the peer request, received only
+the complementary ranges and delivered the exact signed object once.
+
+The hosted repeat used the same Sapflow and stock Ubuntu FFmpeg binary
+digests as the earlier comparison, with Chrome 159.0.8154.58 and the
+calibrated 10 Mbit/s donor cap. All four bounded audiences held UHD
+after the initial upshift. Their 56 bounded starts contained 12 wider
+probes for previously unmeasured rates and zero slow-rate recoveries.
+Every known rate projected at least seven pieces within the time
+remaining at Core start. The table measures the bounded profile in this
+run. The recovery branch was exercised in the controlled regression.
+
+| Packager and repeat | Audience origin saved against its own plain HLS room | Matched and whole-room origin change against unbounded peer-first |
+|--------------------|-----------------------------------------------------------------:|---------------------------------------------------------------:|
+| Sapflow 1 | 7,520,256 B (6.96%) | 6,029,312 B less |
+| Sapflow 2 | 7,094,272 B (6.56%) | 4,259,840 B less |
+| Stock FFmpeg 1 | 4,734,976 B (4.38%) | Different accepted media |
+| Stock FFmpeg 2 | 5,832,704 B (5.40%) | 4,227,072 B less |
+
+Stock FFmpeg's first unbounded audience requested HD again at sequence 27
+with 5.98 s buffered and an estimated 30.925 Mbit/s against the nominal
+31.479 Mbit/s UHD hold threshold. It recorded no emergency abort. All 32
+viewer windows had zero stalls and fatal errors. Fifteen windows reported
+212 in-window dropped frames in total, including 126 in an unbounded
+Sapflow donor and 24 in a plain HLS Sapflow audience. The strict playback
+and same-media gates failed. The frame counter receipts identify the
+affected viewers and window, with per-drop timing unmeasured.
+[Hosted playback and calibration receipts](https://github.com/forgesworn/relayswarm/actions/runs/48358856304/artifacts/16314636244)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
