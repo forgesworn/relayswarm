@@ -7,7 +7,7 @@ An entry remains open until the evidence described below exists.
 
 ## Source checkpoint — 9 December 2026
 
-This checkpoint covers `main` at `6f0b58e` and the hosted runs linked below.
+This checkpoint covers `main` at `10a44ee` and the hosted runs linked below.
 The latest published experimental prerelease is
 [v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5).
 The October entries record earlier deployed pilots.
@@ -16,9 +16,11 @@ The October entries record earlier deployed pilots.
   pairs on one encode, reversing arm order. In a stock FFmpeg run, the first
   pair saved 16,629,760 origin body bytes and passed the quality gates. The
   reverse pair saved 4,276,224 bytes and failed the strict quality gate after
-  one dropped frame in a plain-HLS donor. Paired playback on stock and
-  independently verified in-house FFmpeg remains open.
-  [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371)
+  one dropped frame in a plain-HLS donor. The merged qualification launcher
+  requires both FFmpeg executables and the expected SHA-256 from the in-house
+  build record. Paired playback remains open.
+  [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371) ·
+  [Paired launcher](https://github.com/forgesworn/relayswarm/pull/155)
 - **Three seconds of extra audience lag.** Both hosted Chrome pairs passed
   playback and sharing. Origin body bytes for common accepted media were
   identical. Whole-room origin body bytes rose 6.04% across the two pairs.
