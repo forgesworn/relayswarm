@@ -101,6 +101,54 @@ test('rate-only observations preserve absent and existing first-byte evidence in
   }
 });
 
+test("only observations that can project the requested size refresh peer evidence", async t => {
+  let at = 100_000;
+  t.mock.method(Date, "now", () => at);
+  for (const selection of [new PeerSelection(), await coreSelection()]) {
+    const link = {}, piece = 112 * 1024, segment = 6_544_280;
+    at = 100_000;
+    assert.equal(selection.projectObservedAt(segment), 0);
+    selection.observe({ firstByteMs: 43, bytes: 96 * 1024, flowMs: 592 });
+    const slowProjection = selection.projectMs(segment);
+    for (let step = 1; step <= 16; step++) {
+      at = 100_000 + step * 2000;
+      selection.observe({ firstByteMs: 43, bytes: piece, flowMs: 75 });
+      selection.record(link, 118, piece);
+    }
+    assert.equal(selection.projectMs(segment), slowProjection);
+    assert.equal(selection.lastObservedAt, at, "a piece is a recent successful outcome");
+    assert.equal(selection.projectObservedAt(piece), at, "a piece can inform an equal-sized projection");
+    assert.equal(selection.projectObservedAt(segment), 100_000, "a piece cannot refresh evidence for a whole segment");
+    assert.equal(selection.summary(link).consecutiveFailures, 0);
+
+    at += 2000;
+    selection.record(link, 1500, segment);
+    assert.equal(selection.projectObservedAt(segment), at, "a whole completion does refresh the whole-segment projection");
+    at += 2000;
+    selection.observe({ firstByteMs: 43, bytes: 220_000, flowMs: 350 });
+    assert.equal(selection.projectObservedAt(segment), at, "a qualifying flow supplies evidence across sizes");
+    assert.equal(selection.projectObservedAt(0), 0);
+  }
+});
+
+test("a flow excluded from the rate estimate does not refresh it", async t => {
+  let at = 100_000;
+  t.mock.method(Date, "now", () => at);
+  for (const selection of [new PeerSelection(), await coreSelection()]) {
+    const segment = 6_544_280;
+    at = 100_000;
+    selection.observe({ firstByteMs: 150, bytes: 96 * 1024, flowMs: 592 });
+    at += 2000;
+    selection.observe({ firstByteMs: 150, bytes: 112 * 1024, flowMs: 650 });
+    const projected = selection.projectMs(segment), longFlowAt = at;
+    at += 16_000;
+    selection.observe({ firstByteMs: 150, bytes: 112 * 1024, flowMs: 350 });
+    assert.equal(selection.projectMs(segment), projected);
+    assert.equal(selection.lastObservedAt, at);
+    assert.equal(selection.projectObservedAt(segment), longFlowAt);
+  }
+});
+
 test("seeded selection sequences match the JavaScript through WebAssembly", async () => {
   for (let seed = 1; seed <= 24; seed++) {
     const ops = selectionOps(seed, 300);
