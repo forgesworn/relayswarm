@@ -42,13 +42,17 @@ on:
         description: Compare four-viewer startup with and without the hls.js worker for both packagers
         type: boolean
         default: false
+      sapflow_browser_processes:
+        description: Compare simultaneous four-viewer starts in one and four Chrome browser processes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -66,7 +70,7 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.sapflow_sustained && 40 || 20 }}
@@ -95,7 +99,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes }}
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
         working-directory: artifacts/sapflow-checkouts/sapflow
@@ -267,6 +271,31 @@ jobs:
           node test/sapflow-startup-packager-report.mjs --transmux-worker on "${worker_on[@]}" > artifacts/sapflow-playback/worker-on-report.json || comparison=$?
           node test/sapflow-startup-packager-report.mjs --stock-first --transmux-worker off "${worker_off[@]}" > artifacts/sapflow-playback/worker-off-report.json || comparison=$?
           jq '{comparable, strictPlayback, drops: [.arms[].viewers | map(.drops)]}' artifacts/sapflow-playback/worker-{on,off}-report.json
+          test "$result" -eq 0 && test "$comparison" -eq 0
+      - name: Isolate browser process sharing during concurrent startup
+        if: ${{ !cancelled() && steps.sapflow-input.outcome == 'success' && inputs.sapflow_browser_processes }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          common=(--input "$RUNNER_TEMP/sapflow-playback-input.flv" --chrome /opt/google/chrome/chrome
+                  --origin-startup-pages 4 --packet-probe /usr/bin/ffprobe --transmux-worker on)
+          result=0 comparison=0 index=0
+          receipts=()
+          for arm in sapflow:shared ffmpeg:separate sapflow:separate ffmpeg:shared ffmpeg:shared sapflow:separate ffmpeg:separate sapflow:shared; do
+            index=$((index + 1))
+            packager="${arm%:*}"
+            processes="${arm#*:}"
+            receipt="artifacts/sapflow-playback/browser-processes-$index-$packager-$processes.json"
+            receipts+=("$receipt")
+            if [[ "$packager" == sapflow ]]; then
+              args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish")
+            else
+              args=(--reference-ffmpeg /usr/bin/ffmpeg)
+            fi
+            npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" --browser-processes "$processes" --receipt "$receipt" || result=$?
+          done
+          node test/sapflow-startup-packager-report.mjs --browser-process-comparison "${receipts[@]}" > artifacts/sapflow-playback/browser-processes-report.json || comparison=$?
+          jq '{comparable, strictPlayback, sameFirstObjectPerPackager, trials: [.arms[] | {packager, browserMode, exposure, drops: [.viewers[].drops]}]}' \
+            artifacts/sapflow-playback/browser-processes-report.json
           test "$result" -eq 0 && test "$comparison" -eq 0
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()

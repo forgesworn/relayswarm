@@ -27,6 +27,7 @@ const { values } = parseArgs({ options: {
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
   "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" }, "origin-startup-pages": { type: "string" },
   sustained: { type: "boolean" }, "transmux-worker": { type: "string" },
+  "browser-processes": { type: "string" },
 } });
 const sustained = values.sustained === true;
 const observationMs = sustained ? 300_000 : 30_000;
@@ -39,6 +40,7 @@ const receiverLiveSync = values["receiver-live-sync"];
 const startupPages = values["origin-startup-pages"];
 const packetProbe = values["packet-probe"];
 const transmuxWorker = values["transmux-worker"];
+const browserProcesses = values["browser-processes"];
 const measureStartup = startupPages !== undefined || sustained;
 assert.ok(receiverLiveSync === undefined || ["8", "11"].includes(receiverLiveSync), "--receiver-live-sync must be 8 or 11");
 assert.ok(receiverLiveSync === undefined || !values["restart-sender"], "Compare audience lag in steady playback");
@@ -47,6 +49,9 @@ assert.ok(startupPages === undefined || (receiverLiveSync === undefined && !valu
   "Compare origin-only startup separately from receiver lag and sender restart");
 assert.ok(transmuxWorker === undefined || (startupPages === "4" && ["on", "off"].includes(transmuxWorker)),
   "Use --transmux-worker on or off with four origin-only viewers");
+assert.ok(browserProcesses === undefined || (startupPages === "4" && transmuxWorker === "on" && packetProbe &&
+  ["shared", "separate"].includes(browserProcesses)),
+  "Use --browser-processes shared or separate with four origin-only viewers, the worker enabled and packet probing");
 assert.ok(!sustained || (startupPages === undefined && receiverLiveSync === undefined && !values["restart-sender"]),
   "The sustained test compares steady peer-first and origin-only playback at the same receiver target");
 assert.ok(referenceFfmpeg === undefined || ((startupPages !== undefined || sustained) && !values.sapflow && !values["rtmp-publish"]),
@@ -381,7 +386,7 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker }) {
   }, { capture: true });
 }
 
-async function viewer(browser, demo, mode, role, publication, windowEnd) {
+async function viewer({ browser, processId }, demo, mode, role, publication, windowEnd) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
   const page = await context.newPage();
   const transmuxWorkers = [];
@@ -448,6 +453,7 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
       if (decoded.firstRenderedFragment) decoded.firstRenderedFragment.sha256 = publication.digest(decoded.firstRenderedFragment.path);
     }
     return { role, ...decoded, ...http, ...(transmuxWorker !== undefined && { transmuxWorkers }),
+      ...(processId !== undefined && { browserPid: processId }),
       matchedMedia: { ...http.matchedMedia, accepted, acceptedBefore: accepted?.length, acceptedAfter: accepted?.length },
       responses: { ...responses }, errors: [...errors] };
   } };
@@ -457,7 +463,7 @@ const receipt = { version: 2, kind: "relayswarm-sapflow-playback", network: "loo
   scenario: startupPages !== undefined ? "origin-startup" : values["restart-sender"] ? "sender-reconnect" : "steady", ok: false };
 if (referenceFfmpeg !== undefined) receipt.kind = "relayswarm-ffmpeg-reference-playback";
 if (startupPages !== undefined) receipt.startup = { concurrentPages: Number(startupPages), targetSeconds: 8,
-  ...(transmuxWorker !== undefined && { transmuxWorker }) };
+  ...(transmuxWorker !== undefined && { transmuxWorker }), ...(browserProcesses !== undefined && { browserProcesses }) };
 const cleanup = [];
 try {
   const git = (...args) => execFileSync("git", args, { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 }).trim();
@@ -516,13 +522,27 @@ try {
   }
   const waitForSegments = count => waitForPublication(published => published.segments >= count, `The origin did not publish ${count} completed segments`);
   await waitForSegments(2);
-  const browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
+  const chromeOptions = { executablePath: values.chrome, headless: true, args: [
     "--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
     "--disable-features=WebRtcHideLocalIpsWithMdns", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
-  ] });
-  cleanup.push(() => browser.close());
-  receipt.chrome = browser.version();
+  ] };
+  const browsers = [];
+  if (browserProcesses === undefined) {
+    const browser = await chromium.launch(chromeOptions);
+    cleanup.push(() => browser.close());
+    browsers.push({ browser });
+  } else {
+    const count = browserProcesses === "shared" ? 1 : 4;
+    for (let index = 0; index < count; index++) {
+      const server = await chromium.launchServer({ ...chromeOptions, host: "127.0.0.1", timeout: 15_000 });
+      cleanup.push(() => server.close());
+      const browser = await chromium.connect(server.wsEndpoint(), { timeout: 5000 });
+      browsers.push({ browser, processId: server.process().pid });
+    }
+  }
+  receipt.chrome = browsers[0].browser.version();
+  assert.ok(browsers.every(({ browser }) => browser.version() === receipt.chrome), "Browser versions must match");
   let cutoffEpochMs;
   const windowEnd = () => cutoffEpochMs ?? Infinity;
   const rooms = [];
@@ -531,7 +551,8 @@ try {
     cleanup.push(() => demo.close());
     const roles = startupPages === undefined ? ["donor", "receiver"] :
       Array.from({ length: Number(startupPages) }, (_, index) => `viewer-${index + 1}`);
-    rooms.push({ mode, demo, viewers: await Promise.all(roles.map(role => viewer(browser, demo, mode, role, publication, windowEnd))) });
+    rooms.push({ mode, demo, viewers: await Promise.all(roles.map((role, index) =>
+      viewer(browsers[index % browsers.length], demo, mode, role, publication, windowEnd))) });
   }
   const armed = await waitForSegments(17);
   const start = epoch() + 1500;
@@ -592,6 +613,10 @@ try {
   assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Live publication stalled");
   const starts = observations.map(item => item.start);
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
+  if (browserProcesses !== undefined) {
+    assert.ok(observations.every(({ browserPid }) => Number.isSafeInteger(browserPid) && browserPid > 0) &&
+      new Set(observations.map(({ browserPid }) => browserPid)).size === browsers.length, "Viewer browser processes did not match the trial");
+  }
   for (const result of observations) {
     assert.equal(result.mode, result.expectedMode);
     assert.equal(result.effectiveMode, result.expectedMode);

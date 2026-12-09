@@ -282,6 +282,16 @@ receipts record actual Chrome worker starts and use the same first-media and
 zero-drop checks. For local runs use `--origin-startup-pages 4` with
 `--transmux-worker on` or `--transmux-worker off`.
 
+Set `sapflow_browser_processes=true` to run the same four simultaneous
+origin-only viewers in one Chrome browser process and in four independent
+Chrome browser processes on one host. Both cases use a fresh context per
+viewer and keep the hls.js worker enabled. The report checks the browser
+process IDs, verifies start scheduling within 50 ms and compares the first
+rendered media. Stock FFmpeg and Sapflow each run twice under each setting.
+For an individual local trial add `--browser-processes shared` or
+`--browser-processes separate` to the four-viewer command with packet probing
+and `--transmux-worker on`.
+
 ## Use separate devices and networks
 
 Remote browsers need an HTTPS address trusted by the devices. Configure an
