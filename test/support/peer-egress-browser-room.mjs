@@ -24,7 +24,7 @@ export async function settleCloses(operations, timeoutMs) {
   return Promise.allSettled(operations.map(async close => {
     let timer;
     try {
-      await Promise.race([Promise.resolve().then(close), new Promise((_, reject) => {
+      return await Promise.race([Promise.resolve().then(close), new Promise((_, reject) => {
         timer = setTimeout(() => reject(new DOMException("Fixture closure timed out", "TimeoutError")), timeoutMs);
       })]);
     } finally { clearTimeout(timer); }

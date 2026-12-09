@@ -236,10 +236,15 @@ async function hostBridgeCheck() {
     assert.equal(tracker.snapshot().announces, 1);
     const disconnected = once(ws, "close", { signal });
     const [unresponsive, bridgeClosure] = await settleCloses([
-      () => new Promise(() => {}), () => Promise.all([wsSeat.close(), disconnected]),
+      () => new Promise(() => {}),
+      async () => {
+        await Promise.all([wsSeat.close(), disconnected]);
+        return "disconnected";
+      },
     ], 250);
     assert.equal(unresponsive.reason?.name, "TimeoutError");
     assert.equal(bridgeClosure.status, "fulfilled");
+    assert.equal(bridgeClosure.value, "disconnected");
   } finally {
     ws?.terminate();
     const closed = await settleCloses([...proxies.map(proxy => proxy.close), () => tracker?.close(), () => closeServer(server)], 2500);
