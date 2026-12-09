@@ -3901,12 +3901,56 @@ the audience, which verified 1,490,944 peer bytes across UHD sequences
 15–28 in every pair. Savings on those common objects matched the whole-room
 savings. The audience used 1.38% less origin traffic on either packager.
 
+All 56 steady UHD loads found a holder at entry with a 1,500 ms initial
+peer budget. Each received one signed 96 or 112 KiB piece in 78–151 ms.
+Ten larger follow-up requests were cancelled 55–87 ms after they started,
+with more than 1.5 s left at dispatch. Those follow-ups supplied zero
+verified pieces. Each affected segment completed with its original
+HTTP complement.
+
 All 16 viewer windows passed the strict playback gate, with zero dropped
 frames, stalls or media errors and 92.27–92.55% of the window at UHD. The
 8-second profile therefore passed the two-viewer loopback playback and
 origin-savings gates on both packagers. The archive includes the calibration,
 Chrome executable hashes, packager identities and raw browser receipts.
 [Hosted capped adaptive delivery receipts](https://github.com/forgesworn/relayswarm/actions/runs/48342686516/artifacts/16305675919)
+
+### Wider first peer range at the eight-second live target
+
+At `18d57ad`, the qualification build let the audience request two to four
+signed pieces in its first peer request after recent verified transfers
+from the same holder. The complementary origin range started immediately.
+Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1 packaged the same encoded
+inputs as in the capped comparison. Each packager ran two 30-second repeats
+with the wider range enabled and two with it disabled, each with its own
+plain HLS reference. The live target, forward buffer and calibrated donor
+cap stayed at eight seconds, six seconds and 10 Mbit/s respectively.
+
+All 16 rooms completed. Across 32 viewer windows there were zero stalls or
+fatal media errors. One Sapflow donor dropped two frames with the option
+disabled. With the option enabled, one Sapflow audience spent 86.61% of the
+window at 2160p, below the 90% gate and down from 92.33% in the corresponding
+disabled run. The audience also accepted fewer common media objects in
+both Sapflow repeats (15 and 14 versus 18) and the first FFmpeg repeat
+(17 versus 18). Those three comparisons failed the common-media check.
+
+The trace recorded one completed four-piece first request in the first
+Sapflow repeat and in each FFmpeg repeat. The second Sapflow repeat never
+issued an experimental first request. Its ordinary scheduler learned a
+rate and widened subsequent ranges on its own. In all four enabled
+repeats, the ordinary scheduler subsequently delivered 1.38–1.97 MB from
+peers per affected segment, with combined peer and origin transfers taking
+1.66–1.80 s for two-second media objects. Both enabled Sapflow audiences
+switched back to 720p for late segment requests.
+
+In the comparable second FFmpeg repeat, the audience accepted the same 18
+common objects across all four rooms and verified 6,701,056 B from its peer
+with the option enabled, up from 1,490,944 B. The room saved an additional
+5,210,112 B of origin traffic, all on those same objects, and all four
+viewers passed the strict playback gate. The paired qualification failed
+overall. The wider request remains an experiment restricted to the
+qualification build.
+[Hosted wider-range receipts](https://github.com/forgesworn/relayswarm/actions/runs/48347028105/artifacts/16305654341)
 
 ### Adaptive startup and quality selection
 
