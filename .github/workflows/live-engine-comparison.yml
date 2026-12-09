@@ -65,6 +65,10 @@ on:
         description: Compare shared and separate UHD Chrome processes with both packagers
         type: boolean
         default: false
+      sapflow_uhd_audience_standby:
+        description: Compare live UHD donor playback with a second tab idle or fetching one paced segment
+        type: boolean
+        default: false
       sapflow_uhd_frozen_mse:
         description: Compare one and two decoders on frozen Sapflow and stock FFmpeg UHD media
         type: boolean
@@ -79,7 +83,7 @@ permissions:
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -97,7 +101,7 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.sapflow_sustained && 40 || 20 }}
@@ -127,7 +131,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start }}
         id: media-tools
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
@@ -356,11 +360,40 @@ jobs:
           test "$failed" -eq 0
       - name: Prepare one compressed UHD source
         id: sapflow-uhd-input
-        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_frozen_mse) }}
+        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse) }}
         run: |
           mkdir -p artifacts/sapflow-playback
           node test/support/prepare-sapflow-uhd-input.mjs --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
             --output "$RUNNER_TEMP/sapflow-uhd-input.flv" --receipt artifacts/sapflow-playback/uhd-fixture.json
+      - name: Isolate the first paced audience request from playback
+        if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && inputs.sapflow_uhd_audience_standby }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          input="$RUNNER_TEMP/sapflow-uhd-input.flv"
+          input_digest=$(jq -er .sha256 artifacts/sapflow-playback/uhd-fixture.json)
+          common=(--input "$input" --input-sha256 "$input_digest" --chrome /opt/google/chrome/chrome --packet-probe /usr/bin/ffprobe
+                  --uhd-start-boundary on --uhd-native-trace --browser-processes shared)
+          arms=(sapflow:idle sapflow:fetch ffmpeg:fetch ffmpeg:idle ffmpeg:idle ffmpeg:fetch sapflow:fetch sapflow:idle)
+          receipts=()
+          failed=0
+          index=0
+          for arm in "${arms[@]}"; do
+            index=$((index + 1))
+            packager="${arm%:*}"
+            variant="${arm#*:}"
+            if [[ "$packager" == sapflow ]]; then
+              args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish")
+            else
+              args=(--reference-ffmpeg /usr/bin/ffmpeg)
+            fi
+            receipt="artifacts/sapflow-playback/uhd-audience-standby-$index-$packager-$variant.json"
+            receipts+=("$receipt")
+            npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" --uhd-audience-standby "$variant" --receipt "$receipt" || failed=1
+          done
+          report=artifacts/sapflow-playback/uhd-audience-standby-report.json
+          node test/sapflow-uhd-audience-standby-report.mjs "${receipts[@]}" > "$report" || failed=1
+          jq '{comparable, strictPlayback, pairs}' "$report"
+          test "$failed" -eq 0
       - name: Compare one and two decoders on frozen UHD media
         if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && inputs.sapflow_uhd_frozen_mse }}
         run: |

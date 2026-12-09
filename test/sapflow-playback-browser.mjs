@@ -33,11 +33,15 @@ const { values } = parseArgs({ options: {
   sustained: { type: "boolean" }, "transmux-worker": { type: "string" },
   "browser-processes": { type: "string" }, "uhd-measured-probe": { type: "string" }, "input-sha256": { type: "string" },
   "uhd-start-boundary": { type: "string" }, "uhd-native-trace": { type: "boolean" },
+  "uhd-audience-standby": { type: "string" },
 } });
 const startBoundary = values["uhd-start-boundary"];
 const nativeTrace = values["uhd-native-trace"];
 const browserProcesses = values["browser-processes"];
 const uhdProcessComparison = startBoundary === "on" && nativeTrace && browserProcesses !== undefined;
+const audienceStandby = values["uhd-audience-standby"];
+assert.ok(audienceStandby === undefined || (uhdProcessComparison && browserProcesses === "shared" &&
+  ["idle", "fetch"].includes(audienceStandby)), "Use --uhd-audience-standby idle or fetch with shared, traced boundary-on playback");
 assert.ok(!nativeTrace || startBoundary !== undefined, "--uhd-native-trace requires --uhd-start-boundary");
 assert.ok(startBoundary === undefined || values["uhd-measured-probe"] === undefined,
   "Compare the UHD start boundary and the measured probe in separate trials");
@@ -47,6 +51,7 @@ const uhd = measuredProbe === undefined ? null : {
   setting: measuredProbe, resolution: "3840x2160", segmentSeconds: 2, inputSeconds: 64, prerollSegments: 8,
   ...(startBoundary !== undefined && { startBoundary }),
   ...(uhdProcessComparison && { browserProcesses }),
+  ...(audienceStandby && { audienceStandby }),
   targetSeconds: { donor: 8, audience: 11 }, forwardBufferSeconds: { donor: [20, 30], audience: [6, 6] },
   audienceOriginPacing: { path: "/media/*.mp4", latencyMs: 10, downloadBytesPerSecond: 3_700_000 },
   minSegmentBytes: 1.5 * MiB, maxSegmentBytes, traceCapacity: 32768, donorUploadLimit,
@@ -589,7 +594,14 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
     transmuxWorker, forwardBuffer: uhd?.forwardBufferSeconds[role], observeStartBoundary: startBoundary !== undefined,
     nativeTraceMarker: nativeTrace ? playbackNativeTraceMarker(role) : undefined, observeViewport: uhdProcessComparison });
   const url = new URL(demo.base), responses = {}, errors = [];
+  const standby = audienceStandby && role === "audience";
   const pacing = uhd && role === "audience" ? uhd.audienceOriginPacing : null;
+  const standbyPlayers = new Set();
+  if (standby) {
+    const session = await context.newCDPSession(page);
+    session.on("Media.playersCreated", ({ players }) => players.forEach(id => standbyPlayers.add(id)));
+    await session.send("Media.enable");
+  }
   const observeHttp = await measureHttp(context, page, url.origin, pacing, () => null, publication.objectIdsByPath, windowEnd);
   url.searchParams.set("qualificationLiveSync", uhd ? String(uhd.targetSeconds[role]) : role === "receiver" ? receiverLiveSync ?? "8" : "8");
   url.searchParams.set("qualificationWarmAhead", "0");
@@ -629,6 +641,48 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
     await page.locator("#limit").selectOption(String(donorUploadLimit));
     await page.locator("#upload").check();
   }
+  if (standby) return {
+    page, role, browserPid: processId,
+    async arm({ start, object }) {
+      await page.evaluate(({ target, path, marker }) => {
+        const remaining = target - performance.timeOrigin - performance.now();
+        if (remaining <= 0) throw new Error("The second tab missed its scheduled time");
+        const observation = window.sapflowStandby = { hidden: document.visibilityState !== "visible", tick: null };
+        document.addEventListener("visibilitychange", () => { observation.hidden ||= document.visibilityState !== "visible"; });
+        setTimeout(() => {
+          observation.tick = performance.timeOrigin + performance.mark(marker).startTime;
+          if (!path) return;
+          const request = new XMLHttpRequest();
+          request.open("GET", path);
+          request.responseType = "arraybuffer";
+          request.timeout = 5000;
+          request.onload = () => {
+            observation.status = request.status;
+            observation.url = request.responseURL;
+            observation.body = request.response;
+          };
+          request.onerror = request.ontimeout = () => { observation.failed = true; };
+          request.send();
+        }, remaining);
+      }, { target: start + 190, path: audienceStandby === "fetch" ? object[4] : null,
+        marker: playbackNativeTraceMarker("standby") });
+    },
+    async sample(donorStart, object) {
+      const http = observeHttp(donorStart, true);
+      const request = completedOrigin.get(object[4]), response = request && await request.response();
+      const fullGet = response?.status() === 200 && !response.fromServiceWorker() && request.method() === "GET" &&
+        !request.redirectedFrom() && !request.headers().range;
+      const pageState = await page.evaluate(async () => {
+        const { hidden, tick, status, url, body, failed } = window.sapflowStandby;
+        const video = document.querySelector("video");
+        const untouched = video.paused && !video.currentSrc && video.readyState === 0 && video.played.length === 0 &&
+          video.webkitAudioDecodedByteCount === 0 && video.getVideoPlaybackQuality().totalVideoFrames === 0;
+        const sha256 = body ? new Uint8Array(await crypto.subtle.digest("SHA-256", body)).toHex() : null;
+        return { hidden, tick, status, path: url ? new URL(url).pathname : null, bytes: body?.byteLength ?? 0, sha256, failed, untouched };
+      });
+      return { ...pageState, ...http, fullGet, browserPid: processId, mediaPlayers: standbyPlayers.size, transmuxWorkers, errors };
+    },
+  };
   return { page, role, async sample() {
     const { acceptance, ...decoded } = await page.evaluate(captureUhd => {
       const { player, current, totals } = window.relaySwarmDemo.report();
@@ -807,6 +861,7 @@ try {
   if (sustained) receipt.sustained = { startEpochMs: start, cutoffEpochMs, receiverTargetSeconds: 8 };
   if (receiverLiveSync !== undefined) receipt.delay = { receiverTargetSeconds: Number(receiverLiveSync), startEpochMs: start, cutoffEpochMs };
   if (receipt.startup) Object.assign(receipt.startup, { startEpochMs: start, cutoffEpochMs, armedSequence: armed.lastSequence });
+  const standby = audienceStandby && rooms[0].viewers.pop();
   const viewers = rooms.flatMap(room => room.viewers);
   const trustedStart = startBoundary !== undefined;
   await Promise.all(viewers.map(({ page }) => page.evaluate(({ startEpochMs, cutoffEpochMs, trustedStart }) => {
@@ -815,6 +870,14 @@ try {
     if (button.disabled || remaining < 150) throw new Error("Playback was not armed before the common start");
     if (!trustedStart) setTimeout(() => button.click(), remaining);
   }, { startEpochMs: start, cutoffEpochMs, trustedStart })));
+  let standbyObject;
+  if (standby) {
+    const opening = publication.publications.find(({ sequence }) => sequence === 9);
+    assert.equal(armed.lastSequence, 14, "The standby control must use the original eight-segment opening window");
+    assert.ok(opening && opening.publishedEpochMs < start, "The original audience object must already be published");
+    standbyObject = publication.media.objects[opening.id];
+    await standby.arm({ start, object: standbyObject });
+  }
   await pause(Math.max(0, start - epoch()));
   receipt.liveSequenceStart = publication.state().lastSequence;
   if (trustedStart) await Promise.all(viewers.map(({ page }) => page.locator("#start").click({ timeout: 1000 })));
@@ -846,6 +909,10 @@ try {
   receipt.liveSequenceEnd = publication.state().lastSequence;
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
     viewers: await Promise.all(room.viewers.map(entry => uhd ? entry.sample().catch(error => ({ role: entry.role, sampleFailure: error.message })) : entry.sample())) })));
+  if (standby) {
+    const [{ start: donorStart }] = receipt.rooms[0].viewers;
+    receipt.standby = { expectedObject: standbyObject, ...await standby.sample(donorStart, standbyObject) };
+  }
   if (uhdProcessComparison) {
     receipt.nativeBrowserTraces = await Promise.all(finishNativeTraces.map(async (finish, index) =>
       ({ browserPid: browsers[index].processId, ...await finish() })));
@@ -943,7 +1010,12 @@ try {
         steadyPeerWindow: false, bufferedMixedRanges: true, coreState: "ready", wasmLinks: configuration.wasmLinks,
         ...(trustedStart && { startOnSegmentBoundary: false }) });
       assert.ok(result.transmuxWorkers.length > 0, "Expected the actual hls.js transmux worker");
-      assert.ok(result.peers === 1 && configuration.wasmLinks > 0, "Expected the native pair and a WASM link");
+      if (standby) {
+        assert.ok(result.peers === 0 && configuration.wasmLinks === 0 && result.peerBytes === 0 && result.uploadedBytes === 0,
+          "The standby tab must leave the donor without a peer link");
+      } else {
+        assert.ok(result.peers === 1 && configuration.wasmLinks > 0, "Expected the native pair and a WASM link");
+      }
       assert.ok(trace?.capacity === uhd.traceCapacity && trace.dropped === 0 && trace.rows.some(row => row.k === "load"),
         "The complete measured-probe trace was unavailable");
       assert.ok(measuredProbe === "on" || activation.starts.every(row => row.proposedPieces === null), "The off room proposed a measured probe");

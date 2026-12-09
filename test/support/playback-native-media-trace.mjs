@@ -15,7 +15,7 @@ export function playbackNativeTraceMarker(role) {
 
 function traceRow({ cat, name, ph: phase, args, ts, pid, tid, id2 }) {
   const point = [name, pid, tid, ts];
-  if (cat === "blink.user_timing" && ["audience", "donor"].some(role => name === playbackNativeTraceMarker(role))) {
+  if (cat === "blink.user_timing" && ["audience", "donor", "standby"].some(role => name === playbackNativeTraceMarker(role))) {
     return [...point, { startTimeMs: args?.data?.startTime }];
   }
   if (cat !== "media") return undefined;
@@ -35,7 +35,7 @@ function traceRow({ cat, name, ph: phase, args, ts, pid, tid, id2 }) {
   return undefined;
 }
 
-// Capture selected native events only. The two page marks bind the renderers
+// Capture selected native events only. The page marks bind the renderers
 // to viewer roles and align the monotonic trace with the browser drop witness.
 export async function startPlaybackNativeMediaTrace(browser) {
   const session = await browser.newBrowserCDPSession();
