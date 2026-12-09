@@ -84,17 +84,26 @@ if (basename(process.argv[1]) === "broadcast-parent-recovery-browser.mjs") {
   process.exit(0);
 }
 
-if (args.includes("--live-audience-horizon")) {
-  const browserVersions = { donor: "fixture-chrome", audience: "fixture-chrome" };
-  writeFileSync(join(output, "live-audience-horizon.json"), JSON.stringify({
+const projection = args.includes("--projection-baseline");
+if (projection || args.includes("--live-audience-horizon")) {
+  const browserVersion = projection && scenario === "chrome-drift" ? "different-chrome" : "fixture-chrome";
+  const browserVersions = { donor: browserVersion, audience: browserVersion };
+  const coreBuilds = projection ? JSON.parse(process.env.RELAYSWARM_TEST_PROJECTION_CORES) : null;
+  if (projection && label === "in-house") {
+    if (scenario === "wrong-core-receipt") coreBuilds["size-scoped"].sha256 = coreBuilds.legacy.sha256;
+    if (scenario === "chrome-bytes-drift") appendFileSync(option("--chrome"), "changed during qualification");
+  }
+  const profile = projection ? "live-projection-comparison" : "live-audience-horizon";
+  writeFileSync(join(output, profile + ".json"), JSON.stringify({
     source, media,
-    kind: "relayswarm-live-audience-horizon", v: 1,
+    kind: "relayswarm-" + profile, v: 1,
     plan: { profile: "equal-peer-egress", sustained: true, repeats: 2, observationMs: 300000,
-      targetLatencySeconds: { donor: 8, audience: 11 }, arms: ["stock", "audience-6s"],
-      warmAhead: false, originMedia: "unpaced" },
+      targetLatencySeconds: { donor: 8, audience: 11 },
+      ...(projection ? { projectionPolicies: ["legacy", "size-scoped"], coreBuilds }
+        : { arms: ["stock", "audience-6s"], warmAhead: false, originMedia: "unpaced" }) },
     finishedAt: "2026-01-01T00:05:00Z", trials: Array.from({ length: 4 }, () => ({ egress: { browserVersions } })),
     environment: { platform: "linux", browser: "headless Chromium" },
-    summary: { execution: { ok: true }, comparison: { status: "pass" } },
+    summary: { execution: { ok: true }, ...(projection ? { sustainedOutcome: "pass" } : { comparison: { status: "pass" } }) },
   }));
   process.exit(0);
 }
@@ -125,6 +134,7 @@ function fixture(t, profile = "audience-delay") {
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
   const recoveryProfile = profile === "media-recovery" || profile === "broadcast-parent-recovery";
   const sustainedHorizon = profile === "sustained-audience-horizon";
+  const projection = profile === "projection-baseline";
   const player = recoveryProfile ? `test/${profile}-browser.mjs` : "test/playback-qualification-browser.mjs";
 
   mkdirSync(join(repo, "scripts"), { recursive: true });
@@ -133,7 +143,7 @@ function fixture(t, profile = "audience-delay") {
   copyFileSync(new URL(`../${launcher}`, import.meta.url), join(repo, launcher));
   chmodSync(join(repo, launcher), 0o755);
   writeFileSync(join(repo, player), fakePlayer);
-  if (sustainedHorizon) {
+  if (sustainedHorizon || projection) {
     const browserSmoke = "test/support/peer-egress-browser-smoke.mjs";
     const seat = { browserVersion: "fixture-chrome" };
     const smoke = { ok: true, seats: { donor: seat, audience: seat } };
@@ -142,8 +152,33 @@ function fixture(t, profile = "audience-delay") {
     writeFileSync(join(bin, "sudo"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"assessment\":{\"ok\":true}}'\n", { mode: 0o755 });
   }
   git("init", "--quiet");
-  git("add", launcher, "test");
-  git("-c", "user.name=Launcher fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "Fixture launcher");
+  const commit = message => {
+    git("add", ".");
+    git("-c", "user.name=Launcher fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  let staleProjection, projectionCores;
+  if (projection) {
+    copyFileSync(new URL("./support/live-projection-core.mjs", import.meta.url), join(repo, "test/support/live-projection-core.mjs"));
+    const wasm = join(repo, "src/browser/relayswarm-core.wasm");
+    const proto = join(repo, "core/relayswarm-proto/src"), abi = join(repo, "core/relayswarm-wasm/src");
+    for (const directory of [join(repo, "src/browser"), proto, abi]) mkdirSync(directory, { recursive: true });
+    const legacyModule = Buffer.from("0061736d01000000", "hex");
+    writeFileSync(wasm, legacyModule);
+    const link = join(proto, "link.rs");
+    writeFileSync(link, "previous link");
+    staleProjection = commit("Legacy before link fix");
+    writeFileSync(link, "fixed link");
+    const legacy = { commit: commit("Legacy with fixed link"), sha256: hash(wasm) };
+    writeFileSync(join(proto, "selection.rs"), "size-scoped selection");
+    writeFileSync(join(abi, "lib.rs"), "freshness export");
+    // Minimal valid module exporting one empty function.
+    const name = Buffer.from("rs_sel_project_observed_at");
+    writeFileSync(wasm, Buffer.concat([legacyModule, Buffer.from([1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0,
+      7, name.length + 4, 1, name.length]), name, Buffer.from([0, 0, 10, 4, 1, 2, 0, 0x0b])]));
+    projectionCores = { legacy, "size-scoped": { commit: commit("Size-scoped candidate"), sha256: hash(wasm) } };
+  } else commit("Fixture launcher");
 
   writeFileSync(encoderCalls, "");
   writeFileSync(playerCalls, "");
@@ -156,17 +191,22 @@ printf '%s\\n' 'ffmpeg version fixture-${label}'
   }
   writeFileSync(chrome, "#!/bin/sh\nexit 92\n", { mode: 0o755 });
 
-  const playbackFlags = sustainedHorizon
-    ? ["--live-audience-horizon", "--sustained-live-comparison", "--equal-peer-egress",
+  const profileFlags = projection ? ["--projection-baseline", projectionCores.legacy.commit] : ["--" + profile];
+  const playbackFlags = sustainedHorizon || projection
+    ? [...(projection ? profileFlags : ["--live-audience-horizon"]), "--sustained-live-comparison", "--equal-peer-egress",
       "--repeats", "2", "--observation-ms", "300000", "--warm-ahead", "off"]
     : ["--live-audience-delay", "--repeats", "2", "--observation-ms", "30000", "--warm-ahead", "off"];
   return {
-    run({ scenario = "success", pin = hash(inHouse) } = {}) {
-      const result = spawnSync(join(repo, launcher), [`--${profile}`, "--in-house-sha256", pin, stock, inHouse, chrome, results], {
+    run({ scenario = "success", pin = hash(inHouse), stale = false } = {}) {
+      const result = spawnSync(join(repo, launcher), [
+        ...(stale ? ["--projection-baseline", staleProjection] : profileFlags),
+        "--in-house-sha256", pin, stock, inHouse, chrome, results,
+      ], {
         cwd: repo, encoding: "utf8", timeout: 15_000,
         env: { ...env, PATH: `${bin}:${env.PATH}`, RELAYSWARM_TEST_SCENARIO: scenario,
           RELAYSWARM_TEST_PLAYER_CALLS: playerCalls, RELAYSWARM_TEST_ENCODER_CALLS: encoderCalls,
-          RELAYSWARM_TEST_COMMIT: git("rev-parse", "HEAD"), RELAYSWARM_TEST_TREE: git("rev-parse", "HEAD^{tree}") },
+          RELAYSWARM_TEST_COMMIT: git("rev-parse", "HEAD"), RELAYSWARM_TEST_TREE: git("rev-parse", "HEAD^{tree}"),
+          RELAYSWARM_TEST_PROJECTION_CORES: JSON.stringify(projectionCores ?? null) },
       });
       assert.ifError(result.error);
       return result;
@@ -174,12 +214,49 @@ printf '%s\\n' 'ffmpeg version fixture-${label}'
     encodersInvoked: () => readFileSync(encoderCalls, "utf8").split("\n").filter(Boolean),
     playerInvocations: () => readFileSync(playerCalls, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)),
     buildsExist: () => existsSync(results),
+    inputs: () => JSON.parse(readFileSync(join(results, "inputs.json"), "utf8")),
+    projectionCores,
+    chromeSha256: hash(chrome),
     expectedInvocations: [[stock, "stock"], [inHouse, "in-house"]].map(([encoder, label]) => [
       "--chrome", chrome, "--ffmpeg", encoder,
       ...(recoveryProfile ? [] : playbackFlags),
       "--resultsDir", join(results, label),
     ]),
   };
+}
+
+test("paired projection launcher rejects wrong pins before work and dispatches the exact accepted pair", linux, t => {
+  const f = fixture(t, "projection-baseline");
+  for (const [options, expected] of [[{ stale: true }, /differ only by the size-scoped selection sources/],
+    [{ pin: "0".repeat(64) }, /does not match the SHA-256 supplied from its build record/]]) {
+    const rejected = f.run(options);
+    assert.equal(rejected.status, 2, rejected.stderr);
+    assert.match(rejected.stderr, expected);
+    assert.deepEqual(f.encodersInvoked(), []);
+    assert.deepEqual(f.playerInvocations(), []);
+    assert.equal(f.buildsExist(), false);
+  }
+  const accepted = f.run();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(f.encodersInvoked(), ["stock", "in-house"]);
+  assert.deepEqual(f.playerInvocations(), f.expectedInvocations);
+  const inputs = f.inputs();
+  assert.deepEqual(inputs.coreBuilds, f.projectionCores);
+  assert.equal(inputs.binarySha256.chrome, f.chromeSha256);
+  assert.match(accepted.stdout, /stock FFmpeg projection verdict: pass/);
+  assert.match(accepted.stdout, /in-house FFmpeg projection verdict: pass/);
+});
+
+for (const [scenario, expected] of [["wrong-core-receipt", /in-house FFmpeg did not produce a complete projection receipt/],
+  ["chrome-drift", /Receipts must agree on the plan, Chrome build and single encode per FFmpeg/],
+  ["chrome-bytes-drift", /The in-house FFmpeg or Chrome executable changed during qualification/]]) {
+  test(`paired projection launcher rejects ${scenario}`, linux, t => {
+    const f = fixture(t, "projection-baseline");
+    const result = f.run({ scenario });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(f.playerInvocations(), f.expectedInvocations);
+    assert.match(result.stderr, expected);
+  });
 }
 
 test("paired sustained audience horizon launches two calibrated five-minute pairs for each encoder", linux, t => {
