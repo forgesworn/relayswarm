@@ -72,7 +72,8 @@ function encryptedContext(key, sequence) {
 }
 export function parseHlsMedia(text, path, level, { mediaType = "main", allowEncryptedMedia = false, previousCatalogue } = {}) {
   const records = [], assets = new Set(), keys = new Set();
-  let sequence = 0, discontinuity = 0, range, previous, duration = false, partIndex = 0, key = null, map = null, skipSeen = false, mediaSeen = false;
+  let sequence = 0, discontinuity = 0, range, duration = false, partIndex = 0, key = null, map = null, skipSeen = false, mediaSeen = false;
+  let previousSegment, previousPart;
   const add = (record) => {
     records.push(record); assets.add(record.path);
     if (record.map) assets.add(record.map.path);
@@ -81,6 +82,9 @@ export function parseHlsMedia(text, path, level, { mediaType = "main", allowEncr
   };
   const record = (uri, rangeText, part) => {
     const mediaPath = localMediaPath(uri, path);
+    // Full segments and parts inherit offsets independently. Parts can only
+    // inherit within their own parent segment.
+    const previous = part === null ? previousSegment : previousPart;
     return { path: mediaPath, playlist: path, mediaType, level, sequence, discontinuity, part,
       ...(rangeText ? byteRange(rangeText, mediaPath, previous) : { rangeStart: null, rangeEnd: null }), encryption: encryptedContext(key, sequence), map };
   };
@@ -116,24 +120,27 @@ export function parseHlsMedia(text, path, level, { mediaType = "main", allowEncr
       // A delta inherits the state immediately following its skipped segments.
       // The previous catalogue was obtained through the same bounded/stat-checked
       // playlist path; a cold start cannot authorise omitted data.
-      previous = last; discontinuity = last.discontinuity; key = last.encryption ? { keyPath: last.encryption.keyPath, iv: last.keyIv ?? null } : null; map = last.map;
+      previousSegment = last; discontinuity = last.discontinuity; key = last.encryption ? { keyPath: last.encryption.keyPath, iv: last.keyIv ?? null } : null; map = last.map;
       sequence = hlsInteger(sequence + count); skipSeen = true;
     } else if (line.startsWith("#EXT-X-PART:")) {
       const attrs = attributes(line.slice(12));
       if (!(Number(attrs.DURATION) > 0) || !Number.isFinite(Number(attrs.DURATION))) fail("Invalid part duration.");
+      const index = partIndex++;
+      if (partIndex > 1024) fail("Excessive parts per segment.");
+      mediaSeen = true;
       if (attrs.GAP === "YES") {
-        if (++partIndex > 1024) fail("Excessive parts per segment.");
+        // Keep only the offset for the next part. GAP bytes are unavailable.
+        previousPart = attrs.BYTERANGE ? record(attrs.URI, attrs.BYTERANGE, index) : undefined;
         continue;
       }
-      const part = record(attrs.URI, attrs.BYTERANGE, partIndex++); part.keyIv = key?.iv ?? null;
-      add(part); previous = part; mediaSeen = true;
-      if (partIndex > 1024) fail("Excessive parts per segment.");
+      const part = record(attrs.URI, attrs.BYTERANGE, index); part.keyIv = key?.iv ?? null;
+      add(part); previousPart = part;
     } else if (line.startsWith("#EXTINF:")) { if (duration || !(Number(line.slice(8).split(",")[0]) > 0)) fail("Invalid segment duration."); duration = true; }
     else if (line.startsWith("#EXT-X-BYTERANGE:")) { if (range) fail("Invalid byte range."); range = line.slice(17); }
     else if (!line.startsWith("#")) {
       if (!duration) fail("Media URI has no duration.");
       const segment = record(line, range, null); segment.keyIv = key?.iv ?? null;
-      add(segment); previous = segment; sequence = hlsInteger(sequence + 1); partIndex = 0; range = null; duration = false; mediaSeen = true;
+      add(segment); previousSegment = segment; previousPart = undefined; sequence = hlsInteger(sequence + 1); partIndex = 0; range = null; duration = false; mediaSeen = true;
     }
   }
   if (range || duration || !records.length) fail("Incomplete media playlist.");
