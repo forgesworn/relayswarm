@@ -5935,10 +5935,12 @@ for other holder limits. Loopback traces test the tool only; they do not set sch
 
 Add `segmentBoundaryStart=1` to the viewer URL to try starting the initial
 hls.js playback at the beginning of the first playable segment. The option
-is experimental and applies to a single video rendition with regular live
-fMP4 segments. It expires at the first playable buffer. VOD, low-latency
-parts, external audio, playlist start offsets, explicit seeks and Resume
-playback use their existing start positions.
+is experimental and applies to regular live video renditions with complete
+fMP4 segments. It skips bandwidth-test requests and expires at the first
+playable buffer. If the selected rendition or first media request changes
+before playback begins, hls.js uses its normal startup position. VOD,
+low-latency parts, external audio, playlist start offsets, explicit seeks
+and Resume playback use their existing start positions.
 
 ### Compare provider egress and incremental cost
 

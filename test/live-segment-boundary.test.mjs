@@ -52,11 +52,27 @@ test("the video codec identifies a Sapflow rendition without a declared resoluti
   assert.equal(hls.config.startOnSegmentBoundary, false);
 });
 
+test("an adaptive start ignores the bandwidth probe and arms the first playable demand", () => {
+  const { hls, manifest, load, emit, install } = fixture();
+  hls.levels.push({ ...hls.levels[0], height: 720 });
+  install();
+  emit(events.MANIFEST_LOADED, manifest);
+  emit(events.LEVEL_SWITCHING, { level: 0 });
+  emit(events.FRAG_LOADING, { frag: { ...load.frag, bitrateTest: true } });
+  assert.equal(hls.config.startOnSegmentBoundary, false);
+  emit(events.LEVEL_SWITCHING, { level: 1 });
+  const firstMedia = { frag: { ...load.frag, level: 1 } };
+  emit(events.FRAG_LOADING, firstMedia);
+  assert.equal(hls.config.startOnSegmentBoundary, true);
+  hls.hasEnoughToStart = true;
+  emit(events.FRAG_BUFFERED, firstMedia);
+  assert.equal(hls.config.startOnSegmentBoundary, false);
+});
+
 test("an unqualified first demand cannot activate this option later", async (t) => {
   const cases = [
     ["VOD", ({ details }) => { details.live = false; }],
     ["audio-only rendition", ({ hls }) => Object.assign(hls.levels[0], { height: 0, audioCodec: "mp4a.40.2" })],
-    ["adaptive ladder", ({ hls }) => { hls.levels.push({ height: 720 }); }],
     ["master start offset of zero", ({ manifest }) => { manifest.startTimeOffset = 0; }],
     ["media start offset", ({ details }) => { details.startTimeOffset = -1; }],
     ["external audio", ({ manifest }) => { manifest.audioTracks.push({ url: "/audio.m3u8" }); }],
@@ -81,6 +97,11 @@ test("an unqualified first demand cannot activate this option later", async (t) 
 
 test("an interrupted initial load cannot change a later seek or recovery", async (t) => {
   const cases = [
+    ["early level switch", ({ emit }) => emit(events.LEVEL_SWITCHING, { level: 1 })],
+    ["level list replacement", ({ emit, hls }) => emit(events.LEVELS_UPDATED, { levels: hls.levels.slice(1) })],
+    ["emergency downshift", ({ emit, load }) => emit(events.FRAG_LOAD_EMERGENCY_ABORTED, load)],
+    ["replacement demand", ({ emit, load }) => emit(events.FRAG_LOADING, { frag: { ...load.frag, level: 1 } })],
+    ["same-level retry", ({ emit, load }) => emit(events.FRAG_LOADING, load)],
     ["seek", ({ media }) => media.dispatchEvent(new Event("seeking"))],
     ["native error", ({ media }) => media.dispatchEvent(new Event("error"))],
     ["hls.js error before a same-instance restart", ({ emit }) => emit(events.ERROR, { fatal: false })],
@@ -95,13 +116,15 @@ test("an interrupted initial load cannot change a later seek or recovery", async
   for (const [name, interrupt] of cases) await t.test(name, () => {
     const state = fixture();
     const { hls, manifest, load, emit, install } = state;
+    hls.levels.push({ ...hls.levels[0], height: 720 });
     install();
     emit(events.MANIFEST_LOADED, manifest);
     emit(events.FRAG_LOADING, load);
     assert.equal(hls.config.startOnSegmentBoundary, true);
     interrupt(state);
     assert.equal(hls.config.startOnSegmentBoundary, false);
-    emit(events.FRAG_LOADING, load);
+    emit(events.FRAG_BUFFERED, load);
+    emit(events.FRAG_LOADING, { frag: { ...load.frag, level: 1 } });
     assert.equal(hls.config.startOnSegmentBoundary, false);
     assert.equal(hls.listenerCount(events.FRAG_BUFFERED), 0);
   });

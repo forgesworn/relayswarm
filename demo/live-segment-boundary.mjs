@@ -26,17 +26,21 @@ export function useLiveSegmentBoundary(hls, events, media) {
     else manifestReady = true;
   }
 
-  function onFirstLoad(_event, { frag, part }) {
-    if (frag.type !== "main" || frag.sn === "initSegment") return;
-    // The stream controller can request a second fragment within its first
-    // FRAG_BUFFERED handler. Take the decision only once, before that tick.
-    hls.off(events.FRAG_LOADING, onFirstLoad);
+  function onLoad(_event, { frag, part }) {
+    // The bandwidth probe is discarded and can use a different rendition.
+    if (frag.type !== "main" || frag.sn === "initSegment" || frag.bitrateTest) return;
+    // A replacement before the first buffer invalidates the startup choice.
+    // A nested next request after the first seek also retires the option.
+    if (armed || hls.hasEnoughToStart) {
+      stop();
+      return;
+    }
     const { config, levels } = hls;
     const level = levels[frag.level], details = level?.details;
     const hasVideo = Boolean(level?.videoCodec) || level?.height > 0;
-    if (!manifestReady || hls.media !== media || hls.hasEnoughToStart || media.currentTime !== 0 || media.seeking || media.error ||
+    if (!manifestReady || hls.media !== media || media.currentTime !== 0 || media.seeking || media.error ||
         document.visibilityState !== "visible" || config.startPosition !== -1 || config.startOnSegmentBoundary || config.progressive ||
-        levels.length !== 1 || !hasVideo || details?.live !== true || details.startTimeOffset !== null ||
+        !hasVideo || details?.live !== true || details.startTimeOffset !== null ||
         details.partTarget > 0 || details.partList?.length || details.fragmentHint ||
         !Number.isSafeInteger(frag.sn) || part || frag.gap || frag.encrypted || !frag.initSegment) {
       stop();
@@ -50,8 +54,13 @@ export function useLiveSegmentBoundary(hls, events, media) {
     if (hls.hasEnoughToStart) stop();
   }
 
+  function onSwitch() {
+    if (armed) stop();
+  }
+
   const handlers = [
-    [events.MANIFEST_LOADED, onManifest], [events.FRAG_LOADING, onFirstLoad], [events.FRAG_BUFFERED, onBuffered],
+    [events.MANIFEST_LOADED, onManifest], [events.FRAG_LOADING, onLoad], [events.FRAG_BUFFERED, onBuffered],
+    [events.LEVEL_SWITCHING, onSwitch], [events.LEVELS_UPDATED, onSwitch], [events.FRAG_LOAD_EMERGENCY_ABORTED, onSwitch],
     [events.MEDIA_DETACHING, stop], [events.DESTROYING, stop], [events.ERROR, stop],
   ];
   for (const [event, handler] of handlers) hls.on(event, handler);
