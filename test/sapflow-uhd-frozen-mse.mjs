@@ -153,11 +153,13 @@ async function observePage(browser, base, clip, role) {
   });
   await session.send("Media.enable");
   await page.goto(base);
-  const setup = await Promise.race([
+  await Promise.race([
     page.evaluate(preparePage, { mime: clip.mime, objects: clip.bodies.length, marker: playbackNativeTraceMarker(role), windowMs }),
     pause(15_000, null, { ref: false }).then(() => { throw new Error("Frozen clip preparation timed out"); }),
   ]);
-  return { page, role, setup, players };
+  const button = await page.getByRole("button").boundingBox({ timeout: 2000 });
+  assert.ok(button?.width > 0 && button.height > 0, "Expected a visible Start control");
+  return { page, role, button, players };
 }
 
 function inspectWindow(sample, nativeTrace, role) {
@@ -212,7 +214,8 @@ async function runArm(clip, activePlayers, arm) {
     assert.equal(bytesServed, expectedBytes, "Both pages must preload every exact media object");
     assert.equal(mediaRequests, 2 * clip.bodies.length, "Both pages must finish object access before Start");
     const stopTrace = await startPlaybackNativeMediaTrace(browser);
-    await Promise.all(pages.slice(0, activePlayers).map(({ page }) => page.getByRole("button").click({ timeout: 2000 })));
+    await Promise.all(pages.slice(0, activePlayers).map(({ page, button }) =>
+      page.mouse.click(button.x + button.width / 2, button.y + button.height / 2)));
     const starts = await Promise.all(pages.map(({ page }) => page.evaluate(() => window.frozenPlaybackSample().witness?.at ?? null)));
     assert.ok(starts.slice(0, activePlayers).every(Number.isFinite) && starts.slice(activePlayers).every(at => at === null));
     const lastStart = Math.max(...starts.filter(Number.isFinite));
@@ -229,12 +232,14 @@ async function runArm(clip, activePlayers, arm) {
     const active = arm.viewers.filter(viewer => viewer.active), standby = arm.viewers.find(viewer => !viewer.active);
     arm.startSkewMs = lastStart - Math.min(...starts.filter(Number.isFinite));
     const [first, second] = active;
+    const decoder = viewer => viewer.properties.length === 1 && viewer.properties[0].kVideoDecoderName
+      ? viewer.properties[0].playerId : null;
     arm.overlapMs = second ? Math.min(...active.map(viewer => viewer.sample.witness.last?.atEpochMs)) -
       Math.max(...active.map(viewer => viewer.sample.witness.first?.atEpochMs)) : null;
     arm.exposure = arm.playbackMediaBytes === 0 && trace.dataLossOccurred === false && trace.omittedEvents === 0 &&
-      arm.startSkewMs <= 100 && active.every(viewer => viewer.exposure) &&
+      arm.startSkewMs <= 100 && active.every(viewer => viewer.exposure && decoder(viewer)) &&
       (standby ? standby.sample.paused && Math.abs(standby.sample.currentTime - standby.sample.setup.from) <= frameSeconds :
-        first.rendererPid !== second.rendererPid && arm.overlapMs >= windowMs - 1500);
+        first.rendererPid !== second.rendererPid && decoder(first) !== decoder(second) && arm.overlapMs >= windowMs - 1500);
     arm.strict = arm.exposure && active.every(viewer => viewer.strict) &&
       arm.viewers.every(viewer => viewer.sample.setup.drops === 0);
   } finally {
