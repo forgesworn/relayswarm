@@ -21,6 +21,9 @@ The October entries record earlier deployed pilots.
   build record. Paired playback remains open.
   [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371) ·
   [Paired launcher](https://github.com/forgesworn/relayswarm/pull/155)
+  The later capped UHD runs on both builds recorded origin savings, with
+  the strict gate still open after donor frame drops and a publication
+  mismatch. [Capped UHD evidence](STATUS.md#capped-uhd-delivery-9-december-2026)
 - **Three seconds of extra audience lag.** Both hosted Chrome pairs passed
   playback and sharing. Origin body bytes for common accepted media were
   identical. Whole-room origin body bytes rose 6.04% across the two pairs.

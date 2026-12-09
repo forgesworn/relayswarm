@@ -122,6 +122,24 @@ fragments were attributed to the same source keyframe. This is a single
 local run of the stock reference.
 [Measured playback source](https://github.com/forgesworn/relayswarm/commit/e9db3f184fad2eeaaaca4d60418b855f11fcfb1b)
 
+## Capped UHD delivery (9 December 2026)
+
+The integrated source `e478451` completed two matched 300-second pairs per
+encoder with the 10 Mbit/s donor cap. Stock Ubuntu FFmpeg 6.1.1 reduced
+origin response bodies by 17,252,352 B and 17,563,648 B. The team build from
+signed FFmpeg 9.1 release source reduced them by 16,629,760 B and 19,087,360 B.
+These were 0.85–0.97% reductions in whole-room origin bodies. Each reduction
+equalled the verified peer bytes accepted by the audience and applied to
+media accepted by both rooms.
+
+All 16 viewer windows rendered UHD for at least 99.14% of sampled playback
+with zero stalls or fatal errors. Six donor windows dropped seven frames
+between them, four in HTTP-only rooms and three in RelaySwarm rooms. The
+first team-build pair also exceeded the publication-alignment tolerance.
+Both encoders failed strict qualification. This measured the integrated
+delivery path with the size-scoped projection candidate present.
+[Hosted UHD receipts and build identities](https://github.com/forgesworn/relayswarm/actions/runs/48288487243/artifacts/16280503188)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s
