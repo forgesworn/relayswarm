@@ -135,7 +135,23 @@ before its sender observed the request. In a separate 1 ms deadline check,
 all 12 attempts credited zero bytes. The control preserves the normal
 request, metadata and EOF geometry with a smaller test-only receive path.
 This same-renderer run measures two implementations over Chrome WebRTC.
-Comparative behaviour under fixed delay, loss and separate hosts remains open.
+
+The hosted Linux run on `57d0edc` repeated the control with Chrome
+159.0.8154.58. It alternated the two arms inside each of four loopback
+profiles, with 0, 12, 12 and 0 ms of egress delay. UDP calibration measured
+approximately 24.05 ms RTT in the delayed profile. All 144 transfers met the
+3-second deadline, and both connections reported reciprocal nominated host
+routes through the shaped loopback interface. The qdisc recorded zero drops.
+
+| 6 MiB condition | Median successful request, WASM / control | p90 successful request, WASM / control |
+|---|---:|---:|
+| Zero added delay | 190.25 / 170.20 ms | 212.00 / 203.70 ms |
+| Approximately 24.05 ms RTT | 797.10 / 835.00 ms | 1,045.50 / 1,519.70 ms |
+
+Each cell has 12 attempts per arm. Both implementations took longer under
+delay, including the minimal JavaScript control. Separate-host behaviour,
+loss tolerance and comparison with an equivalent QUIC topology remain open.
+[Hosted timing, route and cleanup evidence](https://github.com/forgesworn/relayswarm/actions/runs/48202008519)
 
 ### Chrome low-buffer threshold comparison
 
