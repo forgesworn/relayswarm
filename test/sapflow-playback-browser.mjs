@@ -15,12 +15,14 @@ import { parseHlsMaster, parseHlsMedia } from "../src/hls-media-catalogue.mjs";
 
 const fixtureSha = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const observationMs = 30_000;
+const senderOutageMs = 3900;
 const hash = value => createHash("sha256").update(value).digest("hex");
 const epoch = () => performance.timeOrigin + performance.now();
 const { values } = parseArgs({ options: {
   sapflow: { type: "string" }, "rtmp-publish": { type: "string" }, input: { type: "string" },
   chrome: { type: "string", default: process.env.CHROME_PATH },
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
+  "restart-sender": { type: "boolean" },
 } });
 for (const flag of ["sapflow", "rtmp-publish", "input", "chrome"]) assert.ok(values[flag], `--${flag} is required`);
 await mkdir(dirname(values.receipt), { recursive: true });
@@ -55,11 +57,13 @@ function child(file, args, env, cwd) {
   });
   return {
     check() { assert.equal(exit, undefined, `${file} exited (${exit}): ${errors}`); },
-    async close() {
-      if (subprocess.exitCode !== null || subprocess.signalCode !== null) { await closed; return; }
-      subprocess.kill("SIGTERM");
-      const kill = setTimeout(() => subprocess.kill("SIGKILL"), 2000);
-      try { await closed; } finally { clearTimeout(kill); }
+    async close(signal = "SIGTERM") {
+      if (subprocess.exitCode === null && subprocess.signalCode === null) {
+        subprocess.kill(signal);
+        const kill = setTimeout(() => subprocess.kill("SIGKILL"), 2000);
+        try { await closed; } finally { clearTimeout(kill); }
+      } else await closed;
+      return subprocess.signalCode;
     },
   };
 }
@@ -83,7 +87,7 @@ async function readOrigin(origin, name, maxBytes, { optional = false } = {}) {
 function mirror(origin, directory, checkProcesses) {
   const init = /^[a-f0-9]{12}_init[0-9]*\.mp4$/u, segment = /^[a-f0-9]{12}_seg[0-9]+\.mp4$/u;
   const objects = new Set();
-  let lastSequence = -1, segments = 0, totalBytes = 0, masterBytes, failure, stopped = false;
+  let lastSequence = -1, discontinuity = 0, lastAsset, segments = 0, playlistPolls = 0, totalBytes = 0, masterBytes, failure, stopped = false;
   async function publish(name, bytes) {
     await writeFile(join(directory, `${name}.tmp`), bytes);
     await rename(join(directory, `${name}.tmp`), join(directory, name));
@@ -91,7 +95,7 @@ function mirror(origin, directory, checkProcesses) {
   const settled = (async () => {
     while (!stopped) {
       checkProcesses();
-      const master = await readOrigin(origin, "index.m3u8", 65_536, { optional: true });
+      const master = await readOrigin(origin, "index.m3u8", 65_536, { optional: !masterBytes });
       if (master) {
         const presentation = parseHlsMaster(master.toString(), "/media/index.m3u8");
         assert.deepEqual(presentation.variants.map(item => item.path), ["/media/stream.m3u8"]);
@@ -101,7 +105,8 @@ function mirror(origin, directory, checkProcesses) {
         assert.doesNotMatch(text, /#EXT-X-(?:ENDLIST|PART:|SKIP:)/u);
         const { records, assets } = parseHlsMedia(text, "/media/stream.m3u8", 0);
         const completed = records.filter(item => item.part === null && segment.test(item.path.slice(7)));
-        const nextSequence = completed.at(-1)?.sequence ?? -1;
+        const last = completed.at(-1), nextSequence = last?.sequence ?? -1;
+        playlistPolls++;
         assert.ok(nextSequence >= lastSequence, "Sapflow live sequence regressed");
         if (nextSequence > lastSequence) {
           for (const path of assets) {
@@ -118,6 +123,8 @@ function mirror(origin, directory, checkProcesses) {
           if (!masterBytes?.equals(master)) await publish("index.m3u8", master);
           masterBytes = master;
           lastSequence = nextSequence;
+          discontinuity = last.discontinuity;
+          lastAsset = { path: last.path, init: last.map?.path ?? null };
           segments = completed.length;
         }
       }
@@ -125,26 +132,59 @@ function mirror(origin, directory, checkProcesses) {
     }
   })().catch(error => { failure = error; });
   return {
-    state() { assert.ifError(failure); return { lastSequence, segments }; },
+    state() { assert.ifError(failure); return { lastSequence, discontinuity, lastAsset, segments, playlistPolls }; },
     async close() { stopped = true; await settled; },
   };
 }
 
 function probeFrames() {
+  let activeFragment;
+  const bufferedEnd = new Map();
+  window.observeQualificationStartup = (hls, events) => {
+    activeFragment = undefined;
+    bufferedEnd.clear();
+    hls.on(events.FRAG_BUFFERED, (_event, { frag, part }) => {
+      if (frag.type !== "main" || frag.gap || part || !Number.isSafeInteger(frag.sn)) return;
+      const { audio, video, audiovideo } = frag.elementaryStreams;
+      const end = audiovideo?.endPTS ?? Math.max(audio?.endPTS ?? -Infinity, video?.endPTS ?? -Infinity);
+      if (Number.isFinite(end)) bufferedEnd.set(frag.cc, Math.max(end, bufferedEnd.get(frag.cc) ?? -Infinity));
+    });
+    hls.on(events.FRAG_CHANGED, (_event, { frag }) => {
+      if (frag.type !== "main" || frag.gap || !Number.isSafeInteger(frag.sn) || !Number.isSafeInteger(frag.cc)) {
+        activeFragment = undefined;
+        return;
+      }
+      const { audio, video, audiovideo } = frag.elementaryStreams;
+      const start = audiovideo?.startPTS ?? Math.max(audio?.startPTS ?? Infinity, video?.startPTS ?? Infinity);
+      const end = audiovideo?.endPTS ?? Math.min(audio?.endPTS ?? -Infinity, video?.endPTS ?? -Infinity);
+      activeFragment = start < end ? { cc: frag.cc, sequence: frag.sn, start, end } : undefined;
+    });
+  };
   window.addEventListener("click", event => {
     if (!event.target.closest("#start")) return;
     const video = document.querySelector("video"), start = performance.now();
     const probe = { start: performance.timeOrigin + start, firstFrameMs: null, firstMediaTime: null, lastFrameAt: null, lastMediaTime: null,
-      presented: 0, resolutions: [] };
+      presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {} };
     window.sapflowFrameProbe = probe;
     function frame(now, metadata) {
       probe.firstFrameMs ??= now - start;
       probe.firstMediaTime ??= metadata.mediaTime;
+      if (probe.lastFrameAt !== null) probe.maxFrameGapMs = Math.max(probe.maxFrameGapMs, now - probe.lastFrameAt);
       probe.lastFrameAt = now;
       probe.lastMediaTime = metadata.mediaTime;
       probe.presented = metadata.presentedFrames;
       const resolution = `${metadata.width}x${metadata.height}`;
       if (!probe.resolutions.includes(resolution)) probe.resolutions.push(resolution);
+      const fragment = activeFragment;
+      const previousEnd = fragment && bufferedEnd.get(fragment.cc - 1);
+      if (fragment && metadata.mediaTime >= fragment.start && metadata.mediaTime < fragment.end &&
+          (previousEnd === undefined || metadata.mediaTime > previousEnd)) {
+        const entry = probe.discontinuities[fragment.cc] ??= { firstFrameEpochMs: performance.timeOrigin + now,
+          firstSequence: fragment.sequence, firstMediaTime: metadata.mediaTime, previousBufferedEnd: previousEnd ?? null,
+          decodedAudioAtFirstFrame: video.webkitAudioDecodedByteCount, frames: 0 };
+        entry.frames++;
+        entry.lastMediaTime = metadata.mediaTime;
+      }
       video.requestVideoFrameCallback(frame);
     }
     video.requestVideoFrameCallback(frame);
@@ -186,7 +226,7 @@ async function viewer(browser, demo, mode, role) {
       const video = document.querySelector("video"), { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
       const probe = window.sapflowFrameProbe;
       return { ...probe, lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
-        totalVideoFrames, droppedVideoFrames, decodedAudioBytes: video.webkitAudioDecodedByteCount,
+        totalVideoFrames, droppedVideoFrames, decodedAudioBytes: video.webkitAudioDecodedByteCount, nativeError: video.error?.code ?? null,
         stallEvents: player.stalls, stallMs: player.stallMs + player.activeStallMs, fatalErrors: player.fatalErrors,
         isLive: player.isLive, paused: player.paused, visible: document.visibilityState === "visible",
         mode: current?.mode, effectiveMode: current?.metrics.mode, serving: current?.metrics.serving,
@@ -197,7 +237,8 @@ async function viewer(browser, demo, mode, role) {
   } };
 }
 
-const receipt = { version: 1, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs, ok: false };
+const receipt = { version: 1, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs,
+  scenario: values["restart-sender"] ? "sender-reconnect" : "steady", ok: false };
 const cleanup = [];
 try {
   const git = (...args) => execFileSync("git", args, { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 }).trim();
@@ -222,17 +263,22 @@ try {
     catch (error) { if (performance.now() >= readyBy) throw error; }
     await pause(100);
   }
-  const sender = child(values["rtmp-publish"], [`127.0.0.1:${rtmpPort}`, "live", stream, resolve(values.input)], env, directory);
-  cleanup.push(() => sender.close());
-  const publication = mirror(upstream, directory, () => { receiver.check(); sender.check(); });
+  const startSender = () => child(values["rtmp-publish"], [`127.0.0.1:${rtmpPort}`, "live", stream, resolve(values.input)], env, directory);
+  let sender = startSender();
+  cleanup.push(() => sender?.close());
+  const publication = mirror(upstream, directory, () => { receiver.check(); sender?.check(); });
   cleanup.push(() => publication.close());
-  async function waitForSegments(count, timeout = 20_000) {
+  async function waitForPublication(ready, message, timeout = 20_000) {
     const deadline = performance.now() + timeout;
-    while (publication.state().segments < count) {
-      assert.ok(performance.now() < deadline, `Sapflow did not publish ${count} completed segments`);
+    let published = publication.state();
+    while (!ready(published)) {
+      assert.ok(performance.now() < deadline, message);
       await pause(100);
+      published = publication.state();
     }
+    return published;
   }
+  const waitForSegments = count => waitForPublication(published => published.segments >= count, `Sapflow did not publish ${count} completed segments`);
   await waitForSegments(2);
   const browser = await chromium.launch({ executablePath: values.chrome, headless: true, args: [
     "--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
@@ -257,11 +303,34 @@ try {
   }, start)));
   await pause(Math.max(0, start - epoch()));
   receipt.liveSequenceStart = publication.state().lastSequence;
+  if (values["restart-sender"]) {
+    await pause(Math.max(0, start + 8000 - epoch()));
+    const previousSender = sender;
+    const beforeKill = publication.state();
+    sender = null;
+    assert.equal(await previousSender.close("SIGKILL"), "SIGKILL", "The first sender must be killed during playback");
+    const stoppedAt = epoch();
+    await pause(senderOutageMs);
+    const beforeReconnect = publication.state();
+    const restartedAt = epoch();
+    sender = startSender();
+    const afterReconnect = await waitForPublication(published => published.discontinuity > beforeReconnect.discontinuity,
+      "Sapflow did not publish a discontinuity after the sender reconnect", 5000);
+    receipt.restart = { stoppedAt, restartedAt, gapMs: restartedAt - stoppedAt, publishedAfterMs: epoch() - restartedAt,
+      beforeKill, beforeReconnect, afterReconnect };
+    assert.ok(beforeReconnect.playlistPolls - beforeKill.playlistPolls >= 5, "Both Sapflow playlists must stay readable through the sender outage");
+    assert.equal(beforeReconnect.discontinuity, beforeKill.discontinuity);
+    assert.equal(afterReconnect.discontinuity, beforeReconnect.discontinuity + 1);
+    assert.equal(afterReconnect.lastSequence, beforeReconnect.lastSequence + 1);
+    assert.notEqual(afterReconnect.lastAsset.path, beforeReconnect.lastAsset.path);
+    assert.equal(afterReconnect.lastAsset.init, beforeReconnect.lastAsset.init);
+  }
   await pause(Math.max(0, start + observationMs - epoch()));
   receipt.liveSequenceEnd = publication.state().lastSequence;
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
     viewers: await Promise.all(room.viewers.map(entry => entry.sample())) })));
-  assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= 28, "Sapflow live publication stalled");
+  const minimumAdvance = receipt.restart ? 23 : 28;
+  assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Sapflow live publication stalled");
   const observations = receipt.rooms.flatMap(room => room.viewers.map(result => ({ ...result, expectedMode: room.mode })));
   const starts = observations.map(item => item.start);
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
@@ -277,7 +346,19 @@ try {
     assert.equal(result.stallEvents, 0);
     assert.equal(result.stallMs, 0);
     assert.equal(result.fatalErrors, 0);
+    assert.equal(result.nativeError, null);
     assert.deepEqual(result.errors, []);
+    if (receipt.restart) {
+      const { beforeKill, afterReconnect, restartedAt } = receipt.restart;
+      const earlier = result.discontinuities[beforeKill.discontinuity];
+      const resumed = result.discontinuities[afterReconnect.discontinuity];
+      assert.ok(result.maxFrameGapMs < 500, "The sender restart interrupted frame presentation");
+      assert.ok(earlier?.frames > 0, "Viewer did not render the first sender's video");
+      assert.ok(resumed?.firstSequence >= afterReconnect.lastSequence && resumed.firstFrameEpochMs >= restartedAt &&
+        Number.isFinite(resumed.previousBufferedEnd) && resumed.firstMediaTime > resumed.previousBufferedEnd &&
+        resumed.frames >= 100 && resumed.lastMediaTime - resumed.firstMediaTime >= 5 &&
+        result.decodedAudioBytes > resumed.decodedAudioAtFirstFrame, "Viewer did not sustain decoded audio and video after the discontinuity");
+    }
     assert.ok(result.responses["playlist/200"] >= 2);
     assert.ok(Object.keys(result.responses).every(key => /\/(200|206)$/u.test(key)), "A media response failed");
     assert.equal(result.serving, result.mode === "peer-first" && result.role === "donor");
@@ -296,6 +377,11 @@ try {
   for (const close of cleanup.reverse()) {
     try { await close(); }
     catch (error) { (receipt.cleanupErrors ??= []).push(error.message); receipt.ok = false; process.exitCode = 1; }
+  }
+  if (interruption.signal.aborted) {
+    receipt.failure ??= interruption.signal.reason.message;
+    receipt.ok = false;
+    process.exitCode = 1;
   }
   try { await receiptFile.writeFile(JSON.stringify(receipt, null, 2) + "\n"); }
   finally { await receiptFile.close(); }

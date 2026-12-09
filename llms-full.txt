@@ -5347,6 +5347,13 @@ uses HTTP only. The receipt records first frame, decoded audio and video,
 playlist and media response statuses, stalls, drops and verified peer bytes.
 The test uses neither an FFmpeg executable nor MediaMTX.
 
+Add `--restart-sender` to kill the RTMP sender during playback, wait about
+3.9 seconds and publish again to the same Sapflow stream. The test requires
+both Sapflow playlists to stay available and the next complete segment to
+advance the sequence and discontinuity by one. Each viewer must present
+frames beyond the old continuity's buffered media, keep decoding audio and
+avoid stalls, drops, fatal errors and frame gaps of 500 ms or more.
+
 Use an installed Chrome, `npm ci`, Python 3, a `forgesworn.dev` Git checkout
 containing `6335ec480ada5cf0e9716654dd53112fa41d5f3c`, and a separate clean
 Sapflow checkout pinned to `4518a19cb274a528d02ef588bc0521d071cbc537`. Build the
@@ -5374,6 +5381,10 @@ digests, the RelaySwarm commit and the Chrome version. The test closes its
 processes and removes its mirror when it completes. The prepared FLV can be
 reused. This single-rendition synthetic test complements the separate adaptive,
 installed-device and public-network cases.
+
+The **Live HLS comparison reports** workflow can run both cases on Ubuntu with
+`sapflow=true`. It builds the same pinned sources and retains the Chrome
+playback receipts.
 
 ## Use separate devices and networks
 
