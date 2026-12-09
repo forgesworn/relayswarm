@@ -262,12 +262,18 @@ media. Version 1 receipts carry only the whole-room comparison.
 
 ### Live audience acquisition horizon
 
-Use `--audience-horizon` with the default three repetitions. Each pair uses
-the same encode, consenting donor, receive-only audience and 10 Mbit/s donor
-peer-link cap. Both arms target eight seconds at the donor and eleven at the
-audience. The control keeps the player's configured 20/30-second forward
-buffer limits. The treatment sets both limits to six seconds at the audience
+Use `--audience-horizon` for 30-second pairs, with three repetitions by default.
+Each pair uses the same encode, a consenting donor, a receive-only audience
+and a 10 Mbit/s donor peer-link cap. Both arms target eight seconds at the
+donor and eleven at the audience. The control keeps the player's 20/30-second
+forward buffer limits. The treatment sets both limits to six seconds at the audience
 only. Playback uses automatic rendition selection in each arm.
+
+Use `--sustained-audience-horizon` for two five-minute pairs in reversed order
+on each FFmpeg build. The longer profile retains up to 384 HLS demand events
+per viewer, requires a single peer-first session per viewer, and reads the
+SDK's cumulative HAVE counters at browser capture. The individual eligibility
+records retain the latest 64 decisions.
 
 Read `live-audience-horizon.json`. Harness execution and the comparison
 verdict are independent. A positive comparison needs more exact HAVEs at the

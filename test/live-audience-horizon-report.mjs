@@ -1,6 +1,7 @@
 import { readLivePlaybackArm, sameLivePublication } from "./live-audience-delay-report.mjs";
-import { readPeerEgress } from "./live-engine-comparison-report.mjs";
+import { readPeerEgress, SUSTAINED_LIVE_WINDOW_MS } from "./live-engine-comparison-report.mjs";
 import { compareMatchedMedia, matchedMediaCatalogue } from "./playback-qualification-media.mjs";
+import { liveAudienceHorizonDemandLimit } from "./support/live-audience-horizon-probe.mjs";
 
 export const AUDIENCE_HORIZON_ARMS = ["stock", "audience-6s"];
 const ROLES = ["donor", "audience"];
@@ -9,13 +10,14 @@ const count = n => Number.isSafeInteger(n) && n >= 0;
 const delta = (control, candidate) => ({ control, candidate, delta: candidate - control });
 const pass = ok => ok ? "pass" : "fail";
 
-function summariseLoads(probe, start, cutoff, tight, role) {
-  const { initial, terminal, mounts, dropped, loads } = probe ?? {};
+function summariseLoads(probe, start, cutoff, tight, role, observationMs) {
+  const { initial, terminal, mounts, dropped, loads, priorPeerFirstSessions } = probe ?? {};
   const target = role === "audience" ? 11 : 8;
-  if (mounts !== 1 || dropped !== 0 || ![initial, terminal].every(config =>
+  const onePeerSession = priorPeerFirstSessions === 0 || (observationMs === 30_000 && priorPeerFirstSessions === undefined);
+  if (!onePeerSession || mounts !== 1 || dropped !== 0 || ![initial, terminal].every(config =>
     config?.maxBufferLength === (tight ? 6 : 20) && config.maxMaxBufferLength === (tight ? 6 : 30) &&
     config.liveSyncDuration === target && config.autoLevelEnabled === true && config.enableWorker === true) ||
-    !Array.isArray(loads) || !loads.length || loads.length > 96 || !loads.every((row, index) =>
+    !Array.isArray(loads) || !loads.length || loads.length > liveAudienceHorizonDemandLimit(observationMs) || !loads.every((row, index) =>
       Number.isFinite(row.atEpochMs) && row.atEpochMs >= (index ? loads[index - 1].atEpochMs : start) && row.atEpochMs <= cutoff &&
       [row.sequence, row.level, row.discontinuity].every(count) && typeof row.playing === "boolean")) return null;
   const leads = loads.filter(row => row.playing && Number.isFinite(row.currentTime) && Number.isFinite(row.fragmentStart))
@@ -59,18 +61,31 @@ function matchDemandTiming(viewers) {
 
 function haveDecisions(eligibility) {
   const { records, counters, dropped } = eligibility ?? {};
-  if (dropped !== 0 || !Array.isArray(records) || !records.length || records.length > 64 || !counters ||
-      !Object.values(counters).every(count) || Object.values(counters).reduce((a, b) => a + b, 0) !== records.length ||
-      !["have-at-entry", "have-after-wait"].every(reason => count(counters[reason])) ||
-      !records.every(row => Object.hasOwn(counters, row?.reason))) return null;
+  if (!count(dropped) || !Array.isArray(records) || !records.length || records.length > 64 ||
+      (dropped > 0 && records.length !== 64) || !counters) return null;
+  const decisionRows = records.length + dropped;
+  const totals = Object.values(counters);
+  if (!count(decisionRows) || !totals.every(count) || totals.reduce((a, b) => a + b, 0) !== decisionRows ||
+      !["have-at-entry", "have-after-wait"].every(reason => count(counters[reason]))) return null;
   // These are SDK decisions, including declined candidates. The first exact
   // holder check can follow key derivation and is distinct from FRAG_LOADING.
-  const atEntry = records.filter(row => row.reason === "have-at-entry" && row.matchingHave === true).length;
-  const afterWait = records.filter(row => row.reason === "have-after-wait" && row.matchingHave === true).length;
-  if (atEntry !== counters["have-at-entry"] || afterWait !== counters["have-after-wait"]) return null;
-  const projectedLateWithHaveAtEntry = records.filter(row =>
-    row.reason === "projected-late" && row.projection?.stage === "entry" && row.matchingHave === true).length;
-  return { decisionRows: records.length, haveAtEntry: atEntry, haveAfterWait: afterWait, projectedLateWithHaveAtEntry };
+  const retained = new Map();
+  let retainedProjectedEntry = 0;
+  for (const row of records) {
+    const reason = row?.reason;
+    if (!Object.hasOwn(counters, reason) ||
+        ((reason === "have-at-entry" || reason === "have-after-wait") && row.matchingHave !== true)) return null;
+    const seen = (retained.get(reason) ?? 0) + 1;
+    if (seen > counters[reason]) return null;
+    retained.set(reason, seen);
+    if (reason === "projected-late" && row.projection?.stage === "entry" && row.matchingHave === true) retainedProjectedEntry++;
+  }
+  const projectedEvictions = (counters["projected-late"] ?? 0) - (retained.get("projected-late") ?? 0);
+  const projectedLateWithHaveAtEntry = eligibility.projectedLateWithHaveAtEntry === undefined && dropped === 0
+    ? retainedProjectedEntry : eligibility.projectedLateWithHaveAtEntry;
+  if (!count(projectedLateWithHaveAtEntry) || projectedLateWithHaveAtEntry < retainedProjectedEntry ||
+      projectedLateWithHaveAtEntry > retainedProjectedEntry + projectedEvictions) return null;
+  return { decisionRows, haveAtEntry: counters["have-at-entry"], haveAfterWait: counters["have-after-wait"], projectedLateWithHaveAtEntry };
 }
 
 function matchedHttp(control, candidate, sizes) {
@@ -99,7 +114,7 @@ function readArm(row, expected, observationMs, issues, label) {
   for (const viewer of row.viewers) {
     const { role } = viewer;
     const tight = expected === "audience-6s" && role === "audience";
-    const loads = summariseLoads(viewer.acquisitionHorizon, arm.publication.publicationEpochMs, row.cutoffEpochMs, tight, role);
+    const loads = summariseLoads(viewer.acquisitionHorizon, arm.publication.publicationEpochMs, row.cutoffEpochMs, tight, role, observationMs);
     if (viewer.mode !== "peer-first" || viewer.serving !== (role === "donor") ||
         (role === "donor" && viewer.uploadLimit !== 1_250_000) || viewer.core !== "ready" ||
         viewer.warmAheadEnabled !== false || viewer.steadyPeerWindow !== false || !loads) {
@@ -146,11 +161,19 @@ function comparePair(trial, stock, tight, sizes) {
 }
 
 export function summarizeLiveAudienceHorizon({ media, plan, trials, failures }) {
-  if (plan?.profile !== "equal-peer-egress" || !Number.isSafeInteger(plan.repeats) || plan.repeats < 2 || plan.observationMs !== 30_000) {
-    throw new TypeError("Expected an audience horizon plan with paired 30-second capped arms");
+  const sustained = plan?.sustained === true;
+  if (plan?.profile !== "equal-peer-egress" || !Number.isSafeInteger(plan.repeats) || plan.repeats < 2 ||
+      (sustained ? plan.observationMs !== SUSTAINED_LIVE_WINDOW_MS || plan.repeats !== 2 : plan.observationMs !== 30_000)) {
+    throw new TypeError("Expected paired 30-second capped arms or two sustained audience horizon pairs");
   }
   const issues = [...failures], sizes = matchedMediaCatalogue(media);
   const expectedArms = plan.repeats * AUDIENCE_HORIZON_ARMS.length;
+  if (sustained && trials.length === expectedArms) {
+    const order = [...AUDIENCE_HORIZON_ARMS, ...AUDIENCE_HORIZON_ARMS.toReversed()];
+    const serial = trials.every((row, index) => row?.trial === 1 + Math.floor(index / AUDIENCE_HORIZON_ARMS.length) &&
+      row.horizon === order[index] && (index === 0 || row.publication?.publicationEpochMs >= trials[index - 1]?.cutoffEpochMs));
+    if (!serial) issues.push("Two sustained audience horizon pairs require serial arms in reversed order.");
+  }
   const measurements = new Map();
   for (const row of trials) {
     const { trial, horizon } = row ?? {};
@@ -161,7 +184,11 @@ export function summarizeLiveAudienceHorizon({ media, plan, trials, failures }) 
     }
     measurements.set(label, readArm(row, horizon, plan.observationMs, issues, label));
   }
-  const completeArms = [...measurements.values()].filter(Boolean).length;
+  const complete = [...measurements.values()].filter(Boolean);
+  const completeArms = complete.length;
+  if (sustained && new Set(complete.map(({ egress }) => egress.chrome)).size > 1) {
+    issues.push("Sustained audience horizon arms used different Chrome builds.");
+  }
   const pairs = Array.from({ length: plan.repeats }, (_, index) => {
     const trial = index + 1;
     for (const horizon of AUDIENCE_HORIZON_ARMS) if (!measurements.has(`${trial}/${horizon}`)) issues.push(`Missing arm ${trial}/${horizon}`);

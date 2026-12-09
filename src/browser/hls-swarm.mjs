@@ -432,6 +432,7 @@ class HlsSwarm {
     this.peerEligibilityRecords = [];
     this.peerEligibilityDropped = 0;
     this.peerEligibilityCounters = Object.fromEntries(PEER_ELIGIBILITY_REASONS.map((reason) => [reason, 0]));
+    this.projectedLateWithHaveAtEntry = 0;
     // Session-local holder labels for local diagnostics only: small counters in
     // first-link order, never derived from a key and never sent to any peer.
     this.holderLabels = new Map();
@@ -1069,6 +1070,7 @@ class HlsSwarm {
         capacity: 64,
         dropped: this.peerEligibilityDropped,
         counters: { ...this.peerEligibilityCounters },
+        projectedLateWithHaveAtEntry: this.projectedLateWithHaveAtEntry,
         records: this.peerEligibilityRecords.map((record) => ({ ...record, budgetGeometry: { ...record.budgetGeometry },
           ...("holders" in record ? { holders: record.holders && [...record.holders], haveHolders: record.haveHolders && [...record.haveHolders],
             staleHolders: record.staleHolders && [...record.staleHolders],
@@ -2702,6 +2704,9 @@ class HlsSwarm {
         demand.row = record;
       }
       this.peerEligibilityCounters[reason] = increment(this.peerEligibilityCounters[reason]);
+      if (reason === "projected-late" && matchingHave === true && projection?.stage === "entry") {
+        this.projectedLateWithHaveAtEntry = increment(this.projectedLateWithHaveAtEntry);
+      }
       if (this.peerEligibilityRecords.length === 64) {
         this.peerEligibilityRecords.shift();
         this.peerEligibilityDropped = increment(this.peerEligibilityDropped);

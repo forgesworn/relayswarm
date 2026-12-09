@@ -84,6 +84,21 @@ if (basename(process.argv[1]) === "broadcast-parent-recovery-browser.mjs") {
   process.exit(0);
 }
 
+if (args.includes("--live-audience-horizon")) {
+  const browserVersions = { donor: "fixture-chrome", audience: "fixture-chrome" };
+  writeFileSync(join(output, "live-audience-horizon.json"), JSON.stringify({
+    source, media,
+    kind: "relayswarm-live-audience-horizon", v: 1,
+    plan: { profile: "equal-peer-egress", sustained: true, repeats: 2, observationMs: 300000,
+      targetLatencySeconds: { donor: 8, audience: 11 }, arms: ["stock", "audience-6s"],
+      warmAhead: false, originMedia: "unpaced" },
+    finishedAt: "2026-01-01T00:05:00Z", trials: Array.from({ length: 4 }, () => ({ egress: { browserVersions } })),
+    environment: { platform: "linux", browser: "headless Chromium" },
+    summary: { execution: { ok: true }, comparison: { status: "pass" } },
+  }));
+  process.exit(0);
+}
+
 writeFileSync(join(output, "live-audience-delay.json"), JSON.stringify({
   source, media,
   kind: "relayswarm-live-audience-delay", v: 2,
@@ -109,6 +124,7 @@ function fixture(t, profile = "audience-delay") {
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
   const recoveryProfile = profile === "media-recovery" || profile === "broadcast-parent-recovery";
+  const sustainedHorizon = profile === "sustained-audience-horizon";
   const player = recoveryProfile ? `test/${profile}-browser.mjs` : "test/playback-qualification-browser.mjs";
 
   mkdirSync(join(repo, "scripts"), { recursive: true });
@@ -117,8 +133,16 @@ function fixture(t, profile = "audience-delay") {
   copyFileSync(new URL(`../${launcher}`, import.meta.url), join(repo, launcher));
   chmodSync(join(repo, launcher), 0o755);
   writeFileSync(join(repo, player), fakePlayer);
+  if (sustainedHorizon) {
+    const browserSmoke = "test/support/peer-egress-browser-smoke.mjs";
+    const seat = { browserVersion: "fixture-chrome" };
+    const smoke = { ok: true, seats: { donor: seat, audience: seat } };
+    mkdirSync(join(repo, "test/support"));
+    writeFileSync(join(repo, browserSmoke), `console.log(JSON.stringify(${JSON.stringify(smoke)}));\n`);
+    writeFileSync(join(bin, "sudo"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"assessment\":{\"ok\":true}}'\n", { mode: 0o755 });
+  }
   git("init", "--quiet");
-  git("add", launcher, player);
+  git("add", launcher, "test");
   git("-c", "user.name=Launcher fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "Fixture launcher");
 
   writeFileSync(encoderCalls, "");
@@ -132,11 +156,15 @@ printf '%s\\n' 'ffmpeg version fixture-${label}'
   }
   writeFileSync(chrome, "#!/bin/sh\nexit 92\n", { mode: 0o755 });
 
+  const playbackFlags = sustainedHorizon
+    ? ["--live-audience-horizon", "--sustained-live-comparison", "--equal-peer-egress",
+      "--repeats", "2", "--observation-ms", "300000", "--warm-ahead", "off"]
+    : ["--live-audience-delay", "--repeats", "2", "--observation-ms", "30000", "--warm-ahead", "off"];
   return {
     run({ scenario = "success", pin = hash(inHouse) } = {}) {
       const result = spawnSync(join(repo, launcher), [`--${profile}`, "--in-house-sha256", pin, stock, inHouse, chrome, results], {
         cwd: repo, encoding: "utf8", timeout: 15_000,
-        env: { ...env, RELAYSWARM_TEST_SCENARIO: scenario,
+        env: { ...env, PATH: `${bin}:${env.PATH}`, RELAYSWARM_TEST_SCENARIO: scenario,
           RELAYSWARM_TEST_PLAYER_CALLS: playerCalls, RELAYSWARM_TEST_ENCODER_CALLS: encoderCalls,
           RELAYSWARM_TEST_COMMIT: git("rev-parse", "HEAD"), RELAYSWARM_TEST_TREE: git("rev-parse", "HEAD^{tree}") },
       });
@@ -148,11 +176,21 @@ printf '%s\\n' 'ffmpeg version fixture-${label}'
     buildsExist: () => existsSync(results),
     expectedInvocations: [[stock, "stock"], [inHouse, "in-house"]].map(([encoder, label]) => [
       "--chrome", chrome, "--ffmpeg", encoder,
-      ...(recoveryProfile ? [] : ["--live-audience-delay", "--repeats", "2", "--observation-ms", "30000", "--warm-ahead", "off"]),
+      ...(recoveryProfile ? [] : playbackFlags),
       "--resultsDir", join(results, label),
     ]),
   };
 }
+
+test("paired sustained audience horizon launches two calibrated five-minute pairs for each encoder", linux, t => {
+  const f = fixture(t, "sustained-audience-horizon");
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.encodersInvoked(), ["stock", "in-house"]);
+  assert.deepEqual(f.playerInvocations(), f.expectedInvocations);
+  assert.match(result.stdout, /stock FFmpeg sustained-audience-horizon verdict: pass/);
+  assert.match(result.stdout, /in-house FFmpeg sustained-audience-horizon verdict: pass/);
+});
 
 test("paired MSE recovery accepts both complete journeys with distinct media digests", linux, t => {
   const f = fixture(t, "media-recovery");

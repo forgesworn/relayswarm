@@ -28,6 +28,12 @@ commitments.
 
 ## Build & Test
 
+When qualifying an FFmpeg-dependent change, run equivalent cases with stock
+FFmpeg and the team's verified in-house build. Retain separate results and
+the exact executable digest or build reference for each. Record any missing
+build as pending. For sustained live playback, use the
+[two-build qualification command](docs/FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds).
+
 | Command | Purpose |
 |---------|---------|
 | `npm ci` | Install dependencies |

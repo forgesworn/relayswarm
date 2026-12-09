@@ -7,8 +7,8 @@ Usage: scripts/qualify-live-ffmpeg-builds.sh [PROFILE] [DIAGNOSTICS]
        --in-house-sha256 SHA256 STOCK_FFMPEG IN_HOUSE_FFMPEG CHROME NEW_RESULTS_DIRECTORY [REPEATS]
 
 Profiles: --sustained (default), --live-engine-comparison, --capped-live-engine-comparison,
-          --audience-horizon, --audience-delay, --4k-smoke, --media-recovery,
-          --broadcast-parent-recovery
+          --audience-horizon (30 s), --sustained-audience-horizon (300 s),
+          --audience-delay, --4k-smoke, --media-recovery, --broadcast-parent-recovery
 Diagnostics: --frame-drop-diagnostics for sustained or uncapped engines
              --startup-diagnostics for capped engines (includes frame-drop diagnostics)
 EOF
@@ -17,7 +17,7 @@ EOF
 
 profile=sustained
 case "${1:-}" in
-  --sustained|--live-engine-comparison|--capped-live-engine-comparison|--audience-horizon|--audience-delay|--4k-smoke|--media-recovery|--broadcast-parent-recovery)
+  --sustained|--live-engine-comparison|--capped-live-engine-comparison|--audience-horizon|--sustained-audience-horizon|--audience-delay|--4k-smoke|--media-recovery|--broadcast-parent-recovery)
     profile=${1#--}
     shift
     ;;
@@ -70,11 +70,18 @@ case "$profile" in
     runner_flags=(--live-engine-comparison)
     receipt_paths=(live-engine-comparison.json)
     ;;
-  audience-horizon)
+  audience-horizon|sustained-audience-horizon)
     capped=true
-    repeats=${5:-3}
-    [[ "$repeats" == [23] ]] || usage
     runner_flags=(--live-audience-horizon)
+    if [[ "$profile" == sustained-audience-horizon ]]; then
+      observation=300000
+      repeats=${5:-2}
+      [[ "$repeats" == 2 ]] || usage
+      runner_flags+=(--sustained-live-comparison)
+    else
+      repeats=${5:-3}
+      [[ "$repeats" == [23] ]] || usage
+    fi
     receipt_paths=(live-audience-horizon.json)
     verdict_path=.summary.comparison.status
     ;;
@@ -269,8 +276,9 @@ check_receipt() {
      elif $profile == "audience-delay" then
        .kind == "relayswarm-live-audience-delay" and .v == 2 and .plan.profile == "loopback" and
        .plan.targetLatencySeconds == {donor: 8, audience: [8, 11]} and .plan.warmAhead == false and .plan.originMedia == "unpaced"
-     elif $profile == "audience-horizon" then
+     elif $profile == "audience-horizon" or $profile == "sustained-audience-horizon" then
        .kind == "relayswarm-live-audience-horizon" and .v == 1 and .plan.profile == "equal-peer-egress" and
+       .plan.sustained == (if $profile == "sustained-audience-horizon" then true else null end) and
        .plan.targetLatencySeconds == {donor: 8, audience: 11} and .plan.arms == ["stock", "audience-6s"] and
        .plan.warmAhead == false and .plan.originMedia == "unpaced"
      else

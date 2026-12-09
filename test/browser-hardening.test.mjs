@@ -9681,6 +9681,7 @@ test("a trial that fails charges the asked holder, which is then no longer untes
     assert.equal(measured(pubkeys.B).attempts, 0);
     assert.deepEqual(f.rows().filter(row => row.reason === "projected-late").map(row => row.projection.stage),
       ["commitment"], "the small training delivery makes the larger commitment late");
+    assert.equal(f.swarm.metrics().peerEligibilityDiagnostics.projectedLateWithHaveAtEntry, 0);
     const asked = f.requests.length, charged = f.discovery().heldMiss;
     await clock.settle(run("B"));
     assert.deepEqual(f.requests.slice(asked), ["other"]);
@@ -9697,6 +9698,22 @@ test("a trial that fails charges the asked holder, which is then no longer untes
     assert.equal(segments().peerUntestedTrial, 1); assert.equal(segments().peerProjectedLate, 2, "the priming decline and this one");
     const late = f.rows().filter(row => row.reason === "projected-late");
     assert.deepEqual(late.map(row => row.projection.stage), ["commitment", "entry"]); assert.ok(!("trial" in late.at(-1)));
+    assert.equal(late.at(-1).matchingHave, true);
+    assert.equal(f.swarm.metrics().peerEligibilityDiagnostics.projectedLateWithHaveAtEntry, 1);
+
+    await clock.settle(run());
+    const withoutHave = f.rows().at(-1);
+    assert.equal(withoutHave.reason, "projected-late");
+    assert.equal(withoutHave.projection.stage, "entry");
+    assert.equal(withoutHave.matchingHave, false);
+    assert.equal(f.swarm.metrics().peerEligibilityDiagnostics.projectedLateWithHaveAtEntry, 1);
+
+    f.hls.media = { currentTime: 10, buffered: { length: 0 } };
+    for (let i = 0; i < 64; i++) await clock.settle(f.load(`after-projection-${i}`));
+    const eligibility = f.swarm.metrics().peerEligibilityDiagnostics;
+    assert.ok(eligibility.records.every(row => row.reason === "no-budget"));
+    assert.equal(eligibility.counters["projected-late"], 3);
+    assert.equal(eligibility.projectedLateWithHaveAtEntry, 1, "the entry count survives eviction of its row");
   } finally { clock.restore(); await f.close(); }
 });
 
