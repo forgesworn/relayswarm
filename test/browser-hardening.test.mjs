@@ -1301,8 +1301,8 @@ test("late, aborted and destroyed peer loads never emit a delivery observation",
 function virtualClock(t, fraction = 0) {
   const realSetTimeout = setTimeout;
   // Integer by default; a fraction deliberately exercises shell rounding.
-  let clock = Math.ceil(performance.now()) + fraction;
-  t.mock.method(performance, "now", () => clock);
+  let clock = Math.ceil(performance.now()) + fraction, performanceOffset = 0;
+  t.mock.method(performance, "now", () => clock + performanceOffset);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const step = async () => { await new Promise((resolve) => realSetTimeout(resolve, 1)); clock += 1; t.mock.timers.tick(1); };
   const advanceUntil = async (predicate, limitMs) => {
@@ -1319,7 +1319,8 @@ function virtualClock(t, fraction = 0) {
     if (outcome.error) throw outcome.error;
     return outcome.value;
   };
-  return { now: () => clock, step, advance, advanceUntil, settle, restore: () => { t.mock.timers.reset(); t.mock.restoreAll(); } };
+  return { now: () => clock, setPerformanceOffset: (offset) => { performanceOffset = offset; },
+    step, advance, advanceUntil, settle, restore: () => { t.mock.timers.reset(); t.mock.restoreAll(); } };
 }
 
 test("a peer request is skipped for origin when the time left is below the fastest completed transfer", async () => {
@@ -5023,25 +5024,49 @@ test("a wait that is no longer eligible leaves the miss count alone", async t =>
 });
 
 test("a deadline-driven wait-aborted counts as a miss and keeps its row reason", async t => {
-  const realNow = performance.now.bind(performance), lag = { ms: 0 };
-  t.mock.method(performance, "now", () => realNow() - lag.ms);
-  // The wait loop sees a clock running behind, so the origin timer reaches the
-  // deadline first and aborts the wait.
-  const f = await staleHolderFixture(t, { getCommitment: () => { lag.ms = 40; return new Promise(() => {}); } });
+  const realTimer = setTimeout, realNow = performance.now, clock = virtualClock(t);
+  let f, lookups = 0;
   try {
+    f = await clock.settle(staleHolderFixture(t, { getCommitment: () => {
+      // Once the wait is active, let the origin timer reach the deadline first.
+      clock.setPerformanceOffset(-40);
+      lookups++;
+      return new Promise(() => {});
+    } }));
     const via = f.candidate();
+    const enterWait = async () => {
+      const segment = f.next();
+      via.announce(segment.key);
+      await clock.advance(30);
+      f.touch();
+      clock.setPerformanceOffset(0);
+      const previous = lookups, response = f.load(segment.name);
+      // Digest completion uses native I/O. Hold the policy clock until the
+      // load actually enters its wait, then advance the existing timer.
+      const deadline = process.hrtime.bigint() + 5_000_000_000n;
+      while (lookups === previous) {
+        if (process.hrtime.bigint() >= deadline) assert.fail(f.evidence("coordinated wait did not start"));
+        await new Promise(resolve => realTimer(resolve, 1));
+      }
+      return { response };
+    };
     for (let i = 0; i < 4; i++) {
-      const segment = f.next(); via.announce(segment.key); await sleep(30); f.touch(); lag.ms = 0;
-      await f.load(segment.name); lag.ms = 0; await sleep(5);
+      const { response } = await enterWait();
+      await clock.settle(response);
+      assert.equal(f.counters()["wait-aborted"], i + 1);
+      assert.equal(f.rows().at(-1).reason, "wait-aborted");
     }
-    assert.equal(f.counters()["wait-aborted"], 4); assert.equal(f.counters()["wait-expired"], 0);
+    assert.equal(f.counters()["wait-expired"], 0);
     assert.equal(f.discovery().checks, 0, "four misses in under ten seconds");
-    f.shift.ms += 10_001; f.touch();
-    const segment = f.next(); via.announce(segment.key); await sleep(30); lag.ms = 0;
-    const pending = f.load(segment.name);
-    await until(() => via.offers.length === 1); await pending;
+    f.shift.ms += 10_001;
+    const { response } = await enterWait();
+    await clock.settle(Promise.all([until(() => via.offers.length === 1), response]));
     assert.equal(f.discovery().staleHolder, 1, "four deadline aborts made the holder stale");
-  } finally { await f.close(); }
+  } finally {
+    clock.restore();
+    await f?.close();
+    assert.equal(performance.now, realNow, "the deadline fixture leaves the next test's clock intact");
+  }
 });
 
 test("a caller abort during the wait is not a miss", async t => {
@@ -10701,7 +10726,9 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       ...(forceScopeExpiry ? { beforeCommitment: () => {
         if (!callbackPause.armed) return;
         callbackPause.armed = false; callbackPause.calls++; callbackPause.startedAtMs = performance.now();
-        while (performance.now() - callbackPause.startedAtMs < 30) {} // Actual synchronous callback work; no clock/timer changes.
+        // Bound the actual callback work independently of the policy clock under test.
+        const pauseUntil = process.hrtime.bigint() + 30_000_000n;
+        while (process.hrtime.bigint() < pauseUntil) {}
         callbackPause.finishedAtMs = performance.now();
       } } : {}),
       swarmOptions: { bufferedMixedRanges: true, zeroBudgetPeerRace: true, sustainablePeerWait: true, maxPeerWaitMs: 2500, ...workerOptions } }));
