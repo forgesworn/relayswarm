@@ -3487,6 +3487,13 @@ prerelease of 21 October 2026, including failures recorded then, is in
 
 ## Native Sapflow playback (9 December 2026)
 
+Sapflow is the candidate to take over native H.264/AAC live ingest and HLS
+packaging. The qualification harness sends an already-encoded stream over
+RTMP with Sapflow's Rust sender, mirrors complete fMP4 segments and plays them
+through RelaySwarm in Chrome. Stock FFmpeg packages the same compressed
+input in the reference trials. The supervised `npm run broadcast` path still
+uses FFmpeg, including for rendition encoding.
+
 At the eight-second live target, a 30-second synthetic 720p Chrome run on
 Ubuntu recorded 12,946,652 B of HTTP media response bodies in the HTTP-only
 room and 10,915,036 B in the equivalent peer-first room (15.7% less).
@@ -3574,6 +3581,8 @@ Stock FFmpeg dropped 10 and 8. Thirty-three of the 35 drops were on sequence
 The browser had at least 6.87 s buffered at every drop bracket and reported
 zero stalls, fatal errors or failed media requests. Both packagers failed the
 strict playback gate with peer delivery disabled.
+Chrome's Long Tasks observer recorded zero entries in all 32 viewer windows
+across the two comparisons, including at every bracketed drop.
 [Matched hosted receipts](https://github.com/forgesworn/relayswarm/actions/runs/48295712468/artifacts/16279829515)
 
 ### Five-minute stock reference
