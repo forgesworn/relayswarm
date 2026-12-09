@@ -26,6 +26,7 @@ export async function readOperatorTokenFile(path) {
 }
 
 const fields = ["durationMs", "peerBytes", "uploadedBytes", "originMediaRequests", "originMediaBytes", "stalls", "stallMs", "fatalErrors"];
+const reportIdValid = (value) => typeof value === "string" && /^[a-f0-9]{32}$/u.test(value);
 const fail = (message, status) => Object.assign(new Error(message), { status });
 function sendJson(request, response, status, value) {
   const bytes = Buffer.from(JSON.stringify(value), "utf8");
@@ -68,7 +69,7 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
     if (!saved || typeof saved !== "object" || Array.isArray(saved) || saved.v !== 1 || ![null, "off", "shadow", "peer-first"].includes(saved.mode) || !Number.isSafeInteger(saved.revision) || saved.revision < 0
       || Object.hasOwn(saved, "telemetry") && typeof saved.telemetry !== "boolean"
       || !Array.isArray(saved.reports) || saved.reports.length > reportCapacity || !saved.origin || Object.keys(origin).some((name) => !Number.isSafeInteger(saved.origin[name]) || saved.origin[name] < 0)
-      || saved.reports.some((entry) => !/^[a-f0-9]{32}$/u.test(entry.id) || !Number.isSafeInteger(entry.sequence) || entry.sequence < 1 || !Number.isSafeInteger(entry.at) || entry.at > now() || !valuesValid(entry.values))
+      || saved.reports.some((entry) => !reportIdValid(entry.id) || !Number.isSafeInteger(entry.sequence) || entry.sequence < 1 || !Number.isSafeInteger(entry.at) || entry.at > now() || !valuesValid(entry.values))
       || new Set(saved.reports.map((entry) => entry.id)).size !== saved.reports.length) throw new Error("Invalid durable operator state.");
     mode = saved.mode; revision = saved.revision; Object.assign(origin, saved.origin);
     const restoredAt = now();
@@ -151,7 +152,7 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
         if (now() - reportWindow >= 10000) { reportWindow = now(); reportCount = 0; }
         if (++reportCount > 240) throw fail("Reporting request budget exceeded.", 429);
         const input = await json(request);
-        if (input.v !== 1 || Object.keys(input).length !== 4 || !/^[a-f0-9]{32}$/u.test(input.reportId) || !Number.isSafeInteger(input.sequence) || input.sequence < 1 || !valuesValid(input.values)) throw fail("Invalid numeric report envelope.", 400);
+        if (input.v !== 1 || Object.keys(input).length !== 4 || !reportIdValid(input.reportId) || !Number.isSafeInteger(input.sequence) || input.sequence < 1 || !valuesValid(input.values)) throw fail("Invalid numeric report envelope.", 400);
         result = await mutate(() => {
           reports = reports.filter((entry) => now() - entry.at < reportTtlMs);
           const previous = reports.find((entry) => entry.id === input.reportId);

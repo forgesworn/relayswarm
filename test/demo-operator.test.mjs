@@ -101,6 +101,8 @@ test("durable reports reopen idempotently, bound identities and reject counter r
   }
   assert.equal(await send("a".repeat(32), 1), 200);
   assert.equal(await send("a".repeat(32), 1), 200);
+  assert.equal(await send(["a".repeat(32)], 1), 400);
+  assert.equal(controls.summary().samples, 1);
   assert.equal(controls.summary().totals.peerBytes, 20);
   controls.origin.mediaRequests = 123;
   const policyRequest = Readable.from([Buffer.from(JSON.stringify({ mode: "off" }))]);
@@ -118,6 +120,16 @@ test("durable reports reopen idempotently, bound identities and reject counter r
   assert.equal(await send("b".repeat(32), 1), 200);
   assert.equal(await send("c".repeat(32), 1), 429);
   const duplicateOwner = createOperatorControls(options); await assert.rejects(duplicateOwner.ready(), /locked/u);
+  await controls.close();
+
+  const saved = JSON.parse(await readFile(options.statePath, "utf8"));
+  saved.reports[0].id = [saved.reports[0].id];
+  const malformed = JSON.stringify(saved);
+  await writeFile(options.statePath, malformed);
+  const invalidState = createOperatorControls(options);
+  await assert.rejects(invalidState.ready(), /Invalid durable/u);
+  await assert.rejects(invalidState.close(), /Invalid durable/u);
+  assert.equal(await readFile(options.statePath, "utf8"), malformed);
 });
 
 test("durable policy revisions include startup reporting changes and same-config restarts are stable", { skip: process.platform === "win32" }, async (t) => {
