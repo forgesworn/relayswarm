@@ -3524,6 +3524,25 @@ encoders' exact identities. The receipt archive SHA-256 was
 `768fc0cb9c1f9b5e36faee11b74f7f67894d36d102a806cc79775af5560b0148`.
 Historical custom build provenance remains open.
 
+### Paired FFmpeg synthetic recovery (9 December 2026)
+
+The [hosted recovery run](https://github.com/forgesworn/relayswarm/actions/runs/48270815588)
+tested source `4e479ac` in installed Chrome 159.0.8154.58 on Linux loopback.
+Both Ubuntu FFmpeg 6.1.1 and a build from verified, unmodified FFmpeg 9.1
+source passed the same cases. After the first recorded fatal error, playable
+video resumed after 601 ms in VOD and 2.401 s in live playback on both
+builds. Repeated corruption, cancellation and timeout produced the expected
+outcomes.
+
+An actual broadcaster parent SIGKILL retired the old encoder in 132 ms on
+6.1.1 and 259 ms on 9.1. The original 360p and 720p viewers resumed decoded
+audio and video 9.982 s and 9.978 s after the respective kills. Each viewer
+recorded one outage stall and zero fatal or native media errors. Publisher
+identity and permanent leases held. The generation and visible
+discontinuity advanced, and teardown checks passed. This covers synthetic
+loopback recovery. The deployed and physical-device gates remain open.
+[Build identities and four recovery receipts](https://github.com/forgesworn/relayswarm/actions/runs/48270815588/artifacts/16266384491)
+
 ### Sapflow media replay (9 December 2026)
 
 RelaySwarm `aee03a9` replayed the immutable 720p H.264/AAC fMP4 files
@@ -3534,8 +3553,50 @@ from a peer across four segments of the SRT clip and received zero peer
 bytes for the RTMP clip. Every viewer counted one `waiting` event and
 zero measured stalled milliseconds. All had zero dropped frames and fatal
 errors in the observation window. This was finite replay with one rendition.
-Live Sapflow with a paired audience delay remains unmeasured.
 [Capture manifest](https://github.com/forgesworn/forgesworn.dev/blob/6335ec480ada5cf0e9716654dd53112fa41d5f3c/site/media/demo/manifest.json)
+
+### Sapflow live audience-delay comparison (9 December 2026)
+
+Sapflow `4518a19` published and received a paced synthetic RTMP stream
+and packaged it as whole fMP4 HLS. The input was a codec-copy FLV of
+four repeats of the first 17 seconds of the pinned RTMP capture above.
+The input SHA-256 was
+`dacd861fab92ac81540eb200ee7b4c1093dd20567fa515477428eb4efb355f13`.
+The test ran without an FFmpeg process. A local mirror made the same
+advancing playlists and objects available to two independent RelaySwarm
+`387eb42` rooms. Chrome 158.0.8127.108 on macOS arm64 ran four viewers
+for 30 seconds per pair. Both rooms started at the same publication
+sequence, and the second pair reversed the room setup order. The donor
+target was 8 s in both rooms. The audience targets were 8 s and 11 s.
+[Exact Sapflow source](https://github.com/forgesworn/sapflow/tree/4518a19cb274a528d02ef588bc0521d071cbc537)
+
+| Pair | Extra median audience lag | Media HTTP bodies for 38 common audience objects, 8 s → 11 s | Whole-room media HTTP bodies, 8 s → 11 s |
+|---|---:|---:|---:|
+| 1 | 3.015 s | 3,798,842 → 3,735,993 B (−1.65%) | 10,270,603 → 10,712,238 B (+4.30%) |
+| 2 | 2.953 s | 3,819,486 → 3,677,144 B (−3.73%) | 10,291,247 → 10,653,389 B (+3.52%) |
+
+In each pair the delayed audience requested three earlier whole segments
+over HTTP, adding 504,484 B and outweighing the saving on common media.
+The room totals include viewer media and initialisation response bodies,
+including ranged bodies and repeated requests. The single shared Sapflow
+mirror fetched 8,021,417 B of media and initialisation data including
+preroll in each pair. CPU, wire overhead and provider egress were outside
+the measurement.
+
+All viewers decoded 720p video and AAC audio. Each audience received
+2,917,257–3,084,643 B of verified peer payload. No page recorded a stall
+or fatal error. Chrome counted 35–36 dropped frames per viewer, clustered
+at overlapping media times in both pairs, including donors that received
+all media over HTTP. This leaves the frame-drop gate open. The preliminary viewport and
+background-rendering settings were revised before both recorded pairs.
+The recorded video samples confirmed full viewport intersection.
+
+The raw loopback receipt SHA-256s are
+`ceff571f9891349c587c62ac98c46705a585cb32a1f9d840eec3e4d30233d771`
+and
+`ab1cce3d41d70c01512053b62b41893b4b810318b31716698927c5cdca749b92`.
+This is one live rendition on loopback. Adaptive 4K, native restart and
+field acceptance require separate evidence.
 
 ## Live delivery qualification (8 December 2026)
 
