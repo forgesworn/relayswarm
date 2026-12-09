@@ -86,6 +86,20 @@ loopback results at one rendition. The earlier hosted Linux startup failure
 remains open.
 [Measured playback source](https://github.com/forgesworn/relayswarm/commit/82b27223444b5de635a09c8d8309440fdc41f8ee)
 
+### Linux stock FFmpeg startup control
+
+The same-runner Sapflow, stock Ubuntu FFmpeg 6.1.1, FFmpeg, Sapflow trials
+used four simultaneous origin-only viewers each. Both Sapflow trials passed
+with zero drops. Four stock FFmpeg viewers each dropped one frame on
+sequence 17, 133–267 ms after first render, with at least 6.91 s buffered.
+All 16 viewers stayed visible with zero stalls, fatal errors or failed media
+requests. All 16 accepted sequence 17. The first rendered video packet was
+attributed in 15 windows, including all four that dropped a frame, and
+matched the same source keyframe. One clean FFmpeg viewer lacked an
+attributed first rendered fragment, leaving the full comparison incomplete.
+The concurrent startup drop can occur on either packager.
+[Hosted stock comparison receipts](https://github.com/forgesworn/relayswarm/actions/runs/48293974194/artifacts/16279813315)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s

@@ -222,24 +222,37 @@ function probeFrames({ measureLiveLag, measureStartup }) {
   let activeFragment;
   const bufferedEnd = new Map();
   const bufferedVideo = new Map();
+  const appendedVideo = new Map();
+  function rememberStartupVideo(frag, part, target, witness, ranges) {
+    if (frag.type !== "main" || frag.gap || part || !Number.isSafeInteger(frag.sn) || !Number.isSafeInteger(frag.cc)) return;
+    const timing = frag.elementaryStreams.video ?? frag.elementaryStreams.audiovideo;
+    if (!Number.isFinite(timing?.startPTS) || !Number.isFinite(timing.endPTS) || timing.startPTS >= timing.endPTS) return;
+    const path = new URL(frag.url).pathname;
+    if (!target.has(path) && target.size >= 64) return;
+    const { startPTS: start, endPTS: end } = timing;
+    const sample = { cc: frag.cc, sequence: frag.sn, path, start, end, witness,
+      bufferedAtEpochMs: performance.timeOrigin + performance.now() };
+    if (ranges) sample.sourceBufferRanges = Array.from({ length: ranges.length }, (_, index) => [ranges.start(index), ranges.end(index)]);
+    target.set(path, sample);
+  }
   window.observeQualificationStartup = (hls, events) => {
     activeFragment = undefined;
     bufferedEnd.clear();
     bufferedVideo.clear();
+    appendedVideo.clear();
+    if (measureStartup) {
+      hls.on(events.BUFFER_APPENDED, (_event, { type, frag, part, timeRanges }) => {
+        if ((type === "video" || type === "audiovideo") && timeRanges[type]?.length) {
+          rememberStartupVideo(frag, part, appendedVideo, "video-buffer-appended", timeRanges[type]);
+        }
+      });
+    }
     hls.on(events.FRAG_BUFFERED, (_event, { frag, part }) => {
       if (frag.type !== "main" || frag.gap || part || !Number.isSafeInteger(frag.sn)) return;
       const { audio, video, audiovideo } = frag.elementaryStreams;
       const end = audiovideo?.endPTS ?? Math.max(audio?.endPTS ?? -Infinity, video?.endPTS ?? -Infinity);
       if (Number.isFinite(end)) bufferedEnd.set(frag.cc, Math.max(end, bufferedEnd.get(frag.cc) ?? -Infinity));
-      if (measureStartup && bufferedVideo.size < 64) {
-        const timing = video ?? audiovideo;
-        if (Number.isSafeInteger(frag.cc) && Number.isFinite(timing?.startPTS) && Number.isFinite(timing.endPTS) &&
-            timing.startPTS < timing.endPTS) {
-          const path = new URL(frag.url).pathname;
-          bufferedVideo.set(path, { cc: frag.cc, sequence: frag.sn, path, start: timing.startPTS, end: timing.endPTS,
-            bufferedAtEpochMs: performance.timeOrigin + performance.now() });
-        }
-      }
+      if (measureStartup) rememberStartupVideo(frag, part, bufferedVideo, "fragment-buffered");
     });
     hls.on(events.FRAG_CHANGED, (_event, { frag }) => {
       if (frag.type !== "main" || frag.gap || !Number.isSafeInteger(frag.sn) || !Number.isSafeInteger(frag.cc)) {
@@ -326,8 +339,12 @@ function probeFrames({ measureLiveLag, measureStartup }) {
         probe.firstMediaTime = metadata.mediaTime;
         probe.firstFrameVisibility = videoVisibility();
         if (measureStartup) {
-          const firstFragments = [...bufferedVideo.values()].filter(fragment =>
-            fragment.bufferedAtEpochMs <= atEpochMs && fragment.start <= metadata.mediaTime && metadata.mediaTime < fragment.end);
+          const coversFrame = fragment => fragment.bufferedAtEpochMs <= atEpochMs &&
+            fragment.start <= metadata.mediaTime && metadata.mediaTime < fragment.end;
+          let firstFragments = [...bufferedVideo.values()].filter(coversFrame);
+          // Video can render while hls.js is still waiting for the whole fragment to buffer.
+          if (!firstFragments.length) firstFragments = [...appendedVideo.values()].filter(fragment => coversFrame(fragment) &&
+            fragment.sourceBufferRanges.some(([start, end]) => start <= metadata.mediaTime && metadata.mediaTime < end));
           probe.firstRenderedFragment = firstFragments.length === 1 ? { ...firstFragments[0], atEpochMs, mediaTime: metadata.mediaTime } : null;
           probe.firstRenderedCandidates = firstFragments.length;
         }
