@@ -160,8 +160,8 @@ arm had received 5,701,632–6,111,232 B and the control had received
 5,668,864–5,881,856 B. Every miss earned zero verified bytes and the qdisc
 recorded zero drops. Across the two runs, each arm met 24/24 zero-delay
 6 MiB deadlines and 12/24 delayed ones. The deadline failure appeared in
-both implementations on the second host. Separate-host behaviour, loss
-tolerance and an equivalent QUIC topology remain open.
+both implementations on the second host. The next comparison uses separate
+network namespaces. Physical-host behaviour and loss tolerance remain open.
 [Repeat timing, route and cleanup receipt](https://github.com/forgesworn/relayswarm/actions/runs/48202786973)
 
 ### Object delivery between separate network namespaces
@@ -192,6 +192,32 @@ A valid receipt confirms measurement, route and cleanup. Deadline counts
 give the delivery result. The transport arms compare implementations and a
 deployment topology on one host. Physical hosts, packet loss, sustained
 media playback and public network acceptance require separate evidence.
+
+On 9 December 2026, two Ubuntu runners measured source `7a9c1f0` with Chrome
+159.0.8154.58. Both built the donor from the same source with Go 1.27.4,
+quic-go v0.66.0 and WebTransport v0.13.0. One runner used kernel
+7.0.0-1018-aws and the other used
+7.0.0-1020-azure. Both produced valid receipts with 216 attempts each, zero
+qdisc drops while measuring and clean teardown of both namespaces. UDP echo
+measured 24.12–24.29 ms RTT under the delayed profile.
+
+| Object at 24 ms RTT | RelaySwarm WebRTC on time / p95 | Raw DataChannel on time / p95 | WebTransport on time / p95 |
+| --- | ---: | ---: | ---: |
+| 200,000 B | 24/24 · 155.3 ms | 24/24 · 154.4 ms | 24/24 · 81.0 ms |
+| 670,000 B | 24/24 · 388.0 ms | 24/24 · 408.3 ms | 24/24 · 124.6 ms |
+| 6 MiB | 24/24 · 2,815.5 ms | 21/24 · 2,854.4 ms | 24/24 · 208.5 ms |
+
+The table pools the two runners and uses nearest-rank p95 among verified,
+on-time requests. All three misses were partial raw DataChannel transfers,
+with one on the first runner and two on the second. Every zero-delay attempt
+met the deadline. For 6 MiB at zero delay, the RelaySwarm WebRTC, raw
+DataChannel and WebTransport p95s were 174.4, 163.0 and 42.1 ms respectively.
+Each runner reproduced on-time 6 MiB delivery for RelaySwarm WebRTC and
+WebTransport in all 12 delayed attempts. WebTransport's lower request time
+in this fixture leaves more deadline headroom for a large-object delivery
+path. The measurements cover fresh connections, one recipient per transfer
+and a private route within each Linux host.
+[Hosted runs and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48205050899)
 
 ### Chrome low-buffer threshold comparison
 
