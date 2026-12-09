@@ -2162,21 +2162,26 @@ test("session subscribes only to its own signals and cleans up partial subscript
 });
 
 
-test("fresh live-edge objects wait for a same-rendition contributor without delaying playlists", async () => {
+test("fresh live-edge objects wait for a same-rendition contributor", async (t) => {
   const playback = peerPlaybackOptions(200), trace = [];
   const fixture = await linkedFixture(playback.options);
+  let clock;
   try {
     const peer = await fixture.addPeer(new ServingChannel(playback.bytes, 2, trace, "seeder"));
     peer.receive(JSON.stringify({ t: "contribution", serving: true, rendition: "main:0" }));
     peer.receive(JSON.stringify({ t: "fetching", k: playback.key, ms: 100 }));
+    clock = virtualClock(t);
     const pending = fixture.load();
-    setTimeout(() => peer.receive(JSON.stringify({ t: "have", add: [playback.key] })), 30);
-    assert.deepEqual(new Uint8Array((await pending).data), playback.bytes);
+    await clock.advanceUntil(() => fixture.swarm.metrics().segments.coordinatedWaits === 1, 100);
+    await clock.advance(30);
+    assert.deepEqual(trace, [], "no peer request is sent before HAVE");
+    peer.receive(JSON.stringify({ t: "have", add: [playback.key] }));
+    assert.deepEqual(new Uint8Array((await clock.settle(pending, 200)).data), playback.bytes);
     assert.deepEqual(trace, ["seeder"]);
     assert.equal(fixture.swarm.metrics().segments.coordinatedWaits, 1);
     assert.equal(fixture.swarm.metrics().segments.coordinatedPeerLoads, 1);
     assert.equal(fixture.swarm.metrics().segments.originFallbacks, 0);
-  } finally { await fixture.close(); }
+  } finally { clock?.restore(); await fixture.close(); }
 });
 
 test("later LL-HLS parts use their own playback position while retaining the HTTP reserve", async () => {
