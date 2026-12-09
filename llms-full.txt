@@ -3952,6 +3952,43 @@ overall. The wider request remains an experiment restricted to the
 qualification build.
 [Hosted wider-range receipts](https://github.com/forgesworn/relayswarm/actions/runs/48347028105/artifacts/16305654341)
 
+### Shorter peer completion window at the eight-second live target
+
+At `b0a25d8`, the qualification build set the peer cutoff at half the
+segment duration less the measured p90 HTTP reserve, with a 100 ms minimum
+reserve. It kept the original hard recovery deadline. The paired run used
+Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1, the same adaptive source,
+eight-second live target, six-second audience buffer and calibrated
+10 Mbit/s donor cap. All 16 rooms completed. The 56 bounded starts gave
+the peer 862–899 ms from loader entry.
+
+| Packager and repeat | Bounded audience origin saved against its own plain HLS room | Whole-room origin change against the unbounded peer-first room |
+|--------------------|-------------------------------------------------------------:|-------------------------------------------------------------:|
+| Sapflow 1 | 1,310,720 B (1.21%) | 180,224 B more |
+| Sapflow 2 | 8,552,448 B (7.91%) | 5,898,240 B less |
+| Stock FFmpeg 1 | 8,552,448 B (7.91%) | Different accepted media |
+| Stock FFmpeg 2 | 9,289,728 B (8.60%) | 7,798,784 B less |
+
+All four bounded audiences held 2160p after the initial Auto upshift,
+with 91.77–92.44% of the observation window rendered at UHD. In the three
+bounded rooms with larger savings, the 95th-percentile time from load
+trace to verified peer-assisted UHD delivery was 893–902 ms. Across all
+32 viewer windows there were zero stalls or fatal media errors. Three
+Sapflow audiences dropped one frame each, two with the option disabled
+and one with it enabled. Stock FFmpeg's first unbounded audience requested
+720p again at sequence 27. Its bandwidth estimate had fallen to 31.465
+Mbit/s against the nominal 31.479 Mbit/s UHD hold threshold, with no
+emergency abort recorded. That pair accepted different media.
+
+In the low-saving Sapflow repeat, a peer request for one piece was
+abandoned after receiving a partial payload. The following transfers used
+its roughly 161 kB/s rate estimate and continued assigning one piece even
+after subsequent short requests verified. The wider first request still
+requires an unknown-rate holder. The paired run failed the strict playback,
+same-media and repeatable origin-savings gates. The bounded window remains
+restricted to the qualification build.
+[Hosted completion-window receipts](https://github.com/forgesworn/relayswarm/actions/runs/48353184467/artifacts/16310388668)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
