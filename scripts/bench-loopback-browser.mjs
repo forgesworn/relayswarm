@@ -16,7 +16,7 @@ async function digestObject(bytes) {
 
 // Serialized into the loopback page by esbuild. All measured times use the
 // same renderer's monotonic clock. Compilation and payload creation are outside.
-async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill }) {
+async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill, loopbackWitness }) {
   const check = (condition, reason) => { if (!condition) throw new Error(reason); };
   const source = Uint8Array.from({ length: bytesLength }, (_, index) => (index * 31 + 7) & 255);
   const pcs = [new RTCPeerConnection({ iceServers: [] }), new RTCPeerConnection({ iceServers: [] })];
@@ -50,12 +50,18 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
       witness = { connection: pc.connectionState, ice: pc.iceConnectionState, selected: selected.length,
         state: pair?.state ?? null, nominated: pair?.nominated ?? null };
       if (pair?.type === "candidate-pair" && pair.state === "succeeded" && pair.nominated === true) {
+        const endpoints = [];
         for (const id of [pair.localCandidateId, pair.remoteCandidateId]) {
           const candidate = stats.get(id);
           check(candidate?.candidateType === "host" && candidate.protocol === "udp",
             "Selected WebRTC path was not direct UDP host-to-host");
+          if (loopbackWitness) {
+            check(typeof candidate.address === "string" && Number.isSafeInteger(candidate.port) && candidate.port > 0,
+              "Chrome did not expose the selected UDP host endpoint");
+            endpoints.push({ address: candidate.address, port: candidate.port });
+          }
         }
-        return;
+        return loopbackWitness ? { local: endpoints[0], remote: endpoints[1] } : undefined;
       }
       await new Promise(resolve => setTimeout(resolve, 25));
     } while (performance.now() < expires);
@@ -181,10 +187,11 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     const verified = await transfer();
     const requestMs = performance.now() - requestAt;
     clearTimeout(requestTimer);
-    await Promise.all(pcs.map(checkPath));
+    const selectedHostUdp = await Promise.all(pcs.map(checkPath));
     check(!failures.length, failures.join(", "));
     const deadlineMet = verified && requestMs <= deadlineMs;
     const sample = { readyMs, requestMs, verifiedBytes: deadlineMet ? source.length : 0, deadlineMet, senderLowThresholdBytes };
+    if (loopbackWitness) sample.selectedHostUdp = selectedHostUdp;
     if (traceDrain) {
       check(drainTrace && drainTrace.sender.queuedBinaryBytes <= source.length &&
         drainTrace.receiver.deliveredBinaryBytes <= drainTrace.sender.queuedBinaryBytes &&
@@ -288,7 +295,7 @@ async function bounded(operation, ms, label) {
   }
 }
 
-export async function openBrowserObjectBenchmark({ executablePath, traceDrain = false }) {
+export async function openBrowserObjectBenchmark({ executablePath, traceDrain = false, loopbackWitness = false }) {
   const wasm = await readFile(new URL("../src/browser/relayswarm-core.wasm", import.meta.url));
   const bundle = await build({ stdin: { contents: `
     import { loadCore } from "./src/browser/core-wasm.mjs";
@@ -355,7 +362,8 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
       version: browser.version(),
       async sample(bytesLength, sha256, deadlineMs, { earlierRefill = false } = {}) {
         validateObject(bytesLength, sha256, deadlineMs);
-        return evaluateSample("sampleObjectBenchmark", { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill }, deadlineMs);
+        return evaluateSample("sampleObjectBenchmark", { bytesLength, sha256, deadlineMs, readyTimeoutMs,
+          traceDrain, earlierRefill, loopbackWitness }, deadlineMs);
       },
       async sampleWebTransport(endpoint, bytesLength, sha256, deadlineMs) {
         validateObject(bytesLength, sha256, deadlineMs);

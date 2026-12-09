@@ -5,12 +5,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { networkInterfaces } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { NativeDhtTransport } from "../src/native-dht-transport.mjs";
 import { requestObject, serveAuthorizedObject, sha256Hex } from "../src/object-transfer.mjs";
 import { startLocalDht } from "../test/support/local-dht.mjs";
 import { openBrowserObjectBenchmark } from "./bench-loopback-browser.mjs";
 import { openQuicObjectBenchmark, openWebTransportObjectBenchmark } from "./bench-loopback-quic.mjs";
+import { netemDelta, readNetem, transportRoute } from "./bench-loopback-netem.mjs";
 
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
@@ -18,6 +20,7 @@ const { values } = parseArgs({ options: {
   "webtransport-binary": { type: "string" },
   "compare-chrome-drain": { type: "boolean" },
   "trace-chrome-drain": { type: "boolean" },
+  "linux-loopback-witness": { type: "boolean" },
   samples: { type: "string", default: "10" },
   "deadline-ms": { type: "string", default: "3000" },
 } });
@@ -31,8 +34,11 @@ const samples = integer(values.samples, "--samples", 30);
 const deadlineMs = integer(values["deadline-ms"], "--deadline-ms", 30_000);
 const compareChromeDrain = values["compare-chrome-drain"];
 const compareWebTransport = values["webtransport-binary"];
+const loopbackWitness = values["linux-loopback-witness"];
 assert(!(compareChromeDrain && (values["quic-binary"] || compareWebTransport)), "--compare-chrome-drain compares Chrome thresholds only");
 assert(!(compareWebTransport && values["quic-binary"]), "--webtransport-binary compares the two Chrome transports only");
+assert(!loopbackWitness || process.platform === "linux" && compareWebTransport,
+  "--linux-loopback-witness requires the Linux WebTransport comparison");
 const require = createRequire(import.meta.url);
 const localAddresses = new Set(Object.values(networkInterfaces()).flat().map(({ address }) => address));
 const sizes = [200_000, 670_000, 6 * 1024 * 1024];
@@ -105,10 +111,12 @@ function summarise(rows) {
 }
 
 let quic, native, browser, webTransport;
+const loopbackSamples = [];
 try {
+  if (loopbackWitness) readNetem();
   if (values["quic-binary"]) quic = await openQuicObjectBenchmark(values["quic-binary"]);
   if (!compareChromeDrain && !compareWebTransport) native = await openNativeBenchmark();
-  browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: values["trace-chrome-drain"] });
+  browser = await openBrowserObjectBenchmark({ executablePath: values.chrome, traceDrain: values["trace-chrome-drain"], loopbackWitness });
   if (compareWebTransport) {
     webTransport = await openWebTransportObjectBenchmark(compareWebTransport, browser.origin);
     assert.equal(await browser.verifyWebTransportPin(webTransport.endpoint), true);
@@ -132,11 +140,24 @@ try {
       const offset = index % modes.length;
       const order = [...modes.slice(offset), ...modes.slice(0, offset)];
       for (const { name, measure, rows } of order) {
+        const observation = loopbackWitness ? { size, trial: index + 1, arm: name } : null;
+        if (observation) loopbackSamples.push(observation);
         try {
+          if (observation) observation.before = readNetem();
           const row = await measure();
+          if (observation) {
+            observation.sample = row;
+            // Give trailing close packets time to leave the queue in both profiles.
+            // This and both counter reads lie outside the browser's timed sample.
+            await delay(35);
+            observation.after = readNetem();
+            observation.traffic = netemDelta(observation.before, observation.after, row.verifiedBytes);
+            observation.route = transportRoute(name, row, webTransport.endpoint);
+          }
           assert.equal(row.verifiedBytes, row.deadlineMet ? size : 0);
           rows.push(row);
         } catch (error) {
+          if (observation) observation.failure = error.message;
           throw new Error(name + " sample " + (index + 1) + " for " + size + " bytes failed", { cause: error });
         }
       }
@@ -153,9 +174,13 @@ try {
     ...(webTransport ? { chromeWebTransport: { implementation: "webtransport-go", version: webTransport.webTransportVersion,
       quicGoVersion: webTransport.quicGoVersion, goVersion: webTransport.goVersion, wrongCertificateHashRejected: true } } : {}),
     scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
+    ...(loopbackWitness ? { loopbackSamples } : {}),
     measurements,
   };
   console.log(JSON.stringify(receipt, null, 2));
+} catch (error) {
+  if (loopbackWitness) console.log(JSON.stringify({ deadlineMs, loopbackSamples, failure: error.message }));
+  throw error;
 } finally {
   try { await Promise.all([native?.close(), browser?.close(), quic?.close()]); }
   finally { await webTransport?.close(); }
