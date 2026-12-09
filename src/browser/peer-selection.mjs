@@ -24,7 +24,7 @@ export class PeerSelection {
     // never complete, so completions alone would never inform a projection.
     this.recentFirstBytes = [];
     this.recentRates = [];
-    // When the latest rate evidence arrived (Date.now()), 0 before any.
+    // Latest flow or completed request, including pieces of any size.
     this.lastObservedAt = 0;
   }
 
@@ -39,9 +39,9 @@ export class PeerSelection {
     }
     // A short flow mostly measures the first round trip, not the path.
     if (bytes >= MIN_RATE_BYTES && flowMs >= MIN_RATE_FLOW_MS) {
-      this.recentRates.push({ rate: Math.min(1_000_000, bytes / flowMs), flowMs: Math.max(flowMs, totalFlowMs || 0) });
-      if (this.recentRates.length > RECENT_COMPLETIONS) this.recentRates.shift();
       this.lastObservedAt = Date.now();
+      this.recentRates.push({ rate: Math.min(1_000_000, bytes / flowMs), flowMs: Math.max(flowMs, totalFlowMs || 0), observedAt: this.lastObservedAt });
+      if (this.recentRates.length > RECENT_COMPLETIONS) this.recentRates.shift();
     }
   }
 
@@ -57,9 +57,12 @@ export class PeerSelection {
    * decide when there are two or more of them.
    */
   rate() {
-    const firstByte = this.firstByteMs();
+    return quantile(this.#rateEvidence(this.firstByteMs()).map(({ rate }) => rate), 0.75);
+  }
+
+  #rateEvidence(firstByte) {
     const long = firstByte === null ? [] : this.recentRates.filter(({ flowMs }) => flowMs >= firstByte * 3);
-    return quantile((long.length >= 2 ? long : this.recentRates).map(({ rate }) => rate), 0.75);
+    return long.length >= 2 ? long : this.recentRates;
   }
 
   /**
@@ -73,6 +76,20 @@ export class PeerSelection {
     const firstByte = this.firstByteMs(), rate = this.rate();
     const projections = [this.minimumMs(size), firstByte !== null && rate ? firstByte + size / rate : 0].filter(Boolean);
     return projections.length ? Math.min(...projections) : null;
+  }
+
+  // Time of the most recent observation that can support a projection for
+  // this size. A small completion can update link health without refreshing
+  // a whole object's rate evidence.
+  projectObservedAt(size) {
+    if (!Number.isFinite(size) || size <= 0) return 0;
+    const firstByte = this.firstByteMs();
+    let at = 0;
+    if (firstByte !== null) {
+      for (const { observedAt } of this.#rateEvidence(firstByte)) at = Math.max(at, observedAt);
+    }
+    for (const { bytes, observedAt } of this.recentCompletions) if (bytes >= size && observedAt > at) at = observedAt;
+    return at;
   }
 
   // Time the fastest recent completion at least this large would need for
@@ -144,8 +161,8 @@ export class PeerSelection {
     if (bytes) {
       value.latencyMs = blend(value.latencyMs, elapsed);
       value.throughputBytesPerSecond = blend(value.throughputBytesPerSecond, Math.min(1_000_000_000, bytes * 1000 / elapsed));
-      this.recentCompletions.push({ bytes, rate: Math.min(1_000_000, bytes / elapsed) });
       this.lastObservedAt = Date.now();
+      this.recentCompletions.push({ bytes, rate: Math.min(1_000_000, bytes / elapsed), observedAt: this.lastObservedAt });
       if (this.recentCompletions.length > RECENT_COMPLETIONS) this.recentCompletions.shift();
     }
     this.observations.set(link, value);

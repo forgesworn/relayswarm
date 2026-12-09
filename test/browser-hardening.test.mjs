@@ -4020,13 +4020,21 @@ function keyedCommitments(bytes) {
   const secret = generateSecretKey();
   const streamEvent = finalizeEvent({ kind: 30311, created_at: Math.floor(Date.now() / 1000), tags: [["d", "test"], ["relayswarm", "redistribute", "1"]], content: "" }, secret);
   // `bytes` may be replaced between loads to change the committed size.
-  const state = { unavailable: false, streamEvent, bytes };
+  const state = { unavailable: false, version: 1, streamEvent, bytes };
   state.getCommitment = (ctx) => {
     if (state.unavailable) throw new Error("commitment unavailable");
     const sha256 = createHash("sha256").update(state.bytes).digest("hex");
     const key = createHash("sha256").update(`${base.swarmId}\n${new URL(ctx.url).pathname}`).digest("hex");
     const fields = { streamEventId: streamEvent.id, swarmId: base.swarmId, key, rendition: String(ctx.frag?.level ?? 0), sequence: 1, discontinuity: 0, part: null, sha256, size: state.bytes.byteLength,
       expiresAt: Math.floor(Date.now() / 1000) + 60 };
+    if (state.version === 3) {
+      const playlist = new URL(ctx.frag.baseurl).pathname, pieceSize = commitmentPieceSize(state.bytes.length), pieces = [];
+      for (let from = 0; from < state.bytes.length; from += pieceSize) {
+        pieces.push(createHash("sha256").update(state.bytes.subarray(from, from + pieceSize)).digest("hex"));
+      }
+      Object.assign(fields, { v: 3, sequence: ctx.frag.sn, discontinuity: ctx.frag.cc, rendition: playlist, playlist,
+        mediaType: ctx.frag.type, encryption: null, pieceSize, pieces });
+    }
     return finalizeEvent({ kind: KIND_SEGMENT_COMMITMENT, created_at: Math.floor(Date.now() / 1000), tags: [["x", fields.swarmId], ["e", fields.streamEventId]], content: commitmentContent(fields) }, secret);
   };
   return state;
@@ -4036,7 +4044,7 @@ function keyedCommitments(bytes) {
 // the current rendition but never announces any segment. A separate candidate
 // presents each demanded key. Date.now is shifted to control elapsed time
 // without waiting; every shift stays under the 30 s freshness windows.
-async function staleHolderFixture(t, { maxPeers = 2, answering = false, sibling = false, loader = Loader, serve = null, firstServes = false, firstServe = null, ...options } = {}) {
+async function staleHolderFixture(t, { maxPeers = 2, answering = false, sibling = false, loader = Loader, frag = context.frag, serve = null, firstServes = false, firstServe = null, ...options } = {}) {
   const playback = peerPlaybackOptions(150), realNow = Date.now.bind(Date), shift = { ms: 0 };
   t.mock.method(Date, "now", () => realNow() + shift.ms);
   // With `serve`, the holder is a ServingChannel (its delayMs may be changed
@@ -4081,7 +4089,7 @@ async function staleHolderFixture(t, { maxPeers = 2, answering = false, sibling 
     const key = createHash("sha256").update(`${base.swarmId}\n/${name}.ts`).digest("hex");
     holder.receive(JSON.stringify({ t: "fetching", k: key, ms: 2000 }));
     return new Promise(resolve => new f.hls.config.fLoader({}).load({ ...context,
-      url: `https://origin.example/${name}.ts`, frag: { ...context.frag, level } }, {}, { onSuccess: resolve }));
+      url: `https://origin.example/${name}.ts`, frag: { ...frag, level } }, {}, { onSuccess: resolve }));
   };
   const rows = () => f.swarm.metrics().peerEligibilityDiagnostics.records;
   const counters = () => f.swarm.metrics().peerEligibilityDiagnostics.counters;
@@ -9536,14 +9544,16 @@ class ChunkedHolder extends HolderChannel {
     }
     if (frame?.t !== "want" || this.delayMs === null || !this.bytes) return super.send(data);
     RecordedChannel.prototype.send.call(this, data); this.trace.push(this.label);
-    const chunks = Math.ceil(this.bytes.byteLength / 16384);
+    const pieceSize = commitmentPieceSize(this.bytes.length);
+    const body = frame.p ? this.bytes.subarray(frame.p[0] * pieceSize, frame.p[1] * pieceSize) : this.bytes;
+    const chunks = Math.ceil(body.byteLength / 16384);
     setTimeout(() => {
       if (this.readyState !== "open") return;
       this.started.add(frame.id);
-      this.receive(JSON.stringify({ t: "meta", id: frame.id, size: this.bytes.byteLength }));
+      this.receive(JSON.stringify({ t: "meta", id: frame.id, size: body.byteLength, ...(frame.p ? { p: frame.p } : {}) }));
       for (let i = 0; i < Math.min(chunks, this.stallAfter); i++) setTimeout(() => {
         if (this.readyState !== "open") return;
-        this.receive(this.bytes.slice(i * 16384, (i + 1) * 16384).buffer);
+        this.receive(body.slice(i * 16384, (i + 1) * 16384).buffer);
         if (i === chunks - 1) this.receive(JSON.stringify({ t: "eof", id: frame.id }));
       }, i * this.gapMs);
     }, this.delayMs);
@@ -9573,7 +9583,138 @@ async function trialFixture(t, { gapMs = 200, stallAfter = Infinity, ...options 
   const segments = () => f.swarm.metrics().segments;
   const labels = { A: f.label(f.holderKey), B: f.label(f.peers[0].pubkey) };
   const pubkeys = { A: f.holderKey, B: f.peers[0].pubkey };
-  return { f, run, hold, learn, prime, measured, segments, labels, pubkeys };
+  return { f, run, hold, learn, prime, setBytes, measured, segments, labels, pubkeys };
+}
+
+test("a quick small delivery cannot keep a large segment on the projected-late path", async t => {
+  const { f, run, prime, setBytes, segments } = await trialFixture(t);
+  const clock = warmFunctionalClock(t, () => false);
+  try {
+    await clock.settle(prime());
+    assert.equal(segments().peerFirstLoaded, 1);
+    assert.equal(f.rows().at(-1).projection.stage, "commitment", "fresh slow evidence declines the larger segment");
+
+    await clock.advance(16_000);
+    setBytes(smallSegment);
+    f.holderChannel.gapMs = 10;
+    await clock.settle(run("A"));
+    assert.equal(segments().peerFirstLoaded, 2, f.evidence("the small segment completes on the measured link"));
+
+    setBytes(bigSegment);
+    f.holderChannel.delayMs = null;
+    const before = segments().originFallbacks;
+    await clock.settle(run("A"));
+    await clock.settle(run());
+    assert.deepEqual(f.rows().filter(row => row.reason === "projected-late").map(row => row.projection.stage), ["commitment"]);
+    assert.equal(f.rows().filter(row => row.reason === "have-at-entry").at(-1).trial, undefined, "the holder already has delivery history");
+    assert.equal(f.counters()["no-have-wait"], 1, "a FETCH without HAVE can reach the existing bounded wait");
+    assert.equal(segments().originFallbacks, before + 2, "both loads without a peer delivery still complete over HTTP");
+  } finally { clock.restore(); await f.close(); }
+});
+
+for (const cell of ["fresh slow", "stale slow with HAVE", "stale slow without HAVE"]) {
+  test(`size-scoped projection restores signed media after a late HAVE (${cell})`, async t => {
+    const origin = [], sourceMs = 90, haveDelayMs = 50;
+    const targetBytes = Uint8Array.from({ length: bigSegment.length }, (_, at) => (at * 131 + (at >>> 14)) % 251);
+    let f;
+    class Source extends Loader {
+      load(ctx, _config, callbacks) {
+        const bytes = f.commitments.bytes, status = ctx.rangeEnd ? 206 : 200;
+        const start = ctx.rangeStart || 0, end = ctx.rangeEnd || bytes.length;
+        const row = { url: ctx.url, at: performance.now(), status, start, end, bytes: 0 };
+        origin.push(row);
+        this.timer = setTimeout(() => {
+          const data = bytes.slice(start, end);
+          row.bytes = data.byteLength;
+          callbacks.onSuccess({ data: data.buffer, code: status }, this.stats, ctx,
+            status === 206 ? new Response(null, { status, headers: { "Content-Range": `bytes ${start}-${end - 1}/${bytes.length}` } }) : null);
+        }, sourceMs);
+      }
+      abort() { clearTimeout(this.timer); }
+      destroy() { this.abort(); }
+    }
+    const setup = await trialFixture(t, { loader: Source, frag: multiContext.frag, coreWasm: multiCore, multiHolder: true, traceRequests: 128 });
+    f = setup.f;
+    const clock = warmFunctionalClock(t, () => false);
+    try {
+      assert.equal(f.swarm.metrics().core.selection, "wasm");
+      await clock.settle(setup.prime());
+      assert.equal(setup.segments().peerFirstLoaded, 1);
+      if (cell !== "fresh slow") {
+        await clock.advance(16_000);
+        setup.setBytes(smallSegment);
+        f.holderChannel.gapMs = 10;
+        await clock.settle(setup.run("A"));
+        const recent = f.swarm.metrics(), short = recent.peerRequestDiagnostics.records.at(-1);
+        assert.equal(recent.segments.peerFirstLoaded, 2);
+        assert(short.elapsedMs - short.firstByteMs < 300, "the genuine recent small completion cannot replace the slow rate");
+        // The small completion changed the rendition size hint. A valid larger
+        // commitment followed by HTTP restores it with no fresh peer rate.
+        setup.setBytes(bigSegment);
+        const delayMs = f.holderChannel.delayMs;
+        f.holderChannel.delayMs = null;
+        await clock.settle(setup.run("A"));
+        f.holderChannel.delayMs = delayMs;
+        assert.equal(setup.segments().originFallbacks, recent.segments.originFallbacks + 1);
+        assert.equal(f.swarm.metrics().bytes.peerFirst, recent.bytes.peerFirst);
+      }
+      const before = f.swarm.metrics();
+
+      setup.setBytes(targetBytes);
+      f.commitments.version = 3;
+      const holder = f.peers[1];
+      holder.announcePresence({ role: "viewer", open: true, have: [], ticket: "fixture-ticket",
+        transports: [{ type: "webrtc", publicKey: holder.pubkey, obj: 2 }] });
+      await clock.advanceUntil(() => f.swarm.metrics().peers.openPeersKnown === 1);
+      const segment = f.next(), target = { ...multiContext, url: `https://origin.example/${segment.name}.ts` };
+      f.holderChannel.receive(serving("main:/media/index.m3u8"));
+      f.holderChannel.receive(JSON.stringify({ t: "fetching", k: segment.key, ms: 2000 }));
+      const enteredAt = performance.now();
+      const demand = beginCountedMultiLoad({ ...f, hlsConfig: {}, loaderConfig: { timeout: 1_500 } }, target);
+      if (cell !== "stale slow without HAVE") setTimeout(() => f.holderChannel.receive(haveFrame(segment.key)), haveDelayMs);
+      sameBytes(await clock.settle(demand.response), targetBytes);
+      const after = f.swarm.metrics(), rows = origin.filter(row => row.url === target.url);
+      const bodyBytes = rows.reduce((sum, row) => sum + row.bytes, 0);
+      const acceptedPeer = after.bytes.peerFirst - before.bytes.peerFirst;
+      const wants = f.holderChannel.sent.filter(row => row.t === "want" && row.k === segment.key);
+      const eligibility = f.rows().slice(before.peerEligibilityDiagnostics.records.length);
+      const trace = f.swarm.trace(), load = trace.rows.findLast(row => row.k === "load");
+      const elapsedMs = performance.now() - enteredAt, sourceStartsMs = rows.map(row => row.at - enteredAt);
+      t.diagnostic(JSON.stringify({ bodyBytes, acceptedPeer, elapsedMs, sourceStartsMs, statuses: rows.map(row => row.status),
+        eligibility: eligibility.map(row => row.reason), wants: wants.map(row => row.p ?? null) }));
+      assert.equal(trace.dropped, 0);
+      assert.deepEqual([load.budgetMs, load.limitMs], [1000, 1000], "the ordinary peer budget is unchanged");
+      assert.equal(after.segments.commitmentRejected, before.segments.commitmentRejected);
+      assert(elapsedMs <= load.limitMs + sourceMs + 10, "one callback within the original peer window and source service");
+      assert.deepEqual([demand.calls.success.length, demand.calls.error.length, demand.calls.abort.length], [1, 0, 0]);
+      assert.equal(acceptedPeer + bodyBytes, targetBytes.length, "only verified peer and exact source body bytes complete this object");
+      if (cell === "stale slow with HAVE") {
+        assert.deepEqual(eligibility.map(row => row.reason), ["no-have-wait", "have-after-wait"]);
+        assert(wants.some(row => Array.isArray(row.p)), "the late HAVE must produce a framing-2 range request");
+        assert(acceptedPeer > 0 && bodyBytes > 0, "the unchanged scheduler must complete mixed delivery");
+        const transfer = trace.rows.filter(row => row.load === load.load);
+        const start = transfer.find(row => row.k === "xfer" && row.op === "start");
+        assert(start.at - load.at >= haveDelayMs, "no peer plan began before the exact HAVE");
+        assert(transfer.some(row => row.k === "xferFinish" && row.delivered), "the Core completed signed assembly");
+        const peerSpans = transfer.filter(row => row.k === "xfer" && row.op === "delivered" && Number.isInteger(row.source))
+          .map(row => [row.p[0] * start.pieceSize, Math.min(row.p[1] * start.pieceSize, targetBytes.length)]);
+        const allSpans = [...peerSpans, ...rows.map(row => [row.start, row.end])].sort((a, b) => a[0] - b[0]);
+        assert.deepEqual(allSpans.map(([from]) => from), [0, ...allSpans.slice(0, -1).map(([, end]) => end)], "peer and HTTP intervals are disjoint and contiguous");
+        assert.equal(allSpans.at(-1)[1], targetBytes.length);
+        assert(rows.every(row => row.status === 206 && row.bytes === row.end - row.start));
+      } else {
+        assert.equal(acceptedPeer, 0);
+        assert.equal(wants.length, 0);
+        assert.deepEqual(rows.map(({ status, bytes }) => [status, bytes]), [[200, targetBytes.length]]);
+        if (cell === "fresh slow") assert.deepEqual(eligibility.map(row => [row.reason, row.projection?.stage, row.matchingHave]),
+          [["projected-late", "entry", false]]);
+        else {
+          assert.equal(eligibility[0]?.reason, "no-have-wait");
+          assert.deepEqual(sourceStartsMs, [load.limitMs], "missing HAVE uses the original fallback clock");
+        }
+      }
+    } finally { clock.restore(); await f.close(); }
+  });
 }
 
 test("an untested holder is asked once when the shared projection is late, and delivers", async t => {
