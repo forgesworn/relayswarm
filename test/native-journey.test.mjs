@@ -130,6 +130,29 @@ test("the receiver rejects bytes that do not match the independently expected di
   peer.destroy();
 });
 
+test("native object transfer settles when the stream closes during a backpressured write", async (t) => {
+  const bytes = Buffer.from("native object");
+  const expected = { requestId: "cancelled-request", sha256: sha256Hex(bytes), size: bytes.length };
+  for (const mode of ["serving", "requesting"]) await t.test(mode, async () => {
+    let writing;
+    const written = new Promise((resolve) => { writing = resolve; });
+    const stream = new Duplex({ writableHighWaterMark: 1, read() {}, write: () => writing() });
+    const transfer = mode === "serving" ? serveAuthorizedObject(stream, expected, () => bytes) : requestObject(stream, expected);
+    const result = transfer.then(
+      () => "completed",
+      (error) => error.message,
+    );
+    if (mode === "serving") stream.push(encodeFrame(FRAME.REQUEST, JSON.stringify(expected)));
+    await written;
+    const closed = new Promise((resolve) => stream.once("close", resolve));
+    stream.destroy();
+    await closed;
+    const outcome = await Promise.race([result, new Promise((resolve) => setImmediate(resolve, "pending"))]);
+    assert.match(outcome, /closed/u);
+    assert.equal(stream.listenerCount("drain"), 0);
+  });
+});
+
 test("native authorisations are capped, expired entries are reclaimed and closed nodes reject new grants", async () => {
   const transport = new NativeDhtTransport({ bootstrap: [], maxAuthorizations: 1 });
   const grant = { transportPublicKey: "a".repeat(64), nostrPubkey: "b".repeat(64), requestId: "bounded-request", sha256: "c".repeat(64), size: 1 };
