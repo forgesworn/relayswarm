@@ -52,7 +52,7 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
   }
   signingScope(now());
   const hashes = new Map(), commitments = new Map(), pendingHashes = new Map(), pendingCommitments = new Map();
-  const changedPlaylists = new WeakSet();
+  const changedPlaylists = new WeakMap();
   const metrics = { requests: 0, cacheHits: 0, hashCacheHits: 0, hashReads: 0, hashesComputed: 0, commitmentsSigned: 0,
     renewals: 0, cacheEvictions: 0, changedReads: 0, playlistRetries: 0, busyRejected: 0, inFlight: 0, peakInFlight: 0, commitmentJoins: 0 };
   let snapshot, pendingRefresh;
@@ -62,10 +62,10 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
   }
   // A changed playlist read is counted when it is reported (counted()), so
   // concurrent catalogue reads count only the read a sequential pass would.
-  function changed(isPlaylist = false) {
+  function changed(isPlaylist = false, replaced = false) {
     if (!isPlaylist) metrics.changedReads++;
     const error = new PublisherError("Media changed during reading.", 503);
-    if (isPlaylist) changedPlaylists.add(error);
+    if (isPlaylist) changedPlaylists.set(error, replaced);
     return error;
   }
   function counted(error) {
@@ -82,7 +82,9 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
   async function unchanged(handle, file, before, isPlaylist = false) {
     const after = await handle.stat({ bigint: true });
     const current = await fileStat(file, { bigint: true });
-    if (stamp(before) !== stamp(after) || stamp(after) !== stamp(current)) throw changed(isPlaylist);
+    if (stamp(before) !== stamp(after) || stamp(after) !== stamp(current)) {
+      throw changed(isPlaylist, after.dev !== current.dev || after.ino !== current.ino);
+    }
   }
   async function readFrom(handle, length) {
     const bytes = Buffer.alloc(length);
@@ -157,13 +159,17 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
   async function refresh() {
     if (pendingRefresh) return pendingRefresh;
     pendingRefresh = (async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let onlyReplacements = true;
+      for (let attempt = 0; attempt < 3; attempt++) {
         let next;
         try { next = await catalogue(); }
         catch (error) {
-          if (attempt !== 0 || !changedPlaylists.has(error)) throw error;
-          // An atomic playlist replacement may race its stat checks. Re-read
-          // the whole catalogue once; no previous snapshot authorises fallback.
+          const replaced = changedPlaylists.get(error);
+          if (replaced === undefined) throw error;
+          onlyReplacements &&= replaced;
+          // Allow a second retry when both reads crossed a file replacement.
+          // Each retry starts a fresh catalogue and reauthorises its assets.
+          if (attempt >= (onlyReplacements ? 2 : 1)) throw error;
           metrics.playlistRetries++;
           continue;
         }
