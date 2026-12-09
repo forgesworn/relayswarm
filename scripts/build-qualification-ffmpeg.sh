@@ -10,7 +10,6 @@ source_url=https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
 source_sha=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 signer=FCF986EA15E6E293A5644F10B4322F04D67658D8
 image=ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-snapshot=20261208T000000Z
 
 mkdir -p -- "$(dirname -- "$1")"
 mkdir -- "$1"
@@ -46,10 +45,11 @@ awk -v signer="$signer" '
   }
 ' "$provenance/release-signature-verification.txt" > "$build/source-date-epoch"
 
-printf '%s\n' "deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/$snapshot/ noble main universe" \
-  "deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/$snapshot/ noble-updates main universe" \
-  "deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/$snapshot/ noble-security main universe" \
-  > "$provenance/ubuntu.list"
+cat > "$provenance/ubuntu.list" <<'APT'
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://azure.archive.ubuntu.com/ubuntu/ noble main universe
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://azure.archive.ubuntu.com/ubuntu/ noble-updates main universe
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu/ noble-security main universe
+APT
 
 docker run --rm --platform linux/amd64 --interactive \
   --mount "type=bind,src=$build,dst=/work" \
@@ -58,10 +58,14 @@ docker run --rm --platform linux/amd64 --interactive \
 set -o pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C TZ=UTC
 apt_options=(-o Dir::Etc::sourcelist=/work/provenance/ubuntu.list -o Dir::Etc::sourceparts=-
-  -o Acquire::Retries=2 -o Acquire::https::Timeout=25)
-apt-get "${apt_options[@]}" update -qq
-apt-get "${apt_options[@]}" install -y --no-install-recommends \
-  gcc libc6-dev make nasm pkg-config xz-utils libx264-dev libgnutls28-dev
+  -o Dir::Cache::archives=/work/debs -o Acquire::Retries=2 -o Acquire::https::Timeout=25)
+build_packages=(gcc libc6-dev make nasm pkg-config xz-utils libx264-dev libgnutls28-dev)
+mkdir /work/debs
+timeout 180 apt-get "${apt_options[@]}" update -qq
+(cd /var/lib/apt/lists && sha256sum ./*_InRelease) > /work/provenance/apt-indexes.sha256
+timeout 240 apt-get "${apt_options[@]}" install -y --no-install-recommends --download-only "${build_packages[@]}"
+(cd /work/debs && sha256sum ./*.deb) > /work/provenance/build-packages.sha256
+timeout 120 apt-get "${apt_options[@]}" install -y --no-install-recommends --no-download "${build_packages[@]}"
 dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > /work/provenance/packages.tsv
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(cat /work/source-date-epoch)
@@ -92,11 +96,12 @@ fi
 awk '/=> \// {print $3}' "$provenance/ffmpeg-runtime-links.txt" | sort -u | xargs -r sha256sum \
   > "$provenance/ffmpeg-runtime-libraries.sha256"
 jq -n --arg source "$source_url" --arg downloadUrl "$download_url" --arg signer "$signer" \
-  --arg image "$image" --arg aptSnapshot "$snapshot" --arg archiveSha256 "$source_sha" \
+  --arg image "$image" --arg archiveSha256 "$source_sha" \
   --arg buildRecipeSha256 "$(sha256sum "$0" | cut -d ' ' -f 1)" \
   --arg ffmpegSha256 "$(awk '$2 == "ffmpeg" {print $1}' "$provenance/SHA256SUMS")" \
   '{source: {url: $source, downloadUrl: $downloadUrl,
      version: "9.1", openPgpSigner: $signer, patches: [], archiveSha256: $archiveSha256},
-    build: {image: $image, aptSnapshot: $aptSnapshot, recipeSha256: $buildRecipeSha256},
+    build: {image: $image, recipeSha256: $buildRecipeSha256,
+      aptIndexesSha256: "apt-indexes.sha256", packageArchivesSha256: "build-packages.sha256"},
     ffmpegSha256: $ffmpegSha256}' > "$provenance/build.json"
 cat "$provenance/build.json"
