@@ -12338,6 +12338,7 @@ for (const worker of [false, true]) test(`buffered mixed keeps verified origin r
     for (const [start, end] of ranges) { assert.equal(start, next); next = end + 1; }
     assert.equal(next, f.bytes.length, 'origin ranges cover the complete segment without overlap');
     assert.equal(after.core.multiHolder.originBytes - before.core.multiHolder.originBytes, f.bytes.length);
+    assert.equal(after.bytes.fromOrigin - before.bytes.fromOrigin, f.bytes.length);
     assert.equal(after.bytes.peerFirst, before.bytes.peerFirst);
     assert(after.peerRequestDiagnostics.records.some(row => row.outcome === 'closed' && row.closeReason === 'channel-close'));
     await clock.advance(500);

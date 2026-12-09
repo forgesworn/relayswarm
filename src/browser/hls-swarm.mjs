@@ -3501,7 +3501,11 @@ class HlsSwarm {
       const run = (command, state) => {
         if (command.t === "request") {
           if (plan.bufferedMixed && !plan.peerCurrentValid()) { submit("tick", {}, at => transfer.tick(at)); return; }
-          const link = ids.get(command.peer), controller = new AbortController();
+          const link = ids.get(command.peer);
+          if (plan.bufferedMixed && (!eligible(link) || this.peerLeases.get(link) !== lease)) {
+            return finish(null, 'request-holder-current');
+          }
+          const controller = new AbortController();
           requests.set(command.peer, controller);
           const [from, to] = bytesOf(command.range), startedAt = now(), remainingMs = Math.max(1, deadline - startedAt);
           let report = null, reportedAt = -Infinity;
@@ -3537,7 +3541,10 @@ class HlsSwarm {
               // A transport close supplies no payload. Let the scheduler repair
               // the uncovered pieces using the original recovery budget.
               submit("failed", { source: command.peer }, at => transfer.failed(at, command.peer), state => {
-                if (!plan.revalidateAuthority() || !plan.currentValid()) return finish(null, 'peer-failure-authority-current');
+                if (!plan.revalidateAuthority() || !plan.currentValid() || !this.#rangesEnabled() ||
+                    worker && (this.transferWorker !== flowWorker || this.transferWorkerState !== 'ready')) {
+                  return finish(null, 'peer-failure-authority-current');
+                }
                 apply(state);
               });
               return;
