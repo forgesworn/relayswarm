@@ -85,6 +85,12 @@ def confirm_links(name):
     links = json.loads(checked("ip", "-n", name, "-j", "link", "show"))
     if {link["ifname"] for link in links} != {"lo", "rtc0", "rtc-sink0"}:
         raise RuntimeError("Unexpected interface in isolated namespace")
+    if any(not {"UP", "LOWER_UP"}.issubset(link["flags"]) for link in links):
+        raise RuntimeError("A fixture link is not operational")
+    interface, = json.loads(checked("ip", "-n", name, "-j", "address", "show", "dev", "rtc0"))
+    if not any(address.get("local") == PRIVATE_ADDRESS and address.get("prefixlen") == 32
+               and address.get("scope") == "global" for address in interface["addr_info"]):
+        raise RuntimeError("Missing the owned IPv4 candidate on rtc0")
     for family in ("-4", "-6"):
         if json.loads(checked("ip", "-n", name, family, "-j", "route", "show", "default")):
             raise RuntimeError("The owned namespace must have no default route")
@@ -108,9 +114,9 @@ def compare(runs, samples):
     first = None
     for index, run in enumerate(runs):
         report = run["report"]
-        if (report["deadlineMs"] != 3000
+        if (report["deadlineMs"] != 3000 or report["syntheticMicrophoneGranted"] is not True
                 or [(row["size"], row["trial"], row["arm"]) for row in report["loopbackSamples"]] != expected_order):
-            raise RuntimeError(f"Invalid time budget or arm order in run {index + 1}")
+            raise RuntimeError(f"Invalid time budget, synthetic browser setup or arm order in run {index + 1}")
         identity = [report["chrome"], report["node"], report["chromeWebTransport"],
                     [(row["size"], row["sha256"]) for row in report["measurements"]]]
         if first is not None and identity != first:

@@ -146,6 +146,10 @@ try {
           if (observation) observation.before = readNetem();
           const row = await measure();
           if (observation) {
+            if (row.iceFailure) {
+              observation.iceFailure = row.iceFailure;
+              throw new Error(row.failure);
+            }
             observation.sample = row;
             // Give trailing close packets time to leave the queue in both profiles.
             // This and both counter reads lie outside the browser's timed sample.
@@ -157,7 +161,11 @@ try {
           assert.equal(row.verifiedBytes, row.deadlineMet ? size : 0);
           rows.push(row);
         } catch (error) {
-          if (observation) observation.failure = error.message;
+          if (observation) {
+            observation.failure = error.message;
+            try { observation.after ??= readNetem(); }
+            catch (counterError) { observation.counterFailure = counterError.message; }
+          }
           throw new Error(name + " sample " + (index + 1) + " for " + size + " bytes failed", { cause: error });
         }
       }
@@ -174,12 +182,13 @@ try {
     ...(webTransport ? { chromeWebTransport: { implementation: "webtransport-go", version: webTransport.webTransportVersion,
       quicGoVersion: webTransport.quicGoVersion, goVersion: webTransport.goVersion, wrongCertificateHashRejected: true } } : {}),
     scope: "One local host, fresh channel or stream per object. Setup excludes runtime launch, bootstrap and signalling service. Timed requests include normal receiver digest validation.",
-    ...(loopbackWitness ? { loopbackSamples } : {}),
+    ...(loopbackWitness ? { syntheticMicrophoneGranted: true, loopbackSamples } : {}),
     measurements,
   };
   console.log(JSON.stringify(receipt, null, 2));
 } catch (error) {
-  if (loopbackWitness) console.log(JSON.stringify({ deadlineMs, loopbackSamples, failure: error.message }));
+  if (loopbackWitness) console.log(JSON.stringify({ deadlineMs, chrome: browser?.version ?? null,
+    syntheticMicrophoneGranted: Boolean(browser), loopbackSamples, failure: error.message }));
   throw error;
 } finally {
   try { await Promise.all([native?.close(), browser?.close(), quic?.close()]); }

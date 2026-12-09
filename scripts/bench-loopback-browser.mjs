@@ -14,6 +14,49 @@ async function digestObject(bytes) {
   return [...hash].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// Serialized into the fixture. Keep only states, counts and fixture classes.
+async function describeIceFailure(pcs, ice, phase, donorChannel, recipientChannel) {
+  function sdpSummary(description) {
+    const sdp = description?.sdp ?? "";
+    return { type: description?.type ?? null, dataChannel: /^m=application /mu.test(sdp),
+      candidates: (sdp.match(/^a=candidate:/gmu) ?? []).length };
+  }
+
+  async function readStats(pc) {
+    let timer;
+    try {
+      return await Promise.race([pc.getStats().catch(() => null), new Promise(resolve => {
+        // Bound diagnostics independently of the measured readiness watchdog.
+        timer = setTimeout(() => resolve(null), 250);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  const peers = await Promise.all(pcs.map(async (pc, index) => {
+    const snapshot = {
+      signalling: pc.signalingState, gathering: pc.iceGatheringState, ice: pc.iceConnectionState,
+      connection: pc.connectionState, localDescription: sdpSummary(pc.localDescription),
+      remoteDescription: sdpSummary(pc.remoteDescription), candidates: { ...ice[index] },
+    };
+    const report = await readStats(pc);
+    if (report) {
+      const rows = [...report.values()];
+      const pairs = rows.filter(row => row.type === "candidate-pair");
+      snapshot.checks = {
+        localUdpHost: rows.filter(row => row.type === "local-candidate" && row.candidateType === "host" && row.protocol === "udp").length,
+        remoteUdpHost: rows.filter(row => row.type === "remote-candidate" && row.candidateType === "host" && row.protocol === "udp").length,
+        pairs: pairs.length, succeeded: pairs.filter(row => row.state === "succeeded").length,
+        failed: pairs.filter(row => row.state === "failed").length,
+        selected: rows.filter(row => row.type === "transport" && row.selectedCandidatePairId).length,
+        requestsSent: pairs.reduce((total, row) => total + (row.requestsSent ?? 0), 0),
+        responsesReceived: pairs.reduce((total, row) => total + (row.responsesReceived ?? 0), 0),
+      };
+    }
+    return snapshot;
+  }));
+  return { phase, channels: [donorChannel?.readyState ?? null, recipientChannel?.readyState ?? null], peers };
+}
+
 // Serialized into the loopback page by esbuild. All measured times use the
 // same renderer's monotonic clock. Compilation and payload creation are outside.
 async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTimeoutMs, traceDrain, earlierRefill, loopbackWitness }) {
@@ -21,17 +64,36 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
   const source = Uint8Array.from({ length: bytesLength }, (_, index) => (index * 31 + 7) & 255);
   const pcs = [new RTCPeerConnection({ iceServers: [] }), new RTCPeerConnection({ iceServers: [] })];
   const failures = [];
+  const ice = loopbackWitness ? pcs.map(() => ({ hostUdp: 0, fixtureUdp: 0, mdnsUdp: 0, other: 0,
+    complete: false, offered: 0, accepted: 0, rejected: 0 })) : null;
+  const readyFailure = "Native Chrome DataChannels did not open within the readiness watchdog";
+  let rtcPhase = "creating-channels", donorChannel, recipientChannel;
   let holder, receiver, readyTimer, requestTimer;
   let holderSawRequest = false;
 
-  function forwardIce(from, to) {
+  function forwardIce(from, to, witness) {
     const pending = [];
     function flush() {
       if (!to.remoteDescription) return;
-      for (const candidate of pending.splice(0)) to.addIceCandidate(candidate)
-        .catch(error => failures.push("ICE: " + error.name));
+      for (const candidate of pending.splice(0)) {
+        if (witness) witness.offered++;
+        to.addIceCandidate(candidate).then(() => {
+          if (witness) witness.accepted++;
+        }, error => {
+          if (witness) witness.rejected++;
+          failures.push("ICE: " + error.name);
+        });
+      }
     }
     from.addEventListener("icecandidate", ({ candidate }) => {
+      if (witness) {
+        if (!candidate) witness.complete = true;
+        else if (candidate.type === "host" && candidate.protocol === "udp") {
+          witness.hostUdp++;
+          if (candidate.address === "192.0.2.1" || candidate.address === "127.0.0.1") witness.fixtureUdp++;
+          if (candidate.address?.endsWith(".local")) witness.mdnsUdp++;
+        } else if (candidate.candidate) witness.other++;
+      }
       if (candidate) pending.push(candidate);
       flush();
     });
@@ -56,8 +118,9 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
           check(candidate?.candidateType === "host" && candidate.protocol === "udp",
             "Selected WebRTC path was not direct UDP host-to-host");
           if (loopbackWitness) {
-            check(typeof candidate.address === "string" && Number.isSafeInteger(candidate.port) && candidate.port > 0,
-              "Chrome did not expose the selected UDP host endpoint");
+            check((candidate.address === "192.0.2.1" || candidate.address === "127.0.0.1") &&
+              Number.isSafeInteger(candidate.port) && candidate.port > 0,
+            "Chrome did not expose a selected UDP endpoint inside the fixture");
             endpoints.push({ address: candidate.address, port: candidate.port });
           }
         }
@@ -70,34 +133,41 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
 
   try {
     const [donorPC, recipientPC] = pcs;
-    const toRecipient = forwardIce(donorPC, recipientPC);
-    const toDonor = forwardIce(recipientPC, donorPC);
-    const donorChannel = donorPC.createDataChannel("loopback-object", { ordered: true });
+    const toRecipient = forwardIce(donorPC, recipientPC, ice?.[0]);
+    const toDonor = forwardIce(recipientPC, donorPC, ice?.[1]);
+    donorChannel = donorPC.createDataChannel("loopback-object", { ordered: true });
     const isOpen = channel => channel.readyState === "open" ? Promise.resolve() :
       new Promise(resolve => channel.addEventListener("open", resolve, { once: true }));
     const bothOpen = Promise.all([isOpen(donorChannel), new Promise(resolve => {
       recipientPC.addEventListener("datachannel", async ({ channel }) => {
+        recipientChannel = channel;
         await isOpen(channel);
         resolve(channel);
       }, { once: true });
     })]);
     const readyAt = performance.now();
     const negotiate = async () => {
+      rtcPhase = "creating-offer";
       await donorPC.setLocalDescription(await donorPC.createOffer());
+      rtcPhase = "applying-offer";
       await recipientPC.setRemoteDescription(donorPC.localDescription);
       toRecipient();
+      rtcPhase = "creating-answer";
       await recipientPC.setLocalDescription(await recipientPC.createAnswer());
+      rtcPhase = "applying-answer";
       await donorPC.setRemoteDescription(recipientPC.localDescription);
       toDonor();
+      rtcPhase = "waiting-for-channels";
       const [, channel] = await bothOpen;
       return channel;
     };
-    const recipientChannel = await Promise.race([negotiate(), new Promise((_, reject) => {
-      readyTimer = setTimeout(() => reject(new Error("Native Chrome DataChannels did not open within the readiness watchdog")), readyTimeoutMs);
+    recipientChannel = await Promise.race([negotiate(), new Promise((_, reject) => {
+      readyTimer = setTimeout(() => reject(new Error(readyFailure)), readyTimeoutMs);
     })]);
     const readyMs = performance.now() - readyAt;
     clearTimeout(readyTimer);
     check(!failures.length, failures.join(", "));
+    rtcPhase = null;
     // Register before the WASM callbacks so observations use the native queue
     // and message event before the core can refill the queue or handle the frame.
     let requestAt;
@@ -187,7 +257,9 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
     const verified = await transfer();
     const requestMs = performance.now() - requestAt;
     clearTimeout(requestTimer);
+    rtcPhase = "selected-path";
     const selectedHostUdp = await Promise.all(pcs.map(checkPath));
+    rtcPhase = null;
     check(!failures.length, failures.join(", "));
     const deadlineMet = verified && requestMs <= deadlineMs;
     const sample = { readyMs, requestMs, verifiedBytes: deadlineMet ? source.length : 0, deadlineMet, senderLowThresholdBytes };
@@ -208,6 +280,11 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
       firstByteMs: report?.firstByteMs ?? null,
     };
     return sample;
+  } catch (error) {
+    if (!ice || !rtcPhase) throw error;
+    const failure = rtcPhase === "selected-path" ? "Chrome did not prove a selected direct UDP host path" :
+      error.message === readyFailure ? readyFailure : "Native Chrome ICE negotiation failed";
+    return { failure, iceFailure: await describeIceFailure(pcs, ice, rtcPhase, donorChannel, recipientChannel) };
   } finally {
     clearTimeout(readyTimer);
     clearTimeout(requestTimer);
@@ -301,6 +378,7 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
     import { loadCore } from "./src/browser/core-wasm.mjs";
     const cores = Promise.all([loadCore("/core.wasm"), loadCore("/core.wasm")]);
     const digestObject = ${digestObject.toString()};
+    const describeIceFailure = ${describeIceFailure.toString()};
     window.objectBenchmarkReady = async () => { await cores; };
     window.sampleObjectBenchmark = async input => (${browserSample.toString()})(await cores, input);
     window.sampleWebTransportBenchmark = ${webTransportSample.toString()};
@@ -328,13 +406,27 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
+    const args = ["--disable-features=WebRtcHideLocalIpsWithMdns"];
+    if (loopbackWitness) args.push("--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream");
     browser = await chromium.launch({ executablePath, headless: true, timeout: readyTimeoutMs,
-      args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] });
+      args });
     const page = await browser.newPage();
     const pageErrors = [];
     page.on("pageerror", error => pageErrors.push(error.message));
     const origin = `http://127.0.0.1:${server.address().port}`;
     await page.goto(origin + "/", { timeout: readyTimeoutMs });
+    if (loopbackWitness) {
+      // Match the proven isolated Linux browser fixture. The fake mic grant
+      // permits host-candidate enumeration without a default route. Neither
+      // arm captures media or includes this setup in its timings.
+      const microphoneGranted = await bounded(page.evaluate(async () => {
+        const media = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const granted = media.getAudioTracks().length === 1;
+        for (const track of media.getTracks()) track.stop();
+        return granted;
+      }), readyTimeoutMs, "Synthetic microphone permission");
+      assert.equal(microphoneGranted, true, "Chrome did not grant the synthetic microphone");
+    }
     await bounded(page.evaluate(() => window.objectBenchmarkReady()), readyTimeoutMs, "Browser WASM initialisation");
     assert.deepEqual(pageErrors, []);
     async function evaluateSample(name, input, deadlineMs) {
