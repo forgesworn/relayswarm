@@ -231,10 +231,21 @@ async function play(context, origin) {
   assert.equal(await page.locator("#upload").isChecked(), false);
   await page.locator("#mode").selectOption("off");
   await page.locator("#start").click({ timeout: 5000 });
-  await page.waitForFunction(() => {
-    const { first, last } = window.broadcastQualification;
-    return first && last?.mediaTime - first.mediaTime >= 2 && document.querySelector("video").webkitAudioDecodedByteCount > 0;
-  }, null, { timeout: 12_000 });
+  try {
+    await page.waitForFunction(() => {
+      const { first, last } = window.broadcastQualification;
+      return first && last?.mediaTime - first.mediaTime >= 2 && document.querySelector("video").webkitAudioDecodedByteCount > 0;
+    }, null, { timeout: 12_000 });
+  } catch (error) {
+    const details = await page.evaluate(() => {
+      const video = document.querySelector("video"), { top, bottom } = video.getBoundingClientRect();
+      const { player } = window.relaySwarmDemo.report();
+      return { clicked: window.broadcastQualification.start !== null, visibility: document.visibilityState, top, bottom,
+        viewportHeight: innerHeight, currentTime: video.currentTime, decodedAudioBytes: video.webkitAudioDecodedByteCount,
+        videoFrames: video.getVideoPlaybackQuality().totalVideoFrames, fragments: player.fragmentsLoaded, errors: player.errorRecords };
+    });
+    throw new Error(`Chrome did not advance visible audio and video ${JSON.stringify(details)}`, { cause: error });
+  }
   return page;
 }
 
@@ -342,7 +353,7 @@ try {
       }, "No complete priming fragments");
       await read(origin, "/media/absent-not-in-playlist.mp4", { status: 404 });
       for (const record of early.slice(0, 2)) arm.objects.push(await verifyObject(origin, session, record, binary.ffprobe, source));
-      const context = await browser.newContext({ viewport: { width: 1440, height: 1200 }, serviceWorkers: "block" });
+      const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, serviceWorkers: "block" });
       owned.push(() => context.close());
       const page = await play(context, origin);
       arm.playback = await page.evaluate(readPlayer);
