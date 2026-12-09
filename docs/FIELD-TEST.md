@@ -157,6 +157,44 @@ requires both builds to pass and keeps complete receipts for failed comparisons.
 
 See [all two-build playback profiles](PERFORMANCE.md#run-comparisons-with-both-ffmpeg-builds).
 
+To qualify size-scoped projection freshness, use a clean candidate checkout
+and pin the legacy WASM to the prepared checkout before the freshness change.
+Both Core builds include the same link backpressure fix.
+
+```bash
+scripts/qualify-live-ffmpeg-builds.sh \
+  --projection-baseline 7af52cd5b133c339b1f84b4b7c794a41da0baa71 \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
+  artifacts/live-ffmpeg-projection
+```
+
+Each encoder runs two reversed five-minute pairs using the same candidate
+client and media, stock player buffers, 8-second donor and 11-second audience
+targets, and a calibrated 10 Mbit/s donor peer egress cap. Both viewers must
+receive the pinned WASM bytes and use its selector without a fallback. Before
+calibration, the launcher checks that the legacy commit is an ancestor and the
+Core and build inputs differ only in the selection implementation and its WASM
+export. It checks the candidate against the tracked WASM bytes and pins both
+module digests in the encoder receipts. Each saves a
+`live-projection-comparison.json` receipt with playback quality, lag, peer
+bytes, total HTTP media body bytes and matched HTTP media body bytes. The
+projection diagnostics count how often stale size-specific evidence relaxed an
+audience projection that the global timestamp would have rejected. The legacy
+arm must report zero such evaluations and the candidate must report at least
+one in each pair. Each pair must also meet the playback and lag gates, reduce
+whole-room and matched HTTP bytes, reduce matched audience HTTP bytes and
+increase verified audience peer bytes. The peer-byte comparison covers the
+audience capture as a whole. An individual projection evaluation does not
+identify which transfer supplied the bytes.
+
+The five-minute reports also break out matched HTTP body bytes for donor and
+audience in `publicationCohorts`. Each 60-second cohort groups common accepted
+objects by their nominal fixture availability, with the initial playlist in
+the first cohort. Bytes are counted through the same full-run cutoff, so
+the cohort shows which content saved HTTP traffic. Request and transfer
+timing would require separate evidence. The verdict uses the whole window.
+
 ## Publish your own media
 
 ```bash

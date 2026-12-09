@@ -88,15 +88,16 @@ function haveDecisions(eligibility) {
   return { decisionRows, haveAtEntry: counters["have-at-entry"], haveAfterWait: counters["have-after-wait"], projectedLateWithHaveAtEntry };
 }
 
-function matchedHttp(control, candidate, sizes) {
-  const comparison = compareMatchedMedia(control, candidate, ROLES, sizes, { referenceOriginOnly: false });
+function matchedHttp(control, candidate, sizes, nominalPublication) {
+  const comparison = compareMatchedMedia(control, candidate, ROLES, sizes, { referenceOriginOnly: false, nominalPublication });
   const amounts = ({ commonObjects, commonAcceptedBytes, originOnlyMatchedBytes, candidateMatchedBytes,
     originOnlyResidualBytes, candidateResidualBytes }) => ({
     commonObjects, commonAcceptedBytes, commonBodyBytes: delta(originOnlyMatchedBytes, candidateMatchedBytes),
     residualBodyBytes: delta(originOnlyResidualBytes, candidateResidualBytes),
   });
   if (comparison.status !== "complete") return comparison;
-  return { status: "complete", ...amounts(comparison), viewers: comparison.viewers.map(viewer => ({ role: viewer.role, ...amounts(viewer) })) };
+  return { status: "complete", ...amounts(comparison), viewers: comparison.viewers.map(viewer => ({ role: viewer.role, ...amounts(viewer) })),
+    ...(nominalPublication !== undefined && { publicationCohorts: comparison.publicationCohorts }) };
 }
 
 function readArm(row, expected, observationMs, issues, label) {
@@ -125,10 +126,13 @@ function readArm(row, expected, observationMs, issues, label) {
   return issues.length === before ? { arm, row, egress, witnesses } : null;
 }
 
-function comparePair(trial, stock, tight, sizes) {
+function comparePair(trial, stock, tight, sizes, sustainedMedia) {
   if (!stock || !tight) return { trial, status: "incomplete" };
-  const matched = matchedHttp(stock.row.roomHttp, tight.row.roomHttp, sizes);
-  const comparablePublication = sameLivePublication(stock.arm.publication, tight.arm.publication);
+  const phase = stock.arm.publication;
+  const comparablePublication = sameLivePublication(phase, tight.arm.publication);
+  const nominalPublication = sustainedMedia ? { media: sustainedMedia, phase: comparablePublication ? phase : null,
+    observationMs: SUSTAINED_LIVE_WINDOW_MS } : undefined;
+  const matched = matchedHttp(stock.row.roomHttp, tight.row.roomHttp, sizes, nominalPublication);
   const sameChrome = stock.egress.chrome === tight.egress.chrome;
   const viewers = [...Object.values(stock.arm.viewers), ...Object.values(tight.arm.viewers)];
   const quality = viewers.some(viewer => viewer.quality === "incomplete" || viewer.visibleThroughout === null) ? "incomplete"
@@ -192,7 +196,7 @@ export function summarizeLiveAudienceHorizon({ media, plan, trials, failures }) 
   const pairs = Array.from({ length: plan.repeats }, (_, index) => {
     const trial = index + 1;
     for (const horizon of AUDIENCE_HORIZON_ARMS) if (!measurements.has(`${trial}/${horizon}`)) issues.push(`Missing arm ${trial}/${horizon}`);
-    return comparePair(trial, ...AUDIENCE_HORIZON_ARMS.map(horizon => measurements.get(`${trial}/${horizon}`)), sizes);
+    return comparePair(trial, ...AUDIENCE_HORIZON_ARMS.map(horizon => measurements.get(`${trial}/${horizon}`)), sizes, sustained ? media : null);
   });
   const ok = !issues.length && completeArms === expectedArms;
   return { execution: { ok, issues, expectedArms, completeArms },

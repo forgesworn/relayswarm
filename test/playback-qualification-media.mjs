@@ -77,11 +77,34 @@ function viewerMedia(viewer, sizes, originOnly) {
   return { accepted: acceptedIds, http: httpBytes, total: viewer.originBodyBytes };
 }
 
-export function compareMatchedMedia(reference, candidate, roles, sizes, { referenceOriginOnly = true } = {}) {
+function publicationCohorts(common, control, candidate, sizes, { media, phase, observationMs }) {
+  if (!phase) return null;
+  const intervalMs = 60_000;
+  const [firstSequence, lastPrimedSequence] = phase.sequenceWindows[0];
+  const [, lastPublishedSequence] = phase.sequenceWindows.at(-1);
+  const cohorts = Array.from({ length: Math.ceil(observationMs / intervalMs) }, (_, index) => ({
+    startMs: index * intervalMs, endMs: Math.min(observationMs, (index + 1) * intervalMs),
+    commonObjects: 0, commonAcceptedBytes: 0, controlBodyBytes: 0, candidateBodyBytes: 0,
+  }));
+  for (const id of common) {
+    const [, sequence] = media.objects[id];
+    const availableMs = Math.max(0, (sequence - lastPrimedSequence) * phase.segmentMs);
+    if (sequence < firstSequence || sequence > lastPublishedSequence || availableMs > observationMs) return null;
+    const cohort = cohorts[Math.min(cohorts.length - 1, Math.floor(availableMs / intervalMs))];
+    cohort.commonObjects++;
+    cohort.commonAcceptedBytes += sizes[id];
+    cohort.controlBodyBytes += control.http.get(id) ?? 0;
+    cohort.candidateBodyBytes += candidate.http.get(id) ?? 0;
+  }
+  return cohorts.map(cohort => ({ ...cohort, deltaBytes: cohort.candidateBodyBytes - cohort.controlBodyBytes }));
+}
+
+export function compareMatchedMedia(reference, candidate, roles, sizes, { referenceOriginOnly = true, nominalPublication } = {}) {
   if (!sizes) return { status: "incomplete", reason: "invalid-fixture" };
   if (!reference || !candidate) return { status: "incomplete", reason: "missing-room" };
   const referenceByRole = new Map(reference.viewers.map(viewer => [viewer.role, viewer]));
   const candidateByRole = new Map(candidate.viewers.map(viewer => [viewer.role, viewer]));
+  const cohortsByRole = [];
   const viewers = roles.map(role => {
     const origin = viewerMedia(referenceByRole.get(role), sizes, referenceOriginOnly);
     const peer = viewerMedia(candidateByRole.get(role), sizes, false);
@@ -89,6 +112,9 @@ export function compareMatchedMedia(reference, candidate, roles, sizes, { refere
       ...(origin.reason && { originReason: origin.reason }), ...(peer.reason && { candidateReason: peer.reason }) };
     const common = [...origin.accepted.keys()].filter(id => peer.accepted.has(id));
     if (!common.length) return { role, status: "incomplete", reason: "no-common-accepted-objects" };
+    if (nominalPublication !== undefined) {
+      cohortsByRole.push({ role, cohorts: publicationCohorts(common, origin, peer, sizes, nominalPublication) });
+    }
     const originOnlyMatchedBytes = sum(common.map(id => origin.http.get(id) ?? 0));
     const candidateMatchedBytes = sum(common.map(id => peer.http.get(id) ?? 0));
     const originOnlyResidualBytes = origin.total - originOnlyMatchedBytes, candidateResidualBytes = peer.total - candidateMatchedBytes;
@@ -99,6 +125,11 @@ export function compareMatchedMedia(reference, candidate, roles, sizes, { refere
   if (viewers.some(viewer => viewer.status !== "complete")) return { status: "incomplete", viewers };
   const sums = Object.fromEntries(["commonObjects", "commonAcceptedBytes", "originOnlyMatchedBytes", "candidateMatchedBytes",
     "matchedDeltaBytes", "originOnlyResidualBytes", "candidateResidualBytes", "residualDeltaBytes"].map(field => [field, sum(viewers.map(viewer => viewer[field]))]));
-  return Object.values(sums).every(Number.isSafeInteger) ? { status: "complete", viewers, ...sums }
-    : { status: "incomplete", reason: "invalid-room-totals" };
+  if (!Object.values(sums).every(Number.isSafeInteger)) return { status: "incomplete", reason: "invalid-room-totals" };
+  const result = { status: "complete", viewers, ...sums };
+  if (nominalPublication !== undefined) {
+    result.publicationCohorts = cohortsByRole.every(viewer => viewer.cohorts)
+      ? { timeBasis: "nominal-publication", viewers: cohortsByRole } : null;
+  }
+  return result;
 }
