@@ -3503,6 +3503,19 @@ startup. The strict playback gate failed. These runs held the live target
 constant while comparing delivery modes.
 [Hosted Sapflow receipts](https://github.com/forgesworn/relayswarm/actions/runs/48285201671/artifacts/16272949177)
 
+In a separate four-trial test, the 11-second receiver target added 2.87–2.99 s
+of observed median lag across the peer-first and HTTP-only rooms. The donors
+stayed at the eight-second target. The peer-first rooms fetched 527,911 B and
+593,447 B more from origin in the two matched comparisons. The three earlier
+segments accounted for 527,911 B in each room. For media accepted at both
+targets, the changes were 0 B and 65,536 B more. The two HTTP-only comparisons
+had the same extra early segments and no change on matched media. All 16
+viewer windows had zero stalls and fatal errors. The only two dropped frames
+occurred on the donors in the final eight-second trial, one in each room,
+roughly half a second after playback was requested. The strict playback and
+origin-saving gates both failed.
+[Hosted Sapflow delay receipts](https://github.com/forgesworn/relayswarm/actions/runs/48286642629/artifacts/16275735073)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s
