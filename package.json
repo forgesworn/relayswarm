@@ -39,7 +39,7 @@
     "docs:generate": "node scripts/build-ai-context.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "test:operator": "node test/operator-browser-suite.mjs",
-    "test:broadcast": "node scripts/install-test-mediamtx.mjs && node --test test/broadcast-guards.test.mjs test/exclusive-state-lease.test.mjs test/broadcast-integration.test.mjs",
+    "test:broadcast": "node scripts/install-test-mediamtx.mjs && node --test test/broadcast-guards.test.mjs test/exclusive-state-lease.test.mjs test/broadcast-integration.test.mjs test/qualify-broadcast-ffmpeg-builds.test.mjs",
     "test:broadcast:browser": "node test/broadcast-browser.mjs",
     "test:broadcast:parent-recovery": "node test/broadcast-parent-recovery-browser.mjs",
     "broadcast": "node scripts/broadcast.mjs",

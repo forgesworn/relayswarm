@@ -8347,6 +8347,14 @@ Scaling preserves aspect ratio and pads to the fixed frame shape. Each rendition
 
 The HLS worker and optional forwarding worker retry independently, with bounded exponential delay. Each HLS process generation uses a distinct segment directory and a persisted discontinuity sequence. Variant/master publication uses atomic file replacement. A directory watch on the current generation starts publication when ffmpeg renames a playlist into place; a 250 ms interval remains the fallback. Source loss leaves the last published playlists available while workers reconnect; old HTTP availability does not establish fresh media or successful decoder recovery. Inspect publication age in operator status.
 
+Live discovery follows both renditions of the supervised broadcast. If either
+rendition goes 12 seconds without advancing, the broadcaster publishes a signed
+`ended` update at its next one-second check. When both renditions have fresh
+published media from the same generation, it advertises `live` again at the same
+address. `/stream.json` serves that signed update, and retained playlists stay
+available at the origin. A relay or viewer that misses the update can still hold
+the earlier event until its existing five-minute expiry.
+
 Use a dedicated canonical state directory owned by the launching user, preferably mode **0700**, with no symlink components or group/world writes. New directories use 0700. The launcher keeps `publisher.json` and `operator-token` as owner-only **0600**, regular, single-link files. The publisher file contains a private signing key and its signed redistribution authorisation; neither secret is delivered in browser sessions or operator status. Existing malformed/mismatched publisher state is rejected rather than replaced. Restarting with the same state retains publisher identity, swarm ID and authorisation; starting with another state directory creates another identity.
 
 Only one pipeline may use a media directory. `/state/media/.broadcast-lock` in the container, or `STATE_DIR/media/.broadcast-lock` natively, is acquired exclusively. Orderly close removes it. An unclean exit may leave it and the next start fails closed. Stop all possible users of that volume/directory and establish exclusive ownership before manual stale-lock removal; never infer safety from a PID in a different namespace or delete locks automatically. See [operations](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/OPERATIONS.md#restart-and-recovery).
@@ -8383,10 +8391,33 @@ retired, the permanent leases and publisher identity stayed stable, and the
 playlists advanced. It records HTTP recovery and when both original players
 rendered video and decoded audio from the successor generation, with a
 60-second playback recovery limit. The check uses loopback and private fixture
-state.
+state. The fixture uses one FFmpeg executable for the producer and both
+broadcaster parents. Linux `/proc`
+must identify each managed encoder as the selected file, with the exact fixture
+output arguments and the expected process ancestry.
 
 The broadcast browser fixture uses loopback Chrome, synthetic media and explicit
-RTC/fake-media fixture flags. Its receipt adds bounded observations of existing
+RTC/fake-media fixture flags. One FFmpeg executable drives its synthetic
+producer, supervised HLS pipeline and startup failure diagnostic. Both fixtures
+default to `ffmpeg` on `PATH` for smoke checks and accept `--ffmpeg PATH`.
+
+On Linux, run both broadcaster journeys against stock and in-house FFmpeg from
+a clean checkout with the pinned MediaMTX router installed. Take the in-house
+SHA-256 from its independent build receipt. Choose a new results directory.
+
+```sh
+node scripts/qualify-broadcast-ffmpeg-builds.mjs --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
+  "$STOCK_FFMPEG" "$IN_HOUSE_FFMPEG" "$CHROME_PATH" artifacts/paired-broadcaster
+```
+
+The launcher runs all four cases even after a fixture fails. It preserves their
+receipts and process logs under the results directory. `qualification.json`
+records the source checks, exact executable digests, observed versions, file
+digests for case receipts and the combined verdict. A pass requires both
+journeys to pass on both builds with the same clean source, Chrome and MediaMTX.
+
+The real-ingest fixture uses a diagnostic browser bundle. Its receipt adds
+bounded observations of existing
 media request events: at most four pages, 512 shared object labels, 256 retained
 rows and 64 tracked active requests per page. Labels correlate the same private
 pathname/range within one run; they do not reveal paths, queries or parsed

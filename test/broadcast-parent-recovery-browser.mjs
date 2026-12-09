@@ -1,22 +1,21 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { createServer, createConnection } from "node:net";
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { chromium } from "playwright-core";
+import { fingerprintFixtureExecutable, sameExecutableFile, selectFixtureFfmpeg } from "./support/broadcast-fixture-ffmpeg.mjs";
 
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/opt/google/chrome/chrome" },
-  ffmpeg: { type: "string" },
   resultsDir: { type: "string", default: "artifacts/broadcast-parent-recovery" },
   mediamtx: { type: "string", default: process.env.MEDIAMTX_PATH || process.env.MEDIAMTX_BINARY || "artifacts/tools/mediamtx-v1.21.2/mediamtx" },
+  ffmpeg: { type: "string" },
 } });
 const launchedAt = performance.now();
 const repository = fileURLToPath(new URL("../", import.meta.url));
@@ -28,7 +27,7 @@ const receipt = { v: 1, kind: "relayswarm-broadcast-parent-recovery", at: new Da
   viewers: [], teardown: {} };
 const children = [];
 const signal = new AbortController();
-let root, media, dirtyMarker, oldCli, newCli, router, producer, browser, base, ffmpeg;
+let root, media, dirtyMarker, oldCli, newCli, router, producer, browser, base, selectedFfmpeg;
 const log = (message) => console.error(`[broadcast-parent-recovery] ${message}`);
 const ms = (since) => Math.round(performance.now() - since);
 function fail(stage, error) {
@@ -84,23 +83,27 @@ async function processIdentity(pid) {
 const sameProcess = (a, b) => Boolean(a && b && a.pid === b.pid && a.startTicks === b.startTicks);
 const live = (row) => row && row.state !== "Z" && row.state !== "X";
 
-async function encoderDigest() {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(ffmpeg)) hash.update(chunk);
-  return hash.digest("hex");
+async function readableExecutable(operation) {
+  try { return await ifPresent(operation); }
+  catch (error) { if (["EACCES", "EPERM"].includes(error.code)) return null; throw error; }
+}
+
+async function isSelectedEncoder(exe, executable) {
+  return executable === selectedFfmpeg.path
+    && sameExecutableFile(await readableExecutable(() => stat(exe, { bigint: true })), selectedFfmpeg.fileIdentity)
+    && await readableExecutable(() => readlink(exe)) === executable;
 }
 
 async function encoderWriters(generation = null) {
-  // Include both the selected binary and any stock FFmpeg writer to these paths.
-  // Exact fixture output arguments establish ownership of detached processes.
+  // Include stock and selected paths, even after unlink, so a detached or
+  // unexpected writer cannot satisfy the exclusion and retirement checks.
   const ids = (await readdir("/proc")).filter((name) => /^\d+$/u.test(name));
   const found = await Promise.all(ids.map(async (pid) => {
-    let executable;
-    try { executable = await ifPresent(() => readlink(`/proc/${pid}/exe`)); }
-    catch (error) { if (["EACCES", "EPERM"].includes(error.code)) return null; throw error; }
+    const exe = `/proc/${pid}/exe`;
+    const executable = await readableExecutable(() => readlink(exe));
     if (executable === null) return null;
-    const executablePath = executable.replace(/ \(deleted\)$/u, "");
-    if (executablePath !== ffmpeg && basename(executablePath) !== "ffmpeg") return null;
+    const namedPath = executable.replace(/ \(deleted\)$/u, "");
+    if (executable !== selectedFfmpeg.path && namedPath !== selectedFfmpeg.path && basename(namedPath) !== "ffmpeg") return null;
     const first = await processIdentity(Number(pid));
     const command = await ifPresent(() => readFile(`/proc/${pid}/cmdline`, "utf8"));
     if (!live(first) || !command) return null;
@@ -108,8 +111,11 @@ async function encoderWriters(generation = null) {
     const low = args.find((arg) => arg.startsWith(`${media}/run-`) && arg.endsWith("/low/index.m3u8"));
     const run = low?.slice(media.length + 1, -"/low/index.m3u8".length);
     if (!run || (generation && run !== generation) || !args.includes(join(media, run, "high/index.m3u8"))) return null;
+    const selectedExecutable = await isSelectedEncoder(exe, executable);
     const current = await processIdentity(Number(pid));
-    return sameProcess(first, current) && live(current) ? { ...current, run, selectedEncoder: executable === ffmpeg } : null;
+    return sameProcess(first, current) && live(current)
+      ? { ...current, run, selectedExecutable, selectedEncoder: selectedExecutable }
+      : null;
   }));
   return found.filter(Boolean);
 }
@@ -242,8 +248,10 @@ async function sourceTracks(input) {
 async function retainedProcesses() {
   const current = await Promise.all([router, producer].map((record) => processIdentity(record.identity.pid)));
   assert.ok([router, producer].every((record, index) => !record.exit && live(current[index]) && sameProcess(record.identity, current[index])), "Router and source must remain the same processes throughout");
-  assert.equal(await readlink(`/proc/${producer.identity.pid}/exe`), ffmpeg, "Source did not start the selected FFmpeg executable");
-  assert.ok(sameProcess(producer.identity, await processIdentity(producer.identity.pid)), "Source changed during the executable check");
+  const source = `/proc/${producer.identity.pid}/exe`;
+  assert.ok(await isSelectedEncoder(source, await readableExecutable(() => readlink(source))), "The source must run the identified FFmpeg executable throughout");
+  const observedProducer = await processIdentity(producer.identity.pid);
+  assert.ok(live(observedProducer) && sameProcess(producer.identity, observedProducer), "Source changed during the executable check");
   receipt.encoder.producerVerified = true;
   return current;
 }
@@ -338,15 +346,10 @@ async function run() {
     git(["status", "--porcelain", "--untracked-files=no"]),
   ]);
   receipt.source = { commit, tree, trackedDirty: Boolean(changes) };
-  const encoderOptions = { timeout: 5000, killSignal: "SIGKILL", signal: signal.signal };
-  const encoderPath = values.ffmpeg ?? (await exec("sh", ["-c", "command -v ffmpeg"], encoderOptions)).stdout.trimEnd();
-  assert.ok(encoderPath, "FFmpeg must name an executable");
-  ffmpeg = await realpath(resolve(encoderPath));
-  const binarySha256 = await encoderDigest();
-  const { stdout } = await exec(ffmpeg, ["-version"], encoderOptions);
-  const [version] = stdout.split(/\r?\n/u, 1);
-  assert.ok(version, "FFmpeg must report its version");
-  receipt.encoder = { version, binarySha256, producerVerified: false };
+  selectedFfmpeg = await selectFixtureFfmpeg(values.ffmpeg, { signal: signal.signal });
+  const { path: ffmpeg, provenance } = selectedFfmpeg;
+  Object.assign(receipt.scope, provenance);
+  receipt.encoder = { version: provenance.ffmpegVersion, binarySha256: provenance.ffmpegBinarySha256, producerVerified: false };
   const binary = resolve(values.mediamtx);
   const verified = await exec(process.execPath, [fileURLToPath(new URL("./broadcast-browser.mjs", import.meta.url)), "--verify-mediamtx-only", "--mediamtx", binary], { timeout: 10_000, signal: signal.signal });
   Object.assign(receipt.scope, JSON.parse(verified.stdout));
@@ -441,7 +444,9 @@ async function run() {
   assert.deepEqual(await generationFiles(frozen.run), oldFiles, "Retired generation file metadata changed after retirement");
   receipt.after.retiredGenerationUnchanged = { lowFiles: oldFiles.low.length, highFiles: oldFiles.high.length };
   assert.ok(viewers.every(({ record }) => record.navigations === 1 && record.pageErrors.length === 0), "Viewer navigation or uncaught page error during recovery");
-  assert.equal(await encoderDigest(), binarySha256, "FFmpeg executable changed during recovery");
+  const finalEncoder = await fingerprintFixtureExecutable(ffmpeg, { signal: signal.signal });
+  assert.ok(sameExecutableFile(finalEncoder.fileIdentity, selectedFfmpeg.fileIdentity)
+    && finalEncoder.sha256 === receipt.encoder.binarySha256, "FFmpeg executable changed during recovery");
   receipt.stage = "finished";
   log(`recovered both original viewers in ${receipt.after.killToBothDecodedMs} ms`);
 }
