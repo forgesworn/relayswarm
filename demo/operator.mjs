@@ -59,7 +59,7 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
     lease = await acquireExclusiveStateLease(`${statePath}.lease.sqlite`);
     const saved = await store.read();
     if (!stopping) retentionTimer = setInterval(() => {
-      if (reports.some((entry) => now() - entry.at >= reportTtlMs)) mutate(() => { reports = reports.filter((entry) => now() - entry.at < reportTtlMs); }).catch(() => {});
+      if (reports.some((entry) => now() - entry.at >= reportTtlMs)) mutate(pruneReports).catch(() => {});
     }, Math.min(reportTtlMs, 1000));
     retentionTimer.unref?.();
     if (saved === null) {
@@ -82,7 +82,11 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
     if (telemetryChanged || reports.length < saved.reports.length) await persist();
   })();
   readyPromise.catch(() => { clearInterval(retentionTimer); lease?.close(); });
-  async function persist() { if (store) await store.write({ v: 1, mode, revision, telemetry: Boolean(telemetry), origin, reports }); }
+  async function persist(nextReports = reports) { if (store) await store.write({ v: 1, mode, revision, telemetry: Boolean(telemetry), origin, reports: nextReports }); }
+  function pruneReports(draft) {
+    const at = now();
+    draft.reports = draft.reports.filter((entry) => at - entry.at < reportTtlMs);
+  }
   function advanceRevision() {
     if (revision === Number.MAX_SAFE_INTEGER) throw fail("Policy revision exhausted.", 503);
     revision++;
@@ -92,8 +96,17 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
     if (pendingMutations >= mutationCapacity) return Promise.reject(fail("Operator write queue capacity reached.", 503));
     pendingMutations++;
     const pending = mutations.then(async () => {
-      try { await readyPromise; if (persistenceFailure) throw persistenceFailure; const result = operation(); try { await persist(); } catch (error) { persistenceFailure = error; throw error; } return result; }
-      finally { pendingMutations--; }
+      try {
+        await readyPromise;
+        if (persistenceFailure) throw persistenceFailure;
+        const draft = { reports };
+        const result = operation(draft);
+        try { await persist(draft.reports); }
+        catch (error) { persistenceFailure = error; throw error; }
+        // Readers see the accepted report snapshot while the write is pending.
+        reports = draft.reports;
+        return result;
+      } finally { pendingMutations--; }
     });
     mutations = pending.catch(() => {}); return pending;
   }
@@ -153,9 +166,10 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
         if (++reportCount > 240) throw fail("Reporting request budget exceeded.", 429);
         const input = await json(request);
         if (input.v !== 1 || Object.keys(input).length !== 4 || !reportIdValid(input.reportId) || !Number.isSafeInteger(input.sequence) || input.sequence < 1 || !valuesValid(input.values)) throw fail("Invalid numeric report envelope.", 400);
-        result = await mutate(() => {
-          reports = reports.filter((entry) => now() - entry.at < reportTtlMs);
-          const previous = reports.find((entry) => entry.id === input.reportId);
+        result = await mutate((draft) => {
+          pruneReports(draft);
+          const previousIndex = draft.reports.findIndex((entry) => entry.id === input.reportId);
+          const previous = draft.reports[previousIndex];
           if (previous) {
             if (input.sequence < previous.sequence) return { accepted: true, stale: true };
             if (input.sequence === previous.sequence) {
@@ -163,10 +177,10 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
               return { accepted: true, duplicate: true };
             }
             if (fields.some((name) => input.values[name] < previous.values[name])) throw fail("Cumulative report counters decreased.", 409);
-            Object.assign(previous, { at: now(), sequence: input.sequence, values: input.values });
+            draft.reports[previousIndex] = { id: input.reportId, at: now(), sequence: input.sequence, values: input.values };
           } else {
-            if (reports.length >= reportCapacity) throw fail("Report retention capacity reached.", 429);
-            reports.push({ id: input.reportId, at: now(), sequence: input.sequence, values: input.values });
+            if (draft.reports.length >= reportCapacity) throw fail("Report retention capacity reached.", 429);
+            draft.reports.push({ id: input.reportId, at: now(), sequence: input.sequence, values: input.values });
           }
           return { accepted: true };
         });
@@ -175,5 +189,5 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
     } catch (error) { sendJson(request, response, error.status ?? 500, { error: error.status ? error.message : "Operator unavailable." }); }
     return true;
   }
-  return { handle, policy, summary, origin, ready: () => readyPromise, flush: () => mutate(() => { reports = reports.filter((entry) => now() - entry.at < reportTtlMs); }), close: () => { if (closePromise) return closePromise; stopping = true; clearInterval(retentionTimer); clearTimeout(originFlushTimer); originFlushTimer = undefined; closePromise = (async () => { try { await mutations; await mutate(() => { reports = reports.filter((entry) => now() - entry.at < reportTtlMs); }, { shutdown: true }); } finally { lease?.close(); } })(); return closePromise; } };
+  return { handle, policy, summary, origin, ready: () => readyPromise, flush: () => mutate(pruneReports), close: () => { if (closePromise) return closePromise; stopping = true; clearInterval(retentionTimer); clearTimeout(originFlushTimer); originFlushTimer = undefined; closePromise = (async () => { try { await mutations; await mutate(pruneReports, { shutdown: true }); } finally { lease?.close(); } })(); return closePromise; } };
 }
