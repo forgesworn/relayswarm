@@ -24,13 +24,17 @@ on:
         description: Qualify synthetic MSE and broadcaster parent recovery under both FFmpeg builds
         type: boolean
         default: false
+      paired_sustained:
+        description: Run two capped five-minute live comparisons under both FFmpeg builds
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.paired_media_recovery || inputs.paired_audience_delay }}
+    if: ${{ (!inputs.paired_media_recovery && !inputs.paired_sustained) || inputs.paired_audience_delay }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -52,10 +56,11 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'forgesworn/relayswarm' &&
       github.ref_type == 'branch' &&
-      (inputs.paired_audience_delay == true || inputs.paired_media_recovery == true)
-    name: ${{ inputs.paired_media_recovery && 'Paired FFmpeg synthetic recovery' || 'Paired +3-second audience-delay comparison' }}
+      (inputs.paired_audience_delay == true || inputs.paired_media_recovery == true || inputs.paired_sustained == true)
+    name: ${{ inputs.paired_sustained && 'Paired FFmpeg sustained live comparison' || inputs.paired_media_recovery && 'Paired FFmpeg synthetic recovery' || 'Paired +3-second audience-delay comparison' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # Eight 300 s rooms and up to four 10-minute rendition encodes, plus setup and build.
+    timeout-minutes: ${{ inputs.paired_sustained && 120 || 40 }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -67,6 +72,14 @@ jobs:
       - run: npm ci
       - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
+      - name: Install the peer egress calibration tool
+        if: inputs.paired_sustained
+        run: |
+          if ! command -v iperf3 >/dev/null; then
+            sudo -n apt-get update -qq
+            printf '%s\n' 'iperf3 iperf3/start_daemon boolean false' | sudo -n debconf-set-selections
+            sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iperf3
+          fi
       - name: Build the Linux FFmpeg from verified source and seal its digest
         run: bash scripts/build-qualification-ffmpeg.sh artifacts/team-ffmpeg
       - name: Record FFmpeg and runner provenance
@@ -136,5 +149,23 @@ jobs:
             artifacts/team-ffmpeg/provenance/
             artifacts/tools/mediamtx-v1.21.2/verified.json
             artifacts/paired-media-recovery/**/*.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Qualify sustained live playback under both encoders
+        if: ${{ !cancelled() && inputs.paired_sustained && steps.provenance.outcome == 'success' }}
+        timeout-minutes: 100
+        env:
+          EXPECTED_FFMPEG_SHA: ${{ steps.provenance.outputs.ffmpeg_sha }}
+        run: |
+          scripts/qualify-live-ffmpeg-builds.sh --sustained --frame-drop-diagnostics --in-house-sha256 "$EXPECTED_FFMPEG_SHA" \
+            /usr/bin/ffmpeg artifacts/team-ffmpeg/ffmpeg /opt/google/chrome/chrome artifacts/paired-sustained 2
+      - name: Retain sustained provenance and both encoder receipts
+        if: ${{ always() && inputs.paired_sustained }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: paired-sustained
+          path: |
+            artifacts/team-ffmpeg/provenance/
+            artifacts/paired-sustained/**/*.json
           if-no-files-found: warn
           retention-days: 14
