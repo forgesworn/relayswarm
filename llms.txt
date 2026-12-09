@@ -270,7 +270,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 - [Native real-time operator backend](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/NATIVE-REALTIME.md): Optional injected native initiator; the browser verifies remote channel reliability. Separately MPL-2.0 dependency, with macOS loopback evidence and WAN qualification still required.
 - [Goals and agent handover](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/AGENT-GOALS.md): Historical 19 October 2026 handover for the 0.2.0 production work: P01-P12 goals, then-current deployment evidence and local evidence paths. The current position is in STATUS.md.
 - [Production features](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-FEATURES.md): Implemented source features, trust boundaries and native fallback.
-- [Production delivery requirements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md): Full implementation, publication, deployment and real-world acceptance scope.
+- [Production delivery requirements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md): 9 December source checkpoint, open acceptance gates and full production delivery scope.
 - [Protocol draft](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/NIP-DRAFT.md): Session v3, commitments, delegation and independent-client compatibility evidence.
 
 - [Project overview](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md): Scope, transport comparison, demo, release and commands.
