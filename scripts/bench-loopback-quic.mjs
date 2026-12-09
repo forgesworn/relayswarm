@@ -71,19 +71,24 @@ export async function openQuicObjectBenchmark(executablePath) {
   }
 }
 
-export async function openWebTransportObjectBenchmark(executablePath, origin, { originComparison = false, peerSeat = false, donorCommand } = {}) {
+export async function openWebTransportObjectBenchmark(executablePath, origin,
+  { originComparison = false, peerSeat = false, donorCommand, reuse = false } = {}) {
   assert(!(originComparison && peerSeat), "The WebTransport donor seat excludes the HTTP/2 origin comparison.");
+  assert.equal(typeof reuse, "boolean", "WebTransport reuse is an explicit boolean option.");
+  assert(!reuse || peerSeat === true, "WebTransport reuse requires the explicit donor seat mode.");
   assert(!peerSeat || typeof donorCommand === "function", "The WebTransport donor seat requires its owned namespace command.");
   let file = executablePath;
   let args = originComparison ? ["--origin-comparison", origin] : [origin];
   if (peerSeat) {
-    ({ file, args } = donorCommand(executablePath, ["--peer-seat", origin]));
+    const peerArgs = reuse ? ["--peer-seat", "--reuse", origin] : ["--peer-seat", origin];
+    ({ file, args } = donorCommand(executablePath, peerArgs));
     assert(typeof file === "string" && file.length > 0 && Array.isArray(args) && args.every(value => typeof value === "string"),
       "Expected a file and arguments for the WebTransport donor namespace command.");
   }
   const { pid, read, close } = openHelper(file, args, "WebTransport");
   try {
-    const { url, certSha256, goVersion, webTransportVersion, quicGoVersion, httpsUrl, certSpkiSha256 } = await read(5_000, "startup");
+    const { url, certSha256, goVersion, webTransportVersion, quicGoVersion, httpsUrl, certSpkiSha256,
+      maxReusedRequests } = await read(5_000, "startup");
     assert.match(url, peerSeat ? /^https:\/\/192\.0\.2\.1:\d{1,5}\/object$/u : /^https:\/\/127\.0\.0\.1:\d{1,5}\/object$/u,
       "Expected the WebTransport endpoint on the selected fixture address.");
     assert(Number(new URL(url).port) > 0, "Expected an explicit nonzero WebTransport port.");
@@ -92,13 +97,15 @@ export async function openWebTransportObjectBenchmark(executablePath, origin, { 
     assert.equal(webTransportVersion, "v0.13.0", "Use the pinned RelaySwarm WebTransport helper.");
     assert.equal(quicGoVersion, "v0.66.0", "Use the pinned quic-go version for the WebTransport helper.");
     if (peerSeat) assert(httpsUrl === undefined && certSpkiSha256 === undefined, "The WebTransport donor seat must serve QUIC only.");
+    assert.equal(maxReusedRequests, reuse ? 6 : undefined, "Expected the requested WebTransport session limit.");
     if (originComparison) {
       assert.match(httpsUrl, /^https:\/\/127\.0\.0\.1:\d{1,5}\/object$/u, "Expected a loopback HTTPS endpoint.");
       assert(Number(new URL(httpsUrl).port) > 0, "Expected an explicit nonzero HTTPS port.");
       assert.match(certSpkiSha256, /^[A-Za-z0-9+/]{43}=$/u, "Expected a single base64 SHA-256 SPKI pin.");
       return { endpoint: { url, certSha256, httpsUrl, certSpkiSha256 }, goVersion, webTransportVersion, quicGoVersion, close, pid };
     }
-    return { endpoint: { url, certSha256 }, goVersion, webTransportVersion, quicGoVersion, close };
+    return { endpoint: { url, certSha256 }, goVersion, webTransportVersion, quicGoVersion, close,
+      ...(reuse ? { maxReusedRequests } : {}) };
   } catch (error) {
     await close().catch(() => {});
     throw error;

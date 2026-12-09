@@ -12,10 +12,13 @@ const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
   "webtransport-binary": { type: "string" },
   samples: { type: "string", default: "6" },
+  reuse: { type: "boolean", default: false },
 } });
 const samples = Number(values.samples);
 assert([2, 4, 6].includes(samples), "--samples must be 2, 4 or 6");
-assert(!values["webtransport-binary"] || samples === 6, "The three-arm comparison requires six trials for balanced order");
+const { reuse } = values;
+assert(!reuse || values["webtransport-binary"], "--reuse requires the WebTransport donor fixture");
+assert(!values["webtransport-binary"] || samples === 6, "Matched WebTransport comparisons require six balanced trials");
 assert(values.chrome, "Set --chrome or CHROME_PATH to the pinned Chrome executable");
 
 const deadlineMs = 3000;
@@ -31,6 +34,7 @@ const receipt = {
   chrome: null, node: process.version, kernel: release(),
   scope: "Synthetic object transfer between separate browser network namespaces on one Linux host.",
   deadlineMs, objects, profiles: [], failures: [],
+  ...(reuse && { mode: "reused" }),
 };
 
 function orderedArms(arms, trial) {
@@ -38,6 +42,33 @@ function orderedArms(arms, trial) {
   const offset = trial % arms.length;
   const rotated = [...arms.slice(offset), ...arms.slice(0, offset)];
   return Math.floor(trial / arms.length) % 2 ? rotated.reverse() : rotated;
+}
+
+function* schedule(arms, profileNumber) {
+  if (reuse) {
+    for (let trial = 0; trial < samples; trial++) {
+      const offset = (trial + profileNumber - 1) % objects.length;
+      const round = [...objects.slice(offset), ...objects.slice(0, offset)];
+      for (const arm of orderedArms(arms, trial + profileNumber - 1)) {
+        yield { trial, arm, sequence: [...round, ...round] };
+      }
+    }
+    return;
+  }
+  for (const [sizeIndex, object] of objects.entries()) {
+    for (let trial = 0; trial < samples; trial++) {
+      for (const arm of orderedArms(arms, trial + sizeIndex + profileNumber - 1)) {
+        yield { trial, arm, sequence: [object] };
+      }
+    }
+  }
+}
+
+function assertRequest(sample, object) {
+  assert.equal(typeof sample.deadlineMet, "boolean");
+  assert.ok(Number.isFinite(sample.requestMs) && sample.requestMs >= 0);
+  assert.equal(sample.verifiedBytes, sample.deadlineMet ? object.size : 0);
+  assert.ok(!sample.deadlineMet || sample.requestMs <= deadlineMs);
 }
 
 function attestTraffic(before, after, profileDelay, verifiedBytes) {
@@ -73,17 +104,27 @@ try {
   assert.equal(new Set(roles.map(role => room.namespaceInodes[role])).size, 2);
   assert.ok(roles.every(role => room.browserVersions[role] === receipt.chrome));
   receipt.browserSeats = { namespaceInodes: room.namespaceInodes, versions: room.browserVersions };
-  const arms = [
-    { name: "chromeWebRtc", sample: ({ size, sha256 }) => benchmark.sample(size, sha256, deadlineMs) },
-    { name: "chromeRawDataChannel", sample: ({ size, sha256 }) => benchmark.sample(size, sha256, deadlineMs, { rawDataChannel: true }) },
-  ];
+  const arms = [{
+    name: "chromeWebRtc", sample: ([{ size, sha256 }]) => benchmark.sample(size, sha256, deadlineMs),
+    sequence: sequence => benchmark.sampleSequence(sequence, deadlineMs),
+  }];
+  if (!reuse) {
+    arms.push({ name: "chromeRawDataChannel", sample: ([{ size, sha256 }]) =>
+      benchmark.sample(size, sha256, deadlineMs, { rawDataChannel: true }) });
+  }
   if (values["webtransport-binary"]) {
     webTransport = await openWebTransportObjectBenchmark(values["webtransport-binary"], benchmark.origin,
-      { peerSeat: true, donorCommand: room.donorCommand });
+      { peerSeat: true, donorCommand: room.donorCommand, reuse });
     assert.equal(await benchmark.verifyWebTransportPin(webTransport.endpoint), true, "Chrome accepted an incorrect certificate pin");
     receipt.webTransport = { version: webTransport.webTransportVersion, quicGoVersion: webTransport.quicGoVersion,
       goVersion: webTransport.goVersion, wrongCertificateRejected: true };
-    arms.push({ name: "chromeWebTransport", sample: ({ size, sha256 }) => benchmark.sampleWebTransport(webTransport.endpoint, size, sha256, deadlineMs) });
+    if (reuse) {
+      assert.equal(webTransport.maxReusedRequests, objects.length * 2);
+      receipt.webTransport.maxReusedRequests = webTransport.maxReusedRequests;
+    }
+    arms.push({ name: "chromeWebTransport",
+      sample: ([{ size, sha256 }]) => benchmark.sampleWebTransport(webTransport.endpoint, size, sha256, deadlineMs),
+      sequence: sequence => benchmark.sampleWebTransportSequence(webTransport.endpoint, sequence, deadlineMs) });
   }
 
   for (const profileDelay of delayProfiles) {
@@ -94,41 +135,43 @@ try {
     assert.ok(udpRoundTripsMs.every(ms => Number.isFinite(ms) && ms > 0));
     const profile = { delayMs: profileDelay, udpRoundTripsMs, qdisc, samples: [] };
     receipt.profiles.push(profile);
-    for (const [sizeIndex, object] of objects.entries()) {
-      for (let trial = 0; trial < samples; trial++) {
-        const order = orderedArms(arms, trial + sizeIndex + receipt.profiles.length - 1);
-        for (const arm of order) {
-          controller.signal.throwIfAborted();
-          const observation = { size: object.size, trial: trial + 1, arm: arm.name };
-          profile.samples.push(observation);
-          pending = observation;
-          const before = await room.delaySnapshot();
-          const sample = await arm.sample(object);
-          observation.sample = sample;
-          assert.equal(typeof sample.deadlineMet, "boolean");
-          assert.ok(Number.isFinite(sample.readyMs) && sample.readyMs >= 0);
-          assert.ok(Number.isFinite(sample.requestMs) && sample.requestMs >= 0);
-          assert.equal(sample.verifiedBytes, sample.deadlineMet ? object.size : 0);
-          assert.ok(!sample.deadlineMet || sample.requestMs <= deadlineMs);
-          if (arm.name !== "chromeWebTransport") assert.ok(sample.path, "Missing reciprocal native ICE evidence");
-          // Wait for bounded close traffic outside the renderer's timed interval.
-          await delay(40, null, { signal: controller.signal });
-          observation.traffic = attestTraffic(before, await room.delaySnapshot(), profileDelay, sample.verifiedBytes);
-          pending = undefined;
-        }
-      }
+    for (const { trial, arm, sequence } of schedule(arms, receipt.profiles.length)) {
+      controller.signal.throwIfAborted();
+      const observation = { trial: trial + 1, arm: arm.name,
+        ...(reuse ? { sizes: sequence.map(object => object.size) } : { size: sequence[0].size }) };
+      profile.samples.push(observation);
+      pending = observation;
+      const before = await room.delaySnapshot();
+      const sample = reuse ? await arm.sequence(sequence) : await arm.sample(sequence);
+      observation.sample = sample;
+      assert.ok(Number.isFinite(sample.readyMs) && sample.readyMs >= 0);
+      const requests = reuse ? sample.requests : [sample];
+      assert.equal(requests.length, sequence.length);
+      for (const [index, request] of requests.entries()) assertRequest(request, sequence[index]);
+      if (arm.name !== "chromeWebTransport") assert.ok(sample.path, "Missing reciprocal native ICE evidence");
+      if (reuse && arm.name === "chromeWebRtc") assert.deepEqual(sample.donorRequests, sequence);
+      const verifiedBytes = requests.reduce((sum, request) => sum + request.verifiedBytes, 0);
+      // Wait for bounded close traffic outside the renderer's timed interval.
+      await delay(40, null, { signal: controller.signal });
+      observation.traffic = attestTraffic(before, await room.delaySnapshot(), profileDelay, verifiedBytes);
+      pending = undefined;
     }
   }
   const zeroUpper = Math.max(...receipt.profiles.filter(profile => profile.delayMs === 0).map(profile => Math.min(...profile.udpRoundTripsMs)));
   const delayLower = Math.min(...receipt.profiles.filter(profile => profile.delayMs === 12).map(profile => Math.min(...profile.udpRoundTripsMs)));
   assert.ok(delayLower - zeroUpper >= 18, "UDP calibration did not establish the added two-seat RTT");
   const rows = receipt.profiles.flatMap(profile => profile.samples);
-  assert.equal(rows.length, delayProfiles.length * objects.length * samples * arms.length);
-  receipt.summary = { zeroUpperMs: zeroUpper, delayLowerMs: delayLower, measuredAttempts: rows.length,
-    onTime: rows.filter(row => row.sample.deadlineMet).length };
+  assert.equal(rows.length, delayProfiles.length * samples * arms.length * (reuse ? 1 : objects.length));
+  const measured = rows.flatMap(row => reuse ? row.sample.requests : [row.sample]);
+  receipt.summary = { zeroUpperMs: zeroUpper, delayLowerMs: delayLower, measuredAttempts: measured.length,
+    onTime: measured.filter(row => row.deadlineMet).length,
+    ...(reuse && { measuredSessions: rows.length }) };
 } catch (error) {
   receipt.failures.push(error.phase ? `${error.phase}: ${error.message}` : error.message);
-  if (pending) pending.failure = receipt.failures.at(-1);
+  if (pending) {
+    pending.failure = receipt.failures.at(-1);
+    if (error.partial) pending.partial = error.partial;
+  }
   if (error.phase && error.cause?.message) {
     const detail = error.cause.message.split("\n", 1)[0].slice(0, 300);
     if (pending) pending.detail = detail;

@@ -22,13 +22,17 @@ on:
         description: Compare WebRTC and WebTransport object delivery on separate Chrome network seats
         type: boolean
         default: false
+      reusedObjectTransport:
+        description: Compare repeated object requests on one WebRTC or WebTransport connection
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   native-realtime:
-    if: ${{ !inputs.objectTransportDelay && !inputs.chromeRefillDelay && !inputs.chromeRawDataChannelDelay && !inputs.splitObjectTransport }}
+    if: ${{ !inputs.objectTransportDelay && !inputs.chromeRefillDelay && !inputs.chromeRawDataChannelDelay && !inputs.splitObjectTransport && !inputs.reusedObjectTransport }}
     name: Native realtime (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -171,7 +175,7 @@ jobs:
           retention-days: 14
 
   split-object-transport:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.splitObjectTransport && github.ref_type == 'branch' && github.repository == 'forgesworn/RelaySwarm' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.splitObjectTransport || inputs.reusedObjectTransport) && github.ref_type == 'branch' && github.repository == 'forgesworn/RelaySwarm' }}
     name: Two-seat object transport (${{ matrix.repeat }})
     strategy:
       fail-fast: false
@@ -193,15 +197,21 @@ jobs:
         env:
           GOTOOLCHAIN: go1.27.4
         run: go -C test/support/webtransport-loopback build -mod=readonly -trimpath -o "$RUNNER_TEMP/webtransport-donor" .
-      - name: Compare all three paths with matched namespace routes and delays
+      - name: Compare Chrome object delivery with matched namespace routes and delays
+        env:
+          REUSE_OBJECT_TRANSPORT: ${{ inputs.reusedObjectTransport }}
         run: |
+          mode=()
+          if [[ "$REUSE_OBJECT_TRANSPORT" == true ]]; then
+            mode+=(--reuse)
+          fi
           node scripts/bench-split-object.mjs --chrome /opt/google/chrome/chrome \
-            --webtransport-binary "$RUNNER_TEMP/webtransport-donor" > "$RUNNER_TEMP/split-object-transport.json"
+            --webtransport-binary "$RUNNER_TEMP/webtransport-donor" "${mode[@]}" > "$RUNNER_TEMP/split-object-transport.json"
       - name: Retain per-attempt deadlines, verified bytes, routes and cleanup
         if: ${{ always() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: split-object-transport-${{ matrix.repeat }}
+          name: ${{ inputs.reusedObjectTransport && 'reused' || 'split' }}-object-transport-${{ matrix.repeat }}
           path: ${{ runner.temp }}/split-object-transport.json
           if-no-files-found: warn
           retention-days: 14

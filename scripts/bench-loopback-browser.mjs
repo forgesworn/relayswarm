@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright-core";
-import { createSplitObjectSeat, runSplitObjectSample } from "./bench-loopback-browser-seats.mjs";
+import { createSplitObjectSeat, runSplitObjectSample, runSplitObjectSequence } from "./bench-loopback-browser-seats.mjs";
 import { launchPeerEgressRoom, peerAddresses } from "../test/support/peer-egress-browser-room.mjs";
 
 const fixtureRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -421,16 +421,86 @@ async function browserSample(cores, { bytesLength, sha256, deadlineMs, readyTime
   }
 }
 
-// This runs in the same page as the WebRTC sample, using its monotonic clock
-// and independent WebCrypto digest. A session and stream carry one object.
-async function webTransportSample({ url, certSha256, bytesLength, sha256, deadlineMs, readyTimeoutMs, rejectPin }) {
-  if (typeof WebTransport !== "function") throw new Error("Chrome did not expose WebTransport in the loopback fixture");
+// Timed in the audience renderer, including stream open, FIN and digest.
+async function webTransportRequest(transport, { size, sha256, deadlineMs }, reuse) {
+  const requestAt = performance.now();
+  const cancellation = new AbortController();
+  let receivedBytes = 0, firstByteMs = null, ended = false;
+  let requestTimer, streamCancelled;
+  async function transfer() {
+    const { readable, writable } = await transport.createBidirectionalStream(
+      reuse ? { waitUntilAvailable: true } : undefined);
+    const writer = writable.getWriter();
+    const reader = readable.getReader();
+    const cancel = () => { streamCancelled ??= Promise.allSettled([writer.abort(), reader.cancel()]); };
+    cancellation.signal.addEventListener("abort", cancel, { once: true });
+    if (cancellation.signal.aborted) cancel();
+    try {
+      cancellation.signal.throwIfAborted();
+      const request = new Uint8Array(4);
+      new DataView(request.buffer).setUint32(0, size);
+      await writer.write(request);
+      await writer.close();
+
+      const body = new Uint8Array(size);
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (cancellation.signal.aborted) return false;
+        if (done) break;
+        if (firstByteMs === null && value.byteLength > 0) firstByteMs = performance.now() - requestAt;
+        if (receivedBytes + value.byteLength > size) throw new Error("WebTransport returned extra object bytes");
+        body.set(value, receivedBytes);
+        receivedBytes += value.byteLength;
+      }
+      if (receivedBytes !== size) throw new Error("WebTransport returned an incomplete object before FIN");
+      ended = true;
+      if (await digestObject(body) !== sha256) throw new Error("WebTransport object does not match the independent SHA-256");
+      return true;
+    } catch (error) {
+      if (!cancellation.signal.aborted) throw error;
+      return false;
+    } finally {
+      cancellation.signal.removeEventListener("abort", cancel);
+    }
+  }
+
+  try {
+    const operation = transfer();
+    const expired = new Promise(resolve => {
+      requestTimer = setTimeout(() => {
+        // Once FIN arrives, finish the integrity check even if it runs late.
+        if (ended) return;
+        if (reuse) cancellation.abort();
+        resolve(false);
+      }, Math.max(0, deadlineMs - (performance.now() - requestAt)));
+    });
+    const verified = await Promise.race([operation, expired]);
+    const requestMs = performance.now() - requestAt;
+    // Let the aborted request settle before opening a stream on this session.
+    // The controller watchdog also bounds a stalled stream-credit wait.
+    let drainMs;
+    if (reuse && !verified) {
+      const drainAt = performance.now();
+      await operation;
+      await streamCancelled;
+      drainMs = performance.now() - drainAt;
+    }
+    const deadlineMet = verified && requestMs <= deadlineMs;
+    return { requestMs, verifiedBytes: deadlineMet ? size : 0, deadlineMet,
+      ...(!deadlineMet && { deadlineDiagnostics: { receivedBytes, firstByteMs, drainMs } }) };
+  } finally { clearTimeout(requestTimer); }
+}
+
+// One dedicated transport per sample or sequence. The Go fixture enforces
+// one session per fresh connection and bounds the number of accepted streams.
+async function webTransportSample({ url, certSha256, bytesLength, sha256, deadlineMs, readyTimeoutMs, rejectPin, objects }) {
+  if (typeof WebTransport !== "function") throw new Error("Chrome did not expose WebTransport in the fixture");
   const certificate = Uint8Array.from(certSha256.match(/../gu), byte => Number.parseInt(byte, 16));
   const readyAt = performance.now();
   const transport = new WebTransport(url, { allowPooling: false,
     serverCertificateHashes: [{ algorithm: "sha-256", value: certificate }] });
   const closed = transport.closed.catch(() => {});
-  let readyTimer, requestTimer;
+  let readyTimer;
   try {
     const ready = rejectPin ? transport.ready.then(() => true, () => false) : transport.ready;
     const connected = await Promise.race([ready, new Promise((_, reject) => {
@@ -442,47 +512,18 @@ async function webTransportSample({ url, certSha256, bytesLength, sha256, deadli
       if (connected) throw new Error("Chrome accepted the wrong WebTransport certificate hash");
       return true;
     }
-
-    const requestAt = performance.now();
-    let receivedBytes = 0, firstByteMs = null, ended = false;
-    const transfer = async () => {
-      const { readable, writable } = await transport.createBidirectionalStream();
-      const request = new Uint8Array(4);
-      new DataView(request.buffer).setUint32(0, bytesLength);
-      const writer = writable.getWriter();
-      await writer.write(request);
-      await writer.close();
-
-      const body = new Uint8Array(bytesLength);
-      const reader = readable.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (firstByteMs === null && value.byteLength > 0) firstByteMs = performance.now() - requestAt;
-        if (receivedBytes + value.byteLength > bytesLength) throw new Error("WebTransport returned extra object bytes");
-        body.set(value, receivedBytes);
-        receivedBytes += value.byteLength;
-      }
-      if (receivedBytes !== bytesLength) throw new Error("WebTransport returned an incomplete object before FIN");
-      ended = true;
-      if (await digestObject(body) !== sha256) throw new Error("WebTransport object does not match the independent SHA-256");
-      return true;
-    };
-    const expired = new Promise(resolve => {
-      requestTimer = setTimeout(() => {
-        // Once FIN arrives, finish the digest to detect corruption even when
-        // verification takes the sample past its deadline.
-        if (!ended) resolve(false);
-      }, Math.max(0, deadlineMs - (performance.now() - requestAt)));
-    });
-    const verified = await Promise.race([transfer(), expired]);
-    const requestMs = performance.now() - requestAt;
-    const deadlineMet = verified && requestMs <= deadlineMs;
-    return { readyMs, requestMs, verifiedBytes: deadlineMet ? bytesLength : 0, deadlineMet,
-      ...(!deadlineMet ? { deadlineDiagnostics: { receivedBytes, firstByteMs } } : {}) };
+    if (!objects) {
+      return { readyMs, ...await webTransportRequest(transport, { size: bytesLength, sha256, deadlineMs }, false) };
+    }
+    const requests = [];
+    try {
+      for (const object of objects) requests.push(await webTransportRequest(transport, { ...object, deadlineMs }, true));
+      return { readyMs, requests };
+    } catch (error) {
+      return { readyMs, requests, failure: error.message };
+    }
   } finally {
     clearTimeout(readyTimer);
-    clearTimeout(requestTimer);
     transport.close();
     await closed;
   }
@@ -506,6 +547,7 @@ const browserRuntime = `
   const rawChannelEvents = ${rawChannelEvents.toString()};
   const prepareRawDonor = ${prepareRawDonor.toString()};
   const prepareRawRecipient = ${prepareRawRecipient.toString()};
+  const webTransportRequest = ${webTransportRequest.toString()};
   window.sampleWebTransportBenchmark = ${webTransportSample.toString()};
 `;
 
@@ -623,6 +665,11 @@ export async function openBrowserObjectBenchmark({ executablePath, traceDrain = 
   }
 }
 
+function validateSequence(objects, deadlineMs) {
+  assert.equal(objects.length, 6, "A split transport sequence requires six requests");
+  for (const { size, sha256 } of objects) validateObject(size, sha256, deadlineMs);
+}
+
 export async function openSplitBrowserObjectBenchmark({ executablePath, signal = new AbortController().signal }) {
   assert.equal(process.platform, "linux", "Split browser object benchmark requires Linux network namespaces");
   signal.throwIfAborted();
@@ -681,13 +728,19 @@ export async function openSplitBrowserObjectBenchmark({ executablePath, signal =
         "Split WebTransport requires the expected private HTTPS donor endpoint");
       assert.match(endpoint.certSha256, /^[a-f0-9]{64}$/u);
       return serial(async () => {
+        let partial;
         try {
-          return await bounded(pages.audience.evaluate(args => window.sampleWebTransportBenchmark(args), {
+          const result = await bounded(pages.audience.evaluate(args => window.sampleWebTransportBenchmark(args), {
             ...endpoint, ...input, readyTimeoutMs,
-          }), readyTimeoutMs + (input.deadlineMs ?? 0) + 5_000, "Split browser WebTransport sample");
+          }), readyTimeoutMs + (input.deadlineMs ?? 0) * (input.objects?.length ?? 1) + 5_000, "Split browser WebTransport sample");
+          if (result.failure) {
+            partial = { readyMs: result.readyMs, requests: result.requests };
+            throw new Error(result.failure);
+          }
+          return result;
         } catch (cause) {
           const phase = input.rejectPin ? "webtransport-pin" : "webtransport";
-          throw Object.assign(new Error("Split browser WebTransport failed", { cause }), { phase });
+          throw Object.assign(new Error("Split browser WebTransport failed", { cause }), { phase, partial });
         }
       });
     }
@@ -703,6 +756,15 @@ export async function openSplitBrowserObjectBenchmark({ executablePath, signal =
       sampleWebTransport(endpoint, bytesLength, sha256, deadlineMs) {
         validateObject(bytesLength, sha256, deadlineMs);
         return webTransport(endpoint, { bytesLength, sha256, deadlineMs });
+      },
+      sampleSequence(objects, deadlineMs) {
+        validateSequence(objects, deadlineMs);
+        return serial(() => runSplitObjectSequence(pages, { objects, deadlineMs },
+          { addresses: peerAddresses, bounded, readyTimeoutMs }));
+      },
+      sampleWebTransportSequence(endpoint, objects, deadlineMs) {
+        validateSequence(objects, deadlineMs);
+        return webTransport(endpoint, { objects, deadlineMs });
       },
       verifyWebTransportPin(endpoint) {
         return webTransport(endpoint, { certSha256: wrongCertificateHash(endpoint.certSha256), rejectPin: true });

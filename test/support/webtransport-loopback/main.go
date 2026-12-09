@@ -38,6 +38,7 @@ const (
 	quicGoVersion       = "v0.66.0"
 	setupTimeout        = 10 * time.Second
 	sessionTimeout      = 35 * time.Second
+	peerReuseStreams    = 6
 	comparisonTimeout   = 90 * time.Second
 	comparisonStreams   = 32
 	shutdownTimeout     = 3 * time.Second
@@ -57,9 +58,12 @@ type connection struct {
 	used atomic.Bool
 }
 
-func run(origin string, originComparison, peerSeat bool) (runErr error) {
+func run(origin string, originComparison, peerSeat, reuse bool) (runErr error) {
 	if originComparison && peerSeat {
 		return errors.New("peer seat and HTTP/2 origin comparison are mutually exclusive")
+	}
+	if reuse && !peerSeat {
+		return errors.New("reusable sessions require the donor peer seat")
 	}
 	if err := checkOrigin(origin); err != nil {
 		return err
@@ -81,14 +85,20 @@ func run(origin string, originComparison, peerSeat bool) (runErr error) {
 	}
 	defer socket.Close()
 	timeout, maxStreams := sessionTimeout, 1
+	incomingStreams := int64(2) // Extended CONNECT and one object stream.
 	if originComparison {
 		timeout, maxStreams = comparisonTimeout, comparisonStreams
+	} else if reuse {
+		maxStreams = peerReuseStreams
+		// Allow the bounded sequence without depending on credit updates for
+		// earlier FINs or resets. serve still processes one request at a time.
+		incomingStreams = 1 + peerReuseStreams
 	}
 	settings := &quic.Config{
 		Versions:              []quic.Version{quic.Version1},
 		HandshakeIdleTimeout:  setupTimeout,
 		MaxIdleTimeout:        timeout,
-		MaxIncomingStreams:    2, // Extended CONNECT and one concurrent object stream.
+		MaxIncomingStreams:    incomingStreams,
 		MaxIncomingUniStreams: 8, // HTTP/3 and QPACK control streams.
 		Allow0RTT:             false,
 	}
@@ -141,15 +151,18 @@ func run(origin string, originComparison, peerSeat bool) (runErr error) {
 			return
 		}
 		defer conn.quic.CloseWithError(0, "")
-		serve(session, objects, timeout, maxStreams, originComparison)
+		serve(session, objects, timeout, maxStreams)
 	})
 	fingerprint := sha256.Sum256(cert.Certificate[0])
-	startup := map[string]string{
+	startup := map[string]any{
 		"url":                 "https://" + authority + "/object",
 		"certSha256":          hex.EncodeToString(fingerprint[:]),
 		"goVersion":           runtime.Version(),
 		"webTransportVersion": webTransportVersion,
 		"quicGoVersion":       quicGoVersion,
+	}
+	if reuse {
+		startup["maxReusedRequests"] = maxStreams
 	}
 	var httpsDone chan error
 	if originComparison {
@@ -276,7 +289,7 @@ func matchesUDPPath(local, remote net.Addr, localIP, remoteIP net.IP) bool {
 	return localUDP && remoteUDP && to.IP.Equal(localIP) && from.IP.Equal(remoteIP)
 }
 
-func serve(session *webtransport.Session, objects map[uint32][]byte, timeout time.Duration, maxStreams int, originComparison bool) {
+func serve(session *webtransport.Session, objects map[uint32][]byte, timeout time.Duration, maxStreams int) {
 	ctx, cancel := context.WithTimeout(session.Context(), timeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
@@ -291,9 +304,8 @@ func serve(session *webtransport.Session, objects map[uint32][]byte, timeout tim
 		if err := serveObject(stream, deadline, objects); err != nil {
 			stream.CancelRead(1)
 			stream.CancelWrite(1)
-			// The comparison reuses the session. A remote reset spends this
-			// stream slot and leaves the next scheduled request independent.
-			if originComparison && remoteStreamReset(err) {
+			// A remote reset spends this slot without ending a reusable session.
+			if maxStreams > 1 && remoteStreamReset(err) {
 				continue
 			}
 			_ = session.CloseWithError(1, "fixture request incomplete or invalid")
@@ -408,12 +420,13 @@ func makeCertificate(ip net.IP) (tls.Certificate, error) {
 func main() {
 	originComparison := flag.Bool("origin-comparison", false, "enable the HTTP/2 origin and bounded WebTransport reuse")
 	peerSeat := flag.Bool("peer-seat", false, "serve the isolated donor seat (192.0.2.1) for the audience seat (192.0.2.2)")
+	reuse := flag.Bool("reuse", false, "allow six sequential object requests in one donor peer-seat session")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: webtransport-loopback [--origin-comparison | --peer-seat] http://127.0.0.1:<fixture-port>")
+		fmt.Fprintln(os.Stderr, "usage: webtransport-loopback [--origin-comparison | --peer-seat [--reuse]] http://127.0.0.1:<fixture-port>")
 		os.Exit(1)
 	}
-	if err := run(flag.Arg(0), *originComparison, *peerSeat); err != nil {
+	if err := run(flag.Arg(0), *originComparison, *peerSeat, *reuse); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

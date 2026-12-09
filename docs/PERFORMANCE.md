@@ -219,6 +219,27 @@ path. The measurements cover fresh connections, one recipient per transfer
 and a private route within each Linux host.
 [Hosted runs and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48205050899)
 
+### Repeated object requests on one connection
+
+Use the same split fixture with `--reuse` and the pinned WebTransport helper,
+or dispatch the `reusedObjectTransport` workflow input. This compares
+RelaySwarm's WASM WebRTC PeerLink with WebTransport. Each trial sends the
+matching six-object sequence on one connection per arm. The 200,000 B,
+670,000 B and 6 MiB objects repeat once, with six trial pairs per delay phase.
+Each of the three size rotations occurs with both arm orders. Each hosted
+receipt covers 48 sessions and 288 object attempts over the four phases.
+
+The first request measures an established connection's initial object.
+Requests two through six use the same connection. The receiver starts each
+request after the preceding integrity check, with no deliberate pacing.
+On timeout, the existing PeerLink must finish its cancellation drain or the
+WebTransport request must cancel its stream before demand resumes. The
+receipt records the time spent waiting for that cleanup separately from the
+missed request's deadline. The link counters attest aggregate session
+traffic. The three-second deadline and verification rule apply to every
+object. The fixture measures serial synthetic requests with one recipient
+and shaped delay inside one Linux host.
+
 ### Chrome low-buffer threshold comparison
 
 Run `node scripts/bench-loopback-object.mjs --compare-chrome-drain --samples 30`
