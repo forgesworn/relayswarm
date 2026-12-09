@@ -246,6 +246,7 @@ const TRANSPORT_EVENTS = Object.freeze({
     "native-failed", "native-closed", "native-disconnected", "channel-close", "channel-error",
     "protocol", "send-error", "serve-error", "upload-queue", "upload-drain-timeout"],
 });
+const RANGE_TRANSPORT_CLOSES = new Set(["native-failed", "native-closed", "native-disconnected", "channel-close", "channel-error"]);
 const increment = (value) => Math.min(Number.MAX_SAFE_INTEGER, value + 1);
 const PEER_ELIGIBILITY_REASONS = Object.freeze([
   "no-budget", "aborted-before-eligibility", "no-have-no-wait", "no-have-wait",
@@ -3500,7 +3501,11 @@ class HlsSwarm {
       const run = (command, state) => {
         if (command.t === "request") {
           if (plan.bufferedMixed && !plan.peerCurrentValid()) { submit("tick", {}, at => transfer.tick(at)); return; }
-          const link = ids.get(command.peer), controller = new AbortController();
+          const link = ids.get(command.peer);
+          if (plan.bufferedMixed && (!eligible(link) || this.peerLeases.get(link) !== lease)) {
+            return finish(null, 'request-holder-current');
+          }
+          const controller = new AbortController();
           requests.set(command.peer, controller);
           const [from, to] = bytesOf(command.range), startedAt = now(), remainingMs = Math.max(1, deadline - startedAt);
           let report = null, reportedAt = -Infinity;
@@ -3528,7 +3533,22 @@ class HlsSwarm {
             slowestMs = Math.max(slowestMs, now() - startedAt);
             const peerCompletedAt = now();
             if (finished) return;
-            if (plan.bufferedMixed && (!eligible(link) || !plan.currentValid())) return finish(null, 'peer-physical-eligibility-current');
+            if (plan.bufferedMixed && !plan.currentValid()) return finish(null, 'peer-physical-eligibility-current');
+            if (plan.bufferedMixed && !eligible(link)) {
+              if (bytes !== null || report?.outcome !== 'closed' || !RANGE_TRANSPORT_CLOSES.has(report.closeReason)) {
+                return finish(null, 'peer-physical-eligibility-current');
+              }
+              // A transport close supplies no payload. Let the scheduler repair
+              // the uncovered pieces using the original recovery budget.
+              submit("failed", { source: command.peer }, at => transfer.failed(at, command.peer), state => {
+                if (!plan.revalidateAuthority() || !plan.currentValid() || !this.#rangesEnabled() ||
+                    worker && (this.transferWorker !== flowWorker || this.transferWorkerState !== 'ready')) {
+                  return finish(null, 'peer-failure-authority-current');
+                }
+                apply(state);
+              });
+              return;
+            }
             if (plan.bufferedMixed && bytes && (peerCompletedAt >= deadline || !plan.peerCurrentValid())) {
               this.multiHolder.unusedBytes += bytes.byteLength;
               submit("tick", {}, at => transfer.tick(at)); return;
