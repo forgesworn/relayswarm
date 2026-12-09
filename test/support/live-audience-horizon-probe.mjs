@@ -95,17 +95,21 @@ export function attributeFrameDropSegments(frameDropDiagnostics, acquisitionHori
     if (!point || typeof point !== "object") return point;
     const { mediaTime, presentationEpochMs, atEpochMs } = point;
     const candidates = new Map();
-    if (usable && inWindow(atEpochMs) && inWindow(presentationEpochMs) && presentationEpochMs <= atEpochMs && Number.isFinite(mediaTime)) {
+    if (usable && inWindow(atEpochMs) && inWindow(presentationEpochMs) && Number.isFinite(mediaTime)) {
+      const earlierEpochMs = Math.min(atEpochMs, presentationEpochMs);
       for (const row of rows) {
-        // The append must already have been observed at frame submission, even
-        // when the callback arrived later. Match only actually buffered video PTS.
-        if (row.atEpochMs >= presentationEpochMs || !row.ranges.some(([start, end]) => start <= mediaTime && mediaTime < end)) continue;
+        // Chrome can report submission after the callback's timestamp. Require
+        // the matching append before both, and retain any competing identity
+        // through submission so a late overlap cannot qualify an older match.
+        if (row.atEpochMs > presentationEpochMs || !row.ranges.some(([start, end]) => start <= mediaTime && mediaTime < end)) continue;
         const { level, sequence, cc } = row;
-        candidates.set(`${level}/${sequence}/${cc}`, { level, sequence, cc });
+        const key = `${level}/${sequence}/${cc}`;
+        if (row.atEpochMs < earlierEpochMs) candidates.set(key, { level, sequence, cc });
+        else if (!candidates.has(key)) candidates.set(key, null);
       }
     }
-    return { ...point, fragment: candidates.size === 1 ? candidates.values().next().value : null,
-      fragmentAttribution: candidates.size === 1 ? "unique" : candidates.size > 1 ? "ambiguous" : "unavailable" };
+    const fragment = candidates.size === 1 ? candidates.values().next().value : null;
+    return { ...point, fragment, fragmentAttribution: fragment ? "unique" : candidates.size > 1 ? "ambiguous" : "unavailable" };
   }
   return { ...frameDropDiagnostics, brackets: frameDropDiagnostics.brackets.map(bracket => ({ ...bracket,
     before: attribute(bracket.before), after: attribute(bracket.after) })) };

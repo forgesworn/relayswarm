@@ -474,10 +474,11 @@ test("drop diagnostic endpoints resolve only unique video PTS available at frame
     [[3.75, 4.25]], [[3.8, 4.25]], [[4.25, 5]], [[4.9, 5.3]],
   ]);
   const frameDropDiagnostics = { samples: 90, unbracketedTerminalDelta: 1, brackets: [
-    { before: presentedFrame(4.23, 1049), after: presentedFrame(4.25, 1055), readyState: 4 },
+    { before: presentedFrame(4.23, 1049, 1048.7), after: presentedFrame(4.25, 1055), readyState: 4 },
     { before: presentedFrame(4.93, 1074, 1077), after: presentedFrame(4.95, 1079) },
     { before: { atEpochMs: 1010 }, after: presentedFrame(3.6, 1059) },
     { before: presentedFrame(4.25, 1050, 1053), after: presentedFrame(4.75, 1099, 1101) },
+    { before: presentedFrame(4.93, 1077, 1074), after: presentedFrame(5.01, 1077, 1074) },
   ] };
   const result = attributeFrameDropSegments(frameDropDiagnostics, horizon);
   const endpoint = point => [point.fragment, point.fragmentAttribution];
@@ -487,6 +488,7 @@ test("drop diagnostic endpoints resolve only unique video PTS available at frame
     [[uhdIdentity, "unique"], [null, "ambiguous"]],
     [[null, "unavailable"], [null, "unavailable"]],
     [[null, "unavailable"], [null, "unavailable"]],
+    [[null, "ambiguous"], [null, "unavailable"]],
   ]);
   assert.equal(result.samples, 90);
   assert.equal(result.unbracketedTerminalDelta, 1);

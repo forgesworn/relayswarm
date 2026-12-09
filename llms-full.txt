@@ -4036,6 +4036,47 @@ and same-media gates failed. The frame counter receipts identify the
 affected viewers and window, with per-drop timing unmeasured.
 [Hosted playback and calibration receipts](https://github.com/forgesworn/relayswarm/actions/runs/48358856304/artifacts/16314636244)
 
+### Timing frame drops during adaptive playback
+
+The hosted diagnostic on `e96df5f` repeated the four packager and delivery
+arms on Chrome 159.0.8154.58 with a calibrated 10 Mbit/s donor cap and
+eight-second live targets. It used the same Sapflow source `4518a19`
+and binary digests as the previous comparison, with stock Ubuntu FFmpeg
+6.1.1 as the reference. All 32 viewer windows completed with zero stalls
+or fatal errors. Twelve windows registered 160 in-window drops, nine on
+Sapflow and 151 on stock FFmpeg. The strict playback gate failed.
+
+The receipts preserve 39 drop-counter increases between adjacent
+presented frames. Both frames were UHD in every bracket, with 5.33–7.95 s
+buffered at the later sample. Thirty increases followed the two-second
+sustained UHD marker. Chrome reported frame submission 0.1–50.3 ms
+later than the callback timestamp for 42 of the 78 endpoints.
+The offline replay requires the matching video append before both times
+and checks for competing fragment identities through submission. Both
+frames in each of the 39 brackets resolved to the same buffered fragment.
+The brackets identify adjacent presented frames and leave the dropped
+frames' timestamps and cause unresolved.
+
+One stock FFmpeg unbounded RelaySwarm audience accounted for 137 drops
+while its segment requests stayed at UHD after the first upshift. Its
+16 retained brackets ended 15.08 s after the first UHD frame. The other
+121 drops followed that sample before the cutoff, within the last
+12.48 s of the room. The per-viewer cap left those increases without
+individual timing. Late segment requests began with about 5.94 s
+already buffered and there were zero emergency ABR aborts. No viewer
+had additional drops in the uncertain interval after its final in-window
+sample.
+
+The bounded Sapflow audience fetched 7.64% and 6.85% fewer bytes from
+origin for matched media than its respective plain HLS audiences. The
+bounded rooms fetched 6,766,592 B and 5,177,344 B fewer than their
+unbounded RelaySwarm rooms for both matched and whole-room bytes.
+Stock FFmpeg saw one comparable whole-room reduction of 7,061,504 B.
+Its other pair accepted different audience media and the bounded room
+fetched 835,584 B more from origin. The full comparison failed the
+playback, same-media and origin-improvement gates.
+[Hosted frame diagnostics and playback receipts](https://github.com/forgesworn/relayswarm/actions/runs/48364789243/artifacts/16316610730)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
