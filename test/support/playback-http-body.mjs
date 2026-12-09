@@ -7,7 +7,7 @@ export async function measureHttp(context, page, origin, pacing, getHeldPath, ob
   const client = await context.newCDPSession(page);
   const loads = new Map();
   const appliedRules = new Map();
-  let pacingRule, attributable = true;
+  let pacingRule, attributable = true, rangesAttributable = true;
   const afterWindow = (load, timestamp) => windowEnd && load.requestEpochMs + (timestamp - load.timestamp) * 1000 > windowEnd();
   if (pacing) client.on("Network.requestWillBeSentExtraInfo", ({ requestId, appliedNetworkConditionsId }) => {
     if (appliedNetworkConditionsId) appliedRules.set(requestId, appliedNetworkConditionsId);
@@ -18,7 +18,7 @@ export async function measureHttp(context, page, origin, pacing, getHeldPath, ob
       const url = new URL(request.url), id = objectIdsByPath.get(url.pathname);
       if (redirectResponse || request.method !== "GET" || id === undefined || url.search || url.hash) attributable = false;
       loads.set(requestId, { path: url.pathname, id, timestamp, requestEpochMs: wallTime * 1000,
-        responseEpochMs: null, byteOffset: null, bodyBytes: 0, complete: false, failed: false });
+        responseEpochMs: null, status: null, range: null, byteOffset: null, bodyBytes: 0, complete: false, failed: false });
     }
   });
   client.on("Network.requestServedFromCache", ({ requestId }) => {
@@ -28,14 +28,18 @@ export async function measureHttp(context, page, origin, pacing, getHeldPath, ob
     const load = loads.get(requestId);
     if (!load || afterWindow(load, timestamp)) return;
     if (response.fromDiskCache || response.fromServiceWorker || response.fromPrefetchCache) attributable = false;
+    if (load.responseEpochMs !== null) rangesAttributable = false;
     const responseMs = (timestamp - load.timestamp) * 1000;
     load.responseEpochMs = load.requestEpochMs + responseMs;
+    load.status = response.status;
     if (pacing) load.responseMs = responseMs;
     if (response.status === 200) load.byteOffset = 0;
     if (response.status === 206) {
       const range = response.headers["Content-Range"] ?? response.headers["content-range"];
       const start = /^bytes (\d+)-/u.exec(range)?.[1];
       if (start !== undefined) load.byteOffset = Number(start);
+      load.range = parseContentRange(response.headers);
+      if (!load.range) rangesAttributable = false;
     }
   });
   client.on("Network.dataReceived", ({ requestId, dataLength, timestamp }) => {
@@ -67,7 +71,7 @@ export async function measureHttp(context, page, origin, pacing, getHeldPath, ob
     assert.ok(ruleIds.length === 1 && ruleIds[0], "Chrome did not report a single media pacing rule.");
     [pacingRule] = ruleIds;
   }
-  return (startEpochMs, includeObjects = false) => {
+  return (startEpochMs, includeObjects = false, { ranges = false } = {}) => {
     const rangesByPath = new Map();
     const objects = includeObjects && attributable ? new Map() : null;
     let firstOriginRequestMs = null, firstOriginResponseMs = null;
@@ -124,12 +128,42 @@ export async function measureHttp(context, page, origin, pacing, getHeldPath, ob
     const result = { originBodyBytes, originIncompleteBytes, originOverlappingBodyBytes, originUnlocatedBodyBytes, originRequests: loads.size,
       originIncompleteRequests, originFailedRequests, firstOriginRequestMs, firstOriginResponseMs };
     if (includeObjects) result.matchedMedia = { http: objects ? [...objects.values()] : null };
+    if (ranges) result.httpRanges = attributable && rangesAttributable ? physicalRanges(loads.values()) : null;
     if (pacing) {
       const otherRuleRequests = [...appliedRules].filter(([requestId, rule]) => !loads.has(requestId) || rule !== pacingRule).length;
       result.originMediaPacing = { pacedBodyRequests, missingRuleRequests, otherRuleRequests, largestCompleted, witness };
     }
     return result;
   };
+}
+
+function parseContentRange(headers) {
+  const entries = Object.entries(headers);
+  const fields = entries.filter(([name]) => name.toLowerCase() === "content-range");
+  if (fields.length !== 1 || entries.some(([name, value]) => name.toLowerCase() === "content-type" &&
+      /^[ \t]*multipart\/byteranges(?:[ \t]*;|[ \t]*$)/iu.test(value))) return null;
+  const value = fields[0][1];
+  if (typeof value !== "string" || /[\r\n]/u.test(value)) return null;
+  const match = /^[ \t]*bytes (\d+)-(\d+)\/(\d+)[ \t]*$/iu.exec(value);
+  if (!match) return null;
+  const [start, last, objectBytes] = match.slice(1).map(Number);
+  return [start, last, objectBytes].every(Number.isSafeInteger) && start <= last && last < objectBytes
+    ? { start, end: last + 1, objectBytes } : null;
+}
+
+function physicalRanges(loads) {
+  const result = [], pathsById = new Map(), idsByPath = new Map();
+  for (const { id, path, status, range, bodyBytes, requestEpochMs, responseEpochMs, complete, failed } of loads) {
+    if (!Number.isSafeInteger(id) || id < 0 || (pathsById.get(id) ?? path) !== path || (idsByPath.get(path) ?? id) !== id ||
+        !Number.isSafeInteger(bodyBytes) || bodyBytes < 0 || !Number.isFinite(requestEpochMs) || (complete && failed) ||
+        (status !== null && (!Number.isInteger(status) || status < 100 || status > 599 ||
+          !Number.isFinite(responseEpochMs) || responseEpochMs < requestEpochMs))) return null;
+    pathsById.set(id, path);
+    idsByPath.set(path, id);
+    const { start = null, end = null, objectBytes = null } = range ?? {};
+    result.push({ id, status, start, end, objectBytes, bodyBytes, requestEpochMs, responseEpochMs, complete, failed });
+  }
+  return result;
 }
 
 function hasPacingWitness({ bodyBytes, firstChunkBytes, responseMs, firstDataMs, completeMs }, { latencyMs, downloadBytesPerSecond }) {

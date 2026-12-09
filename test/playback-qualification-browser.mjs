@@ -23,6 +23,7 @@ import {
   evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
 } from "./playback-qualification-report.mjs";
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
+import { inspectAdaptivePeerRepair } from "./sapflow-adaptive-repair-report.mjs";
 import { attributeFrameDropSegments, installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { startPlaybackHostCpu } from "./support/playback-host-cpu.mjs";
@@ -64,6 +65,7 @@ const { values } = parseArgs({ options: {
   "adaptive-packager-fixture": { type: "string" },
   "adaptive-packager": { type: "string" },
   "adaptive-measured-probe": { type: "string" },
+  "adaptive-peer-repair": { type: "string" },
   "adaptive-startup-probe": { type: "string" },
   "live-audience-horizon": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
@@ -112,6 +114,9 @@ const decoderThreadTrial = decoderThreadsArg !== undefined;
 const startupProbe = values["adaptive-startup-probe"];
 const startupProbeTrial = startupProbe !== undefined;
 const singleAdaptiveOriginTrial = decoderThreadTrial || startupProbeTrial;
+const peerRepair = values["adaptive-peer-repair"];
+const peerRepairTrial = peerRepair !== undefined;
+const PEER_REPAIR_SEQUENCE = 15;
 assert.ok(!decoderThreadTrial || /^(?:auto|[1-9]|1[0-6])$/u.test(decoderThreadsArg),
   "--software-decoder-threads expects auto or an integer from 1 to 16.");
 assert.ok(!startupProbeTrial || ["stock", "measured"].includes(startupProbe),
@@ -127,13 +132,17 @@ assert.ok(!decoderThreadTrial || (adaptiveFrameDiagnostics && equalPeerEgress &&
   "A software decoder thread trial requires one calibrated adaptive origin room with frame-drop diagnostics.");
 assert.ok(!startupProbeTrial || (adaptiveFrameDiagnostics && equalPeerEgress && repeats === 1 && measuredAdaptiveProbe === undefined),
   "An adaptive startup probe trial requires one calibrated adaptive origin room with frame-drop diagnostics.");
-assert.ok(!adaptiveDelivery || (equalPeerEgress && (singleAdaptiveOriginTrial || repeats === 2) && !sustained && !startupDiagnostics),
+assert.ok(!peerRepairTrial || (["control", "refuse"].includes(peerRepair) && adaptiveDelivery && equalPeerEgress && repeats === 1 &&
+  measuredAdaptiveProbe === "bounded" && !singleAdaptiveOriginTrial),
+  "An adaptive peer repair trial requires one calibrated bounded RelaySwarm room and control or refuse.");
+assert.ok(!adaptiveDelivery || (equalPeerEgress && (singleAdaptiveOriginTrial || peerRepairTrial || repeats === 2) && !sustained && !startupDiagnostics),
   "Adaptive packager delivery requires two calibrated 30-second engine pairs.");
 assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on", "bounded"].includes(measuredAdaptiveProbe),
   "An adaptive measured probe setting requires the calibrated adaptive delivery comparison.");
 const liveBaselineSeconds = 8;
 const engineDelaySeconds = adaptiveDelivery ? 0 : 3;
-const comparisonEngines = singleAdaptiveOriginTrial ? ["origin"] : sustained || adaptiveDelivery ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
+const comparisonEngines = singleAdaptiveOriginTrial ? ["origin"] : peerRepairTrial ? ["relayswarm"] :
+  sustained || adaptiveDelivery ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
 assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison].filter(Boolean).length <= 1, "Select one live measurement.");
 assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
 assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats <= SUSTAINED_LIVE_MAX_REPEATS && !startupDiagnostics),
@@ -489,6 +498,17 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     const other = role === "donor" ? "audience" : "donor";
     await page.addInitScript(installPeerPath, { localAddress: addresses[role], remoteAddress: addresses[other], sustained });
   }
+  if (comparison?.repairTarget && role === "donor") {
+    await page.addInitScript(({ id, key, size, refuse }) => {
+      let witness = null;
+      globalThis.playbackQualificationRefusePeerRange = (objectKey, range, heldSize) => {
+        if (witness || objectKey !== key || heldSize !== size || range?.start !== 0 || range.end !== 1) return false;
+        witness = { id, range: [range.start, range.end], atEpochMs: performance.timeOrigin + performance.now(), refused: refuse };
+        return refuse;
+      };
+      window.playbackQualificationRepairWitness = () => witness;
+    }, comparison.repairTarget);
+  }
   page.setDefaultTimeout(startupTimeoutMs);
   viewer.pageErrors = [];
   page.on("pageerror", error => {
@@ -612,6 +632,7 @@ async function captureViewer(viewer) {
       ...(traceAdaptiveProbe && { adaptiveProbeConfigured: metrics?.config.qualificationAdaptiveProbe ?? null,
         adaptivePeerWindowConfigured: metrics?.config.qualificationAdaptivePeerWindow ?? null,
         ...(metrics?.mode === "peer-first" && { swarmTrace: current?.trace ?? null }) }),
+      ...(window.playbackQualificationRepairWitness && { peerRepairWitness: window.playbackQualificationRepairWitness() }),
       peerTimeline: metrics?.mode === "peer-first" ? {
         transport: metrics.transportDiagnostics,
         eligibility: metrics.peerEligibilityDiagnostics,
@@ -740,7 +761,7 @@ async function closeViewer(viewer, failures) {
   }
 }
 
-async function captureRoomHttp(viewers, fixture, { cutoffEpochMs } = {}) {
+async function captureRoomHttp(viewers, fixture, { cutoffEpochMs, ranges } = {}) {
   const capture = (viewer, withFragments) => viewer.page?.evaluate(include => {
     const player = window.relaySwarmDemo?.report()?.player;
     if (!player) return null;
@@ -750,7 +771,8 @@ async function captureRoomHttp(viewers, fixture, { cutoffEpochMs } = {}) {
   // Bracket the synchronous CDP sample with the same document. Live callbacks
   // and HTTP bytes are projected to the same cutoff independently.
   const before = await Promise.all(viewers.map(viewer => capture(viewer, true)));
-  const room = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role, ...viewer.http(undefined, true) })) };
+  const room = { captureEpochMs: Date.now(), viewers: viewers.map(viewer => ({ role: viewer.role,
+    ...viewer.http(undefined, true, { ranges: ranges && viewer.role === "audience" }) })) };
   const after = await Promise.all(viewers.map(viewer => capture(viewer, false)));
   for (const [index, viewer] of room.viewers.entries()) {
     const accepted = projectAcceptedMedia(before[index], after[index], fixture, { cutoffEpochMs });
@@ -847,6 +869,13 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       ...(tracker && { qualificationTrackerOrigin: new URL(tracker.url).origin }) });
     if (comparison) {
       profile.comparison = { ...comparison, tracker: tracker?.url, unexpected: [] };
+    }
+    if (peerRepairTrial) {
+      const id = fixture.media.objects.findIndex(([level, sequence]) => level === 1 && sequence === PEER_REPAIR_SEQUENCE);
+      const path = [...fixture.objectIdsByPath].find(([, object]) => object === id)?.[0];
+      assert.ok(path, "Missing the preselected UHD peer repair object.");
+      const key = createHash("sha256").update(`${server.publisher.swarmId}\n${path}`).digest("hex");
+      profile.comparison.repairTarget = { id, key, size: fixture.media.objects[id][2], refuse: peerRepair === "refuse" };
     }
     if (comparison?.peerEgress) {
       // The browser CDP readback requires the explicit automation switch in both arms.
@@ -949,7 +978,8 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       }
     }
     if (viewers.every(viewer => viewer.http)) {
-      const capture = async () => { row.roomHttp = await captureRoomHttp(viewers, fixture, { cutoffEpochMs: row.cutoffEpochMs }); };
+      const capture = async () => { row.roomHttp = await captureRoomHttp(viewers, fixture,
+        { cutoffEpochMs: row.cutoffEpochMs, ranges: peerRepairTrial }); };
       if (peerRoom) {
         const [outcome] = await comparison.peerEgress.settle([capture], 3000);
         if (outcome.status === "rejected") row.failures.push("Room media evidence: " + outcome.reason.message);
@@ -999,12 +1029,39 @@ function summarizeSingleAdaptiveOriginTrial({ environment, plan, trials, failure
   return { execution: { ok, expectedArms: 1, completeArms: Number(ok), issues } };
 }
 
+function summarizeAdaptivePeerRepair({ environment, plan, media, trials, failures }) {
+  const issues = [...failures];
+  const [row] = trials;
+  let arm, range;
+  if (trials.length !== 1 || row.trial !== 1 || row.engine !== "relayswarm" || row.delaySeconds !== 0) {
+    issues.push("Expected one bounded RelaySwarm room with the fixed 8s/8s target profile.");
+  } else {
+    issues.push(...row.failures);
+    arm = readLivePlaybackArm(row, plan.observationMs, issues, "1/relayswarm");
+    if (!arm?.publication.keptPace || Object.values(arm.viewers).some(viewer =>
+      viewer.quality === "incomplete" || viewer.targetStatus === "incomplete" || viewer.visibleThroughout === null || viewer.lag === null)) {
+      issues.push("Incomplete adaptive playback evidence.");
+    }
+    if (!readPeerEgress(row)?.scopedTraffic) issues.push("Incomplete calibrated peer transport evidence.");
+    if (!row.viewers.every(({ role }) => row.egress?.browserSha256?.[role] === environment.chromeSha256)) {
+      issues.push("A Chromium runtime did not match the pinned executable.");
+    }
+    range = inspectAdaptivePeerRepair(row, media, { refuse: peerRepair === "refuse" });
+  }
+  const ok = issues.length === 0;
+  const strictPlayback = ok && Object.values(arm.viewers).every(viewer =>
+    viewer.quality === "pass" && viewer.targetStatus === "pass" && viewer.visibleThroughout);
+  return { execution: { ok, expectedArms: 1, completeArms: Number(ok), issues },
+    repairOutcome: { ok: strictPlayback && range?.ok === true, strictPlayback, range: range ?? null, playback: arm?.viewers ?? null } };
+}
+
 const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualification",
   receiptBase.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
 const liveRun = liveEngineComparison ? {
   name: "live-engine-comparison", directory: runDirectory, output: join(runDirectory, "live-engine-comparison.json"),
   receipt: { ...receiptBase, v: 1, kind: decoderThreadTrial ? "relayswarm-software-decoder-thread-trial"
-    : startupProbeTrial ? "relayswarm-adaptive-startup-probe-trial" : "relayswarm-live-engine-comparison",
+    : startupProbeTrial ? "relayswarm-adaptive-startup-probe-trial" : peerRepairTrial ? "relayswarm-adaptive-peer-repair-trial"
+    : "relayswarm-live-engine-comparison",
     environment: { ...receiptBase.environment,
       topology: equalPeerEgress ? "separate owned Linux network namespaces, all outbound donor peer-link packets shaped at 10 Mbit/s, loopback HTTP and signalling"
         : "same host, loopback HTTP and signalling, no configured STUN or TURN",
@@ -1020,6 +1077,7 @@ const liveRun = liveEngineComparison ? {
         warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 }),
       ...(measuredAdaptiveProbe !== undefined && { measuredAdaptiveProbe }),
       ...(startupProbeTrial && { startupProbe }),
+      ...(peerRepairTrial && { peerRepair, peerRepairSequence: PEER_REPAIR_SEQUENCE }),
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + engineDelaySeconds },
       upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 },
         ...(!sustained && !adaptiveDelivery && { novage: { version: "4.0.0", donorRate: "uncapped" } }) } },
@@ -1176,6 +1234,7 @@ try {
   for (const run of runs) {
     run.receipt.finishedAt = finishedAt;
     run.receipt.summary = singleAdaptiveOriginTrial ? summarizeSingleAdaptiveOriginTrial(run.receipt) :
+      peerRepairTrial ? summarizeAdaptivePeerRepair(run.receipt) :
       liveEngineComparison ? summarizeLiveEngineComparison(run.receipt) :
       liveAudienceHorizon ? summarizeLiveAudienceHorizon(run.receipt) :
       liveAudienceDelay ? summarizeLiveAudienceDelay(run.receipt) : summarizePlaybackQualification(run.receipt);
@@ -1186,10 +1245,12 @@ try {
   }
 }
 for (const { output, receipt } of runs) {
-  const { execution, pairedGates, comparison, sustainedOutcome, adaptiveDeliveryOutcome } = receipt.summary;
-  console.log(JSON.stringify({ receipt: output, execution, pairedGates, sustainedOutcome, adaptiveDeliveryOutcome, ...(liveEngineComparison ? {} : { comparison }) }, null, 2));
+  const { execution, pairedGates, comparison, sustainedOutcome, adaptiveDeliveryOutcome, repairOutcome } = receipt.summary;
+  console.log(JSON.stringify({ receipt: output, execution, pairedGates, sustainedOutcome, adaptiveDeliveryOutcome, repairOutcome,
+    ...(liveEngineComparison ? {} : { comparison }) }, null, 2));
 }
-const measured = runs.every(({ receipt: { summary } }) => liveEngineComparison || liveAudienceHorizon ? summary.execution.ok : liveAudienceDelay
+const measured = runs.every(({ receipt: { summary } }) => peerRepairTrial ? summary.repairOutcome.ok :
+  liveEngineComparison || liveAudienceHorizon ? summary.execution.ok : liveAudienceDelay
   ? summary.execution.ok && ["pass", "fail"].includes(summary.comparison.matchedMedia.status)
   : summary.pairedGates?.ok ?? summary.execution.ok);
 process.exitCode = measured ? 0 : 1;

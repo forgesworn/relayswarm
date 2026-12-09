@@ -4342,6 +4342,8 @@ class HlsSwarm {
         this.#refuseUpload('admission'); link.close('admission'); return null;
       }
       if (!current()) return null;
+      if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+          globalThis.playbackQualificationRefusePeerRange?.(key, range, reservation.size) === true) return null;
       this.uploadQuotaBytes += reservation.charge; quota = true;
       if (this.options.reserveUploadBytes) {
         try { hostAccepted = await boundedOperation(operationSignal => this.options.reserveUploadBytes(reservation.charge, { signal: operationSignal }), signal, this.options.admissionTimeoutMs) === true; }
