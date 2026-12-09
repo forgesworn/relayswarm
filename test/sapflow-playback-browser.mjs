@@ -16,6 +16,7 @@ import { parseHlsMaster, parseHlsMedia } from "../src/hls-media-catalogue.mjs";
 import { compareMatchedMedia, projectAcceptedMedia } from "./playback-qualification-media.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { measureHttp } from "./support/playback-http-body.mjs";
+import { playbackNativeTraceMarker, startPlaybackNativeMediaTrace } from "./support/playback-native-media-trace.mjs";
 
 const senderOutageMs = 3900;
 const donorUploadLimit = 1_250_000;
@@ -31,9 +32,11 @@ const { values } = parseArgs({ options: {
   "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" }, "origin-startup-pages": { type: "string" },
   sustained: { type: "boolean" }, "transmux-worker": { type: "string" },
   "browser-processes": { type: "string" }, "uhd-measured-probe": { type: "string" }, "input-sha256": { type: "string" },
-  "uhd-start-boundary": { type: "string" },
+  "uhd-start-boundary": { type: "string" }, "uhd-native-trace": { type: "boolean" },
 } });
 const startBoundary = values["uhd-start-boundary"];
+const nativeTrace = values["uhd-native-trace"];
+assert.ok(!nativeTrace || startBoundary !== undefined, "--uhd-native-trace requires --uhd-start-boundary");
 assert.ok(startBoundary === undefined || values["uhd-measured-probe"] === undefined,
   "Compare the UHD start boundary and the measured probe in separate trials");
 assert.ok(startBoundary === undefined || ["off", "on"].includes(startBoundary), "--uhd-start-boundary must be off or on");
@@ -312,7 +315,7 @@ function mirror(readPublication, directory, checkProcesses) {
   };
 }
 
-function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBuffer, startOnSegmentBoundary }) {
+function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBuffer, startOnSegmentBoundary, nativeTraceMarker }) {
   let activeFragment;
   const bufferedEnd = new Map();
   const bufferedVideo = new Map();
@@ -373,7 +376,8 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBu
   };
   window.addEventListener("click", event => {
     if (!event.target.closest("#start")) return;
-    const video = document.querySelector("video"), start = performance.now();
+    const video = document.querySelector("video");
+    const start = nativeTraceMarker ? performance.mark(nativeTraceMarker).startTime : performance.now();
     const probe = { start: performance.timeOrigin + start, firstFrameMs: null, firstMediaTime: null, lastFrameAt: null, lastMediaTime: null,
       presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {}, irregularFrames: [], omittedIrregularFrames: 0 };
     const dropWitness = window.createPlaybackFrameDrops(video, probe.start);
@@ -531,7 +535,8 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
   await page.addInitScript(installPlaybackFrameDrops);
   const startOnSegmentBoundary = startBoundary === undefined ? undefined : startBoundary === "on" && role === "audience";
   await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained || Boolean(uhd), measureStartup,
-    transmuxWorker, forwardBuffer: uhd?.forwardBufferSeconds[role], startOnSegmentBoundary });
+    transmuxWorker, forwardBuffer: uhd?.forwardBufferSeconds[role], startOnSegmentBoundary,
+    nativeTraceMarker: nativeTrace ? playbackNativeTraceMarker(role) : undefined });
   const url = new URL(demo.base), responses = {}, errors = [];
   const pacing = uhd && role === "audience" ? uhd.audienceOriginPacing : null;
   const observeHttp = await measureHttp(context, page, url.origin, pacing, () => null, publication.objectIdsByPath, windowEnd);
@@ -713,6 +718,7 @@ try {
   }
   const armed = await waitForSegments(uhd?.prerollSegments ?? 17);
   if (uhd) assert.equal(armed.segments, uhd.prerollSegments, "The room missed its fixed publication preroll");
+  const finishNativeTrace = nativeTrace ? await startPlaybackNativeMediaTrace(browsers[0].browser) : undefined;
   const start = epoch() + 1500;
   cutoffEpochMs = start + observationMs;
   if (uhd) Object.assign(receipt.uhdMeasuredProbe, { startEpochMs: start, cutoffEpochMs, armedSequence: armed.lastSequence });
@@ -756,6 +762,7 @@ try {
   receipt.liveSequenceEnd = publication.state().lastSequence;
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
     viewers: await Promise.all(room.viewers.map(entry => uhd ? entry.sample().catch(error => ({ role: entry.role, sampleFailure: error.message })) : entry.sample())) })));
+  if (finishNativeTrace) receipt.nativeMediaTrace = await finishNativeTrace();
   receipt.media = { columns: ["level", "sequence", "bytes", "sha256", "path", "discontinuity"], objects: publication.media.objects.slice() };
   if (uhd) receipt.media.publications = publication.publications.filter(row => row.publishedEpochMs <= cutoffEpochMs);
   if (packetProbe) await bindFirstVideoPackets(receipt, directory, packetProbe, sourceKeyframes);
