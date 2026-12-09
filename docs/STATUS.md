@@ -651,6 +651,33 @@ The overall zero-drop gate still failed across the matched rooms.
 
 [Hosted full-window diagnostics and playback receipts](https://github.com/forgesworn/relayswarm/actions/runs/48370321987/artifacts/16320066455)
 
+### Chrome software-decoder thread comparison
+
+At `493636c`, two reversed 30-second plain-HLS pairs per packager
+compared Chrome's automatic threading with `--video-threads=1` in both
+viewers. The pinned Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1
+packaged the same compressed 720p and UHD input. Headless Chrome
+159.0.8154.58 on Linux x64 reported its software `FFmpegVideoDecoder`
+in every viewer. Both isolated browser processes confirmed their launch
+setting. Within each pair, each role accepted and appended the same
+objects, including 17 UHD segments, and whole-room HTTP body bytes were
+identical.
+
+| Packager | Automatic threads, drops by repeat | One configured thread, drops by repeat |
+|----------|-----------------------------------:|---------------------------------------:|
+| Sapflow | 2, 0 | 0, 1 |
+| Stock FFmpeg | 2, 0 | 0, 1 |
+
+All 16 viewer windows had zero stalls and fatal errors and showed UHD
+for 92.0–92.4% of the fixed window. The six drops were bracketed within
+about 100 ms of the first UHD frame. One was on the final 720p segment and
+five were on the first UHD segment, with 5.90–8.02 s of forward media
+buffer at the brackets. Both settings averaged about 30 compositor
+submissions per second over the final sampled intervals. The zero-drop gate
+failed under each thread setting. The earlier sustained 20 fps interval
+remains unexplained.
+[Hosted decoder-thread comparison and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48379813211/artifacts/16323603286)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
