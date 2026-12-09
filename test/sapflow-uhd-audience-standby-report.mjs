@@ -17,19 +17,22 @@ function tracePlayback(traces, donor, standby, cutoff) {
       trace.browserPid !== donor.browserPid || trace.browserPid !== standby.browserPid) return null;
   const events = trace.events;
   const marker = role => events.filter(([name]) => name === playbackNativeTraceMarker(role));
-  const [donorMark] = marker('donor'), [standbyMark] = marker('standby');
-  if (marker('donor').length !== 1 || marker('standby').length !== 1 || marker('audience').length !== 0 ||
+  const donorMarks = marker('donor'), standbyMarks = marker('standby');
+  const [donorMark] = donorMarks, [standbyMark] = standbyMarks;
+  if (donorMarks.length !== 1 || standbyMarks.length !== 1 || marker('audience').length !== 0 ||
       donorMark[1] === standbyMark[1] || !inRange((standbyMark[3] - donorMark[3]) / 1000 - (standby.tick - donor.start), -5, 5)) return null;
   const within = (time, start) => inRange((time - start) / 1000, 0, cutoff - donor.start);
   const mediaEvent = name => ['VideoRendererImpl::Render', 'VideoFrameCompositor::SetCurrentFrame', 'VideoFramesDropped'].includes(name);
   const active = events.filter(([name, pid, , time]) => pid === donorMark[1] && within(time, donorMark[3]) && mediaEvent(name));
   const standbyMedia = events.some(([name, pid]) => pid === standbyMark[1] && mediaEvent(name));
   const renderCalls = active.filter(([name]) => name === 'VideoRendererImpl::Render').length;
+  const firstCompositor = active.find(([name]) => name === 'VideoFrameCompositor::SetCurrentFrame');
   const drops = active.filter(([name]) => name === 'VideoFramesDropped').map(([, , , time, data]) =>
     ({ ms: (time - donorMark[3]) / 1000, count: data?.count }));
-  if (standbyMedia || renderCalls < 500 || !active.some(([name]) => name === 'VideoFrameCompositor::SetCurrentFrame') ||
+  if (standbyMedia || renderCalls < 500 || !firstCompositor ||
       !drops.every(({ count }) => Number.isSafeInteger(count) && count > 0)) return null;
-  return { renderCalls, total: drops.reduce((sum, row) => sum + row.count, 0), drops };
+  return { renderCalls, firstCompositorMs: (firstCompositor[3] - donorMark[3]) / 1000,
+    total: drops.reduce((sum, row) => sum + row.count, 0), drops };
 }
 
 function inspect(receipt, [packager, setting]) {
@@ -83,7 +86,8 @@ function inspect(receipt, [packager, setting]) {
   return { packager, setting, identity, exposure, strictPlayback, source, pins, openingSha256: first?.sha256, position,
     bodySha256: object[3], bodyBytes: object[2], ...(fetch && { requestMs, dataMs: requestMs + body?.firstDataMs,
       completeMs: requestMs + body?.completeMs }), native, domDrops: donor.droppedVideoFrames, stalls: donor.stallEvents,
-    startupMs: donor.firstFrameMs, failure: receipt.failure };
+    startupMs: donor.firstFrameMs, startEpochMs: profile.startEpochMs, cutoffEpochMs: profile.cutoffEpochMs, failure: receipt.failure,
+    checks: { opening, networkExposure, visible, noSecondPlayer: standby.untouched === true && standby.mediaPlayers === 0 } };
 }
 
 const files = process.argv.slice(2);
@@ -93,18 +97,21 @@ const pairs = [arms.slice(0, 2), arms.slice(2, 4), arms.slice(4, 6), arms.slice(
   const idle = pair.find(row => row.setting === 'idle'), fetch = pair.find(row => row.setting === 'fetch');
   const comparable = pair.every(row => row.identity && row.exposure) && same(idle.pins, fetch.pins) &&
     same(idle.source, fetch.source) && idle.openingSha256 === fetch.openingSha256 && Math.abs(idle.position - fetch.position) <= 1 / 30;
-  const counts = arm => arm.native && arm.native.drops.reduce((result, { ms, count }) => {
+  const timedDrops = comparable && pair.every(arm => arm.native.total === arm.domDrops &&
+    arm.native.firstCompositorMs < fetch.completeMs);
+  const counts = arm => timedDrops ? arm.native.drops.reduce((result, { ms, count }) => {
     result[ms < fetch.dataMs ? 'before' : ms <= fetch.completeMs ? 'during' : 'after'] += count;
     return result;
-  }, { before: 0, during: 0, after: 0 });
-  return { packager: idle.packager, order: pair.map(arm => arm.setting), comparable, idle: counts(idle), fetch: counts(fetch) };
+  }, { before: 0, during: 0, after: 0 }) : null;
+  return { packager: idle.packager, order: pair.map(arm => arm.setting), comparable, timedDrops, idle: counts(idle), fetch: counts(fetch) };
 });
 const sameSource = arms.every(arm => same(arm.source, arms[0].source));
 const stablePackagers = Object.keys(bodyDigests).every(packager => {
   const runs = arms.filter(arm => arm.packager === packager);
   return runs.every(arm => same(arm.pins, runs[0].pins) && arm.openingSha256 === runs[0].openingSha256);
 });
-const comparable = sameSource && stablePackagers && pairs.every(pair => pair.comparable);
+const sequenced = arms.every((arm, index) => index === 0 || arm.startEpochMs >= arms[index - 1].cutoffEpochMs);
+const comparable = sameSource && stablePackagers && sequenced && pairs.every(pair => pair.comparable);
 const strictPlayback = arms.every(arm => arm.strictPlayback);
 console.log(JSON.stringify({ comparable, strictPlayback, pairs, arms }, null, 2));
 if (!comparable || !strictPlayback) process.exitCode = 1;

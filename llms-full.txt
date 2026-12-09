@@ -3823,6 +3823,35 @@ concurrent media requests. The cause of the earlier live donor drops and
 physical-device playback remain open.
 [Hosted frozen UHD receipts](https://github.com/forgesworn/relayswarm/actions/runs/48331038578/artifacts/16300426256)
 
+### Live UHD with the audience player idle
+
+At `eeecb5b`, Linux Chrome ran eight 30-second windows with one live donor
+and a second ready tab in the same browser process. The second tab started
+no player. It either issued no media request or downloaded the original
+opening sequence 9 object using the same 10 ms and 3.7 MB/s pacing. This
+control used the full segment alone. Each packager ran both orders and the
+donor opened on sequence 11 with the same source key packet and packaged
+object bytes as in the two-viewer process comparison.
+
+| Packager | Idle tab drops, first / second | Fetch-only tab drops, first / second |
+|---|---:|---:|
+| Sapflow `4518a19` | 1 / 0 | 0 / 0 |
+| Stock Ubuntu FFmpeg 6.1.1 | 0 / 0 | 3 / 81 |
+
+All four pairs matched exposure. Both stock fetch trials first dropped a
+frame while the second tab was still receiving the body, 0.41 and 0.78 s
+after donor Start. Another 82 stock drops occurred after the request had
+finished. In the 81-drop trial, 76 occurred from seconds 22 through 29.
+Sapflow's idle-control drop occurred at 14.48 s. Native counts matched
+the donor's playback counter in all eight windows. All had zero stalls
+and fatal errors, and first frames appeared in 229–280 ms.
+
+Linux CI failed the strict zero-drop gate. The matched stock results
+reproduce a live drop with one decoder and the extra request. The late
+burst and the earlier frozen-playback failure leave the render-cadence
+cause open. The control covers one added request in hosted loopback.
+[Hosted standby-tab receipts](https://github.com/forgesworn/relayswarm/actions/runs/48334386273/artifacts/16300233206)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
