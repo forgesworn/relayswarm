@@ -3526,6 +3526,23 @@ after the pause in one arm, and playback recovery timed out in the other.
 The native pair failed the trial.
 [Reconnect timing and initial buffer receipts](https://github.com/forgesworn/relayswarm/actions/runs/48391568994/artifacts/16330140078)
 
+The follow-up used the same native RTMP sender for both packagers. A
+loopback relay held sender-to-receiver bytes for 3.90 s while preserving the
+connection. The signed public playlist stopped advancing for 3.96–4.16 s.
+Each target ran once per packager on a fresh 720p stream. All four players
+recovered with zero dropped frames or fatal errors.
+
+| Packager | 4 s target, playable media ahead | 4 s target, longest frame gap | 7 s target, playable media ahead | 7 s target, longest frame gap |
+|----------|----------------------------------:|------------------------------:|----------------------------------:|------------------------------:|
+| Sapflow | 3.97 s | 200 ms | 6.98 s | 67 ms |
+| Stock FFmpeg | 3.99 s | 217 ms | 6.98 s | 67 ms |
+
+Each four-second arm recorded one stall. Both seven-second arms recorded
+zero stalls and added 2.98–3.00 s of measured live lag. In the separate native
+sender-restart test on the same runner, a 2.75 s frame gap remained at the
+default live target. The broadcaster experiment keeps its existing defaults.
+[Paired RTMP hold and reconnect receipts](https://github.com/forgesworn/relayswarm/actions/runs/48393178084/artifacts/16329583488)
+
 The first hosted trial verified both producers' opening signed objects and
 exact byte ranges. The browser check timed out on both arms with the smaller
 test viewport, before exercising sender reconnect.
