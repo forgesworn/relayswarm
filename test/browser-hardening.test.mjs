@@ -12787,6 +12787,81 @@ for (const untrained of [false, true]) test('buffered mixed verifies a pre-cap '
   } finally { if (f) await clock.settle(f.close()); clock.restore(); }
 });
 
+for (const engine of ['main', 'worker']) for (const offset of [-0.25, 0.25]) test(
+  `buffered mixed ${engine} follow-up WANT ${offset < 0 ? 'before' : 'after'} the floored peer deadline`, async t => {
+  const bridge = engine === 'worker' ? transferWorkerFixture(t) : null, clock = virtualClock(t, 0.5);
+  let f, shift = 0, boundary = null;
+  try {
+    t.mock.method(performance, 'now', () => clock.now() + shift);
+    f = await bufferedMixedFixture(t, clock, { originDelayMs: bridge ? 3000 : 1500,
+      swarmOptions: bridge ? { transferWorkerUrl: 'https://worker.example/transfer.js', WorkerImpl: bridge.WorkerImpl } : {} });
+    const channel = f.channels[0], before = f.swarm.metrics(), wholeBefore = f.wholeLoads.length;
+    const wantedAt = [], send = channel.send.bind(channel);
+    t.mock.method(channel, 'send', data => {
+      if (typeof data === 'string' && JSON.parse(data).t === 'want') wantedAt.push(performance.now());
+      send(data);
+    });
+    const startedAt = performance.now();
+    const getBoundary = () => {
+      const rows = f.swarm.trace().rows, start = rows.findLast(row => row.k === 'xfer' && row.op === 'start');
+      const entry = rows.findLast(row => row.k === 'mixedScope' && row.reason === 'entry');
+      const limit = startedAt + entry.peerRemainingMs, floor = Math.floor(limit);
+      assert.equal(start.deadline - entry.at + Math.floor(startedAt), floor, 'START uses the floored shell peer cap');
+      return { entry, limit, floor };
+    };
+    const reachBoundary = (state, timing) => {
+      assert(state.verified > 0);
+      assert(state.commands.some(command => command.t === 'request'), 'actual Core work includes a follow-up WANT');
+      boundary = timing;
+      shift = boundary.floor + offset - clock.now();
+      assert(shift > 0);
+      assert.equal(performance.now(), boundary.floor + offset);
+      assert(performance.now() < boundary.limit);
+    };
+    if (bridge) {
+      bridge.workers[0].holdDelivered = true;
+    } else {
+      const core = await loadCore(multiCore), handle = core.transfer({ size: 1, sha256: '0'.repeat(64),
+        pieces: ['0'.repeat(64)], deadline: 10_000, maxHolders: 1, originReserveMs: 0 });
+      const prototype = Object.getPrototypeOf(handle), delivered = prototype.delivered;
+      handle.free();
+      // Model time spent in synchronous verification without changing its output.
+      t.mock.method(prototype, 'delivered', function (at, source, range, bytes) {
+        const state = delivered.call(this, at, source, range, bytes);
+        if (source !== 'origin' && boundary === null) {
+          const timing = getBoundary();
+          assert(at < timing.floor, 'the first body arrived before the cap');
+          reachBoundary(state, timing);
+        }
+        return state;
+      });
+    }
+    const pending = beginCountedMultiLoad(f, f.ctx);
+    if (bridge) {
+      const [worker] = bridge.workers;
+      await clock.advanceUntil(() => worker.deliveredReplies?.length > 0, 900);
+      const [reply] = worker.deliveredReplies, timing = getBoundary();
+      await clock.advance(timing.floor - clock.now() - 0.5);
+      reachBoundary(reply.result, timing);
+      worker.holdDelivered = false; worker.releaseDelivered();
+      await new Promise(resolve => setImmediate(resolve));
+    } else {
+      await clock.advanceUntil(() => boundary !== null, 900);
+    }
+    assert.deepEqual(wantedAt.slice(1), offset < 0 ? [boundary.floor + offset] : [],
+      'only a follow-up dispatched before the Core floor is valid');
+    sameBytes(await clock.settle(pending.response, 6000), f.bytes);
+    assert.equal(f.wholeLoads.length, wholeBefore, 'in-flight source ranges retain ownership');
+    assert.equal(pending.calls.success.length, 1);
+    const after = f.swarm.metrics(), acceptedPeer = after.bytes.peerFirst - before.bytes.peerFirst;
+    assert(acceptedPeer > 0, 'the pre-cap verified body is still useful');
+    assert.equal(after.bytes.fromOrigin - before.bytes.fromOrigin + acceptedPeer, f.bytes.length);
+    const finished = f.swarm.trace().rows.find(row => row.k === 'xferFinish' && row.load === boundary.entry.load);
+    assert(finished.recoveryRemainingMs > 0, 'the original recovery reserve survives the peer boundary');
+    assert.equal(wantedAt.length, offset < 0 ? 2 : 1, 'recovery cannot issue more WANTs');
+  } finally { if (f) await clock.settle(f.close()); clock.restore(); }
+});
+
 for (const headroomMs of [10000, 14000]) test('buffered mixed discards physical peer completion after its cap while keeping source recovery (' + headroomMs + 'ms buffered)', async t => {
   const clock = virtualClock(t); let f, shift = 0, late = false;
   try {

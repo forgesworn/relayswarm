@@ -1547,6 +1547,9 @@ class HlsSwarm {
         // Whole fallback retains the original parent and first-byte budgets.
         const limit = Math.max(enteredAt, Math.min(mixedEnd - geometry.originReserveMs,
           enteredAt + Math.min(2500, swarm.options.maxPeerWaitMs)));
+        // The Core's clock uses integer milliseconds. Preserve the full
+        // recovery interval while sharing its earlier peer deadline.
+        const peerDeadline = Math.floor(limit);
         const traceLoad = swarm.#traceBegin(context, 0, limit - enteredAt, geometry);
         let phase = 'mixed', originInvoked = false, setupTimer, recoveryTimer, retireSource;
         let observedScope = null, observedGeometry = null;
@@ -1666,7 +1669,7 @@ class HlsSwarm {
           get loaderConfig() { return remainingOriginConfig(config, recoveryDeadline, firstDeadline); } };
         const plan = { deadline: limit, limit, originReserveMs: Math.max(0, mixedEnd - limit), expired: false, onDeadline: null, origin,
           cachedOnly: new Map([...captured].map(([link, entry]) => [link, entry.have])), lateHaveRace: false,
-          bufferedMixed: true, currentValid: current, peerCurrentValid: () => current() && now() < limit,
+          bufferedMixed: true, currentValid: current, peerCurrentValid: () => current() && now() < peerDeadline,
           entryLinkCurrent, revalidateAuthority: true, extend: () => false,
           beforeOriginLoad: () => {
             if (!current() || now() >= firstDeadline) { fallback('before-origin-invalid'); return false; }
@@ -3505,9 +3508,12 @@ class HlsSwarm {
           if (plan.bufferedMixed && (!eligible(link) || this.peerLeases.get(link) !== lease)) {
             return finish(null, 'request-holder-current');
           }
+          const [from, to] = bytesOf(command.range), startedAt = now();
+          // Recheck at dispatch: validating a holder can cross the deadline.
+          if (plan.bufferedMixed && startedAt >= deadline) { submit("tick", {}, at => transfer.tick(at)); return; }
           const controller = new AbortController();
           requests.set(command.peer, controller);
-          const [from, to] = bytesOf(command.range), startedAt = now(), remainingMs = Math.max(1, deadline - startedAt);
+          const remainingMs = Math.max(1, deadline - startedAt);
           let report = null, reportedAt = -Infinity;
           requestCount += 1;
           if (models.get(link).refresh) {
