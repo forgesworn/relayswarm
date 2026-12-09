@@ -231,6 +231,101 @@ test("the bounded relay delivers the linked live and ended advertisements before
   assert.deepEqual(await discoverTrustedStreams({ ...policy, query: async () => delivered }), []);
 });
 
+test("a supervised broadcast withdraws stale discovery while serving retained media", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let fresh = true;
+  const demo = await start(t, { hasFreshPublication: () => fresh });
+  const session = await fetch(`${demo.base}/session.json`).then((response) => response.json());
+  const event = () => fetch(`${demo.base}${session.streamAdvertisementEndpoint}`).then((response) => response.json());
+  const policy = { trustedAuthors: [session.streamEvent.pubkey], allowedMediaOrigins: [demo.base], swarmId: session.swarmId,
+    relays: session.relays, streamAuthorisations: [session.streamEvent], allowLoopback: true };
+  const tag = (update, name) => update.tags.find(([key]) => key === name)?.[1];
+  const initial = await event();
+  assert.ok(resolveTrustedStream(initial, policy));
+  t.mock.timers.tick(1000);
+  assert.equal((await event()).id, initial.id);
+
+  fresh = false;
+  t.mock.timers.tick(1000);
+  const ended = await event();
+  assert.equal(tag(ended, "status"), "ended");
+  assert.ok(ended.created_at > initial.created_at);
+  assert.equal(tag(ended, "d"), tag(initial, "d"));
+  assert.equal(tag(ended, "relayswarm-authorisation"), session.streamEvent.id);
+  assert.deepEqual(await discoverTrustedStreams({ ...policy, query: () => [initial, ended] }), []);
+  const retained = await fetch(`${demo.base}/media/shared.ts`);
+  assert.equal(retained.status, 200);
+  assert.equal(await retained.text(), "abcdefgh");
+
+  const socket = new WebSocket(session.relays[0], { origin: demo.base });
+  t.after(() => socket.terminate());
+  await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+  const updates = await new Promise((resolve, reject) => {
+    const events = [];
+    socket.on("message", (raw) => {
+      const [command, , update] = JSON.parse(raw);
+      if (command === "EVENT") events.push(update.id);
+      if (command === "EOSE") resolve(events);
+    });
+    socket.once("error", reject);
+    socket.send(JSON.stringify(["REQ", "discovery", { kinds: [30311], authors: [session.streamEvent.pubkey] }]));
+  });
+  assert.ok(updates.includes(ended.id));
+  assert.ok(!updates.includes(initial.id));
+
+  fresh = true;
+  t.mock.timers.tick(1000);
+  const resumed = await event();
+  assert.ok(resumed.created_at > ended.created_at);
+  assert.equal(tag(resumed, "d"), tag(ended, "d"));
+  assert.equal(resolveTrustedStream(resumed, policy)?.liveEvent.id, resumed.id);
+  assert.deepEqual((await discoverTrustedStreams({ ...policy, query: () => [initial, ended, resumed] })).map(({ liveEvent }) => liveEvent.id), [resumed.id]);
+});
+
+test("a reconnecting relay receives the current ended advertisement without waiting for renewal", { timeout: 7000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const opens = new Map();
+  const nextOpen = (url) => new Promise((resolve) => { opens.set(url, resolve); });
+  class FixtureRelaySocket extends EventTarget {
+    frames = [];
+    constructor(url) {
+      super();
+      this.url = String(url);
+      queueMicrotask(() => { this.dispatchEvent(new Event("open")); opens.get(this.url)(this); });
+    }
+    send(body) { this.frames.push(JSON.parse(body)); }
+    close() { this.dispatchEvent(new Event("close")); }
+  }
+  t.mock.method(globalThis, "WebSocket", function (url) { return new FixtureRelaySocket(url); });
+  let fresh = true;
+  const relays = ["wss://localhost/fixture", "wss://localhost/observer"];
+  const original = relays.map(nextOpen);
+  const demo = await start(t, { relays, hasFreshPublication: () => fresh });
+  const [first, observer] = await Promise.all(original);
+  const initial = demo.advertisement();
+  const authorisation = demo.publisher.streamEvent.id;
+  const ids = (socket) => socket.frames.map(([, update]) => update.id);
+  assert.deepEqual(ids(first), [authorisation, initial.id]);
+  assert.deepEqual(ids(observer), [authorisation, initial.id]);
+
+  const retry = nextOpen(relays[0]);
+  first.close();
+  fresh = false;
+  assert.equal(demo.advertisement().id, initial.id, "the freshness poll has not run");
+  const reopened = await retry;
+  const ended = demo.advertisement();
+  assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+  const tag = (event, name) => event.tags.find(([key]) => key === name)?.[1];
+  assert.equal(tag(ended, "status"), "ended");
+  const { streamEvent, swarmId, manifestPath } = demo.publisher;
+  assert.ok(verifyPublisherAdvertisement(reopened.frames[1][1], { streamEvent, swarmId,
+    manifestUrl: new URL(manifestPath, demo.base).href, relays, allowLoopback: true }));
+  assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+  assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+});
+
 const operatorToken = "operator-test-token-with-at-least-32-characters";
 test("operator routes authenticate, reject cross-site and strict invalid inputs, and serialise policy without secrets", async (t) => {
   const demo = await start(t, { operatorToken, operatorExtraStatus: () => ({ workers: { hls: "running" } }) });
