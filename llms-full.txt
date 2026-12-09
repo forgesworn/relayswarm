@@ -3485,6 +3485,39 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md#privacy-and-limits) and the [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md). |
 
+## Paired FFmpeg audience-delay qualification (9 December 2026)
+
+The [hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48266097252)
+completed all eight 30-second rooms on source `43b6574` with Chrome
+159.0.8154.58 on one Linux runner. Each encoder used a single 720p/2160p
+fixture for two pairs in reversed order. The donor target was 8 s and the
+audience targets were 8 s and 11 s. Across all four pairs the observed
+median audience lag increased by 3.016–3.054 s, with 3.8–31.3 ms of
+absolute movement in the donor median.
+
+| Encoder | Change in origin bodies for the same accepted media | Change in whole-room origin bodies |
+|---|---:|---:|
+| Ubuntu FFmpeg 6.1.1-3ubuntu5 | 0 B | +26,509,128 B (+6.04%) |
+| Team-built FFmpeg 9.1 | −114,688 B (−0.026%) | +26,394,440 B (+6.01%) |
+
+In all four pairs the delayed audience fetched two earlier UHD segments
+outside the common accepted set. Together with its different initial HD
+segment, this added 13,254,564 B of origin bodies per pair. Every viewer
+window exceeded the 90% visible UHD floor, with zero stalls and fatal
+errors. One baseline donor frame dropped per encoder. Both encoders failed
+the strict playback and savings verdicts. The comparison accounts for media
+HTTP bodies in a hosted loopback room. Wire traffic, CPU and provider cost
+are outside the measurement.
+
+The team build used signed, unpatched FFmpeg 9.1 release source. Its Linux
+executable SHA-256 was
+`27927d95a05d0d343bbbc19b76620745a2822d685e683b6cde87afb6de67db97`.
+The [build record and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48266097252/artifacts/16265317730)
+include the build recipe, Ubuntu package versions and hashes, and both
+encoders' exact identities. The receipt archive SHA-256 was
+`768fc0cb9c1f9b5e36faee11b74f7f67894d36d102a806cc79775af5560b0148`.
+Historical custom build provenance remains open.
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s

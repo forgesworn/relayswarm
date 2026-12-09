@@ -291,7 +291,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 
 ## Evidence and maintenance
 
-- [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, capped live playback comparisons, hosted Swift and Chrome object transfer, crash recovery, reporting, field results and open acceptance gates from 24 October 2026.
+- [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, paired FFmpeg audience-delay and capped live playback comparisons, hosted Swift and Chrome object transfer, crash recovery, reporting, field results and open acceptance gates from 24 October 2026.
 - [Earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md): Dated checkpoints, CI/soak measurements, distribution proof and failures up to the v0.2.1 prerelease of 21 October 2026.
 - [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md): v0.4.5 ws security pin, v0.4.4 mixed-admission changes and historical release evidence.
 - [Maintaining the docs](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/MAINTAINING-DOCS.md): AI-context generation, link/freshness checks and public metadata.
