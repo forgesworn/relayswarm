@@ -9305,12 +9305,33 @@ started in 3.3–6.7 ms, before the first peer request in every arm. The exact
 original deadlines. The stock projection marked both two-piece starts late
 for the available peer window. Both completed in 1.656–1.664 s over the
 unshaped link. The fixture uses opaque synthetic bytes and paced HTTP.
-Shaped-link testing and live playback qualification remain open.
 
 Early attempts stopped before calibration when Chrome's selected pair had
 still to report nomination. The final fixture waits up to one second for the
 same direct UDP host-pair witness before calibration. The deadline for measured
 demand is unchanged.
+
+#### Native Chrome comparison with a 10 Mbit/s donor cap
+
+On 9 December 2026, Chrome 159.0.8154.58 on hosted Ubuntu completed the
+same signed-object comparison in both arm orders at `35b2adc`. Both Chrome
+seats verified a direct UDP path across isolated Linux network namespaces.
+A 10 Mbit/s token bucket shaped donor egress on the peer interface. Origin
+HTTP and signalling used a separate loopback route. In each pair the
+two-piece arm cut target HTTP 206 body bytes from 1,245,184 to 1,179,648
+(5.3%) and increased verified peer delivery from 327,680 to 393,216 bytes.
+All four arms accepted the exact 1,572,864-byte object once.
+[Hosted run](https://github.com/forgesworn/relayswarm/actions/runs/48195535483)
+and [receipt artifact](https://github.com/forgesworn/relayswarm/actions/runs/48195535483/artifacts/16232868915).
+
+The origin loader was invoked in 5.1–5.4 ms against the 25 ms setup bound,
+before the first peer request at 7.3–7.7 ms. The one-piece arms accepted the
+object in 1.723–1.726 s and recorded 38 donor queue drops each. The two-piece
+arms accepted it in 1.629–1.632 s and recorded 14 each. The stock model kept
+the peer rate unknown in every arm and projected both two-piece starts late.
+Both finished within their original mixed deadlines. This experiment covers
+one synthetic object on a shaped direct path. Live playback and field
+qualification remain open.
 
 For release acceptance, use an exact candidate on physical Android and iPhone,
 desktop Safari and Firefox, separate networks and TURN over TLS. Compare
