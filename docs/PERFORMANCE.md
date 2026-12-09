@@ -207,6 +207,37 @@ whole-origin fallback. Its total included the 131,072 HTTP body bytes read
 from the abandoned range response. The fixture explicitly selects the
 experimental initial partition. Native playback qualification is separate.
 
+#### Native Chrome comparison
+
+Run the same signed target through two Chrome contexts and a native WebRTC
+DataChannel with the WASM loader. Each new room verifies three distinct
+same-link objects before requesting the target. The one-piece control passes
+unchanged estimates to the scheduler. The experiment selects two pieces only
+when the existing deadline has room for both and for HTTP recovery. Both arms
+keep the four-piece refill. Chrome's network events and the HTTP server verify
+the exact range and body size independently of the loader's byte count.
+
+```sh
+mkdir -p artifacts
+npm run test:cached-peer-race:browser -- --buffered-probe --receipt artifacts/native-buffered-probe.json
+```
+
+On 9 December 2026, Chrome 158.0.8127.108 on macOS arm64 completed both
+arm orders as matched pairs on direct UDP loopback. In each pair the added
+piece increased verified peer delivery from 327,680 to 393,216 bytes and cut
+target HTTP body bytes from 1,245,184 to 1,179,648 (5.3%). The origin loader
+started in 3.3–6.7 ms, before the first peer request in every arm. The exact
+1,572,864-byte target reached the loader callback in 1.656–1.770 s within the
+original deadlines. The stock projection marked both two-piece starts late
+for the available peer window. Both completed in 1.656–1.664 s over the
+unshaped link. The fixture uses opaque synthetic bytes and paced HTTP.
+Shaped-link testing and live playback qualification remain open.
+
+Early attempts stopped before calibration when Chrome's selected pair had
+still to report nomination. The final fixture waits up to one second for the
+same direct UDP host-pair witness before calibration. The deadline for measured
+demand is unchanged.
+
 For release acceptance, use an exact candidate on physical Android and iPhone,
 desktop Safari and Firefox, separate networks and TURN over TLS. Compare
 complete rooms at matched displayed quality and live-edge lag. Include the
