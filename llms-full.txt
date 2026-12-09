@@ -4004,10 +4004,11 @@ Replaying the low-saving Sapflow receipt gave a one-piece capacity at
 the recorded rate for sequences 17–28. Four short transfers accepted
 on sequences 17–20 supplied 392.9 ms of verified flow. The estimator
 would then have offered three pieces at sequence 21 using its recorded
-deadline. The controlled loader regression reproduced the one-piece limit on
-`a3736a1` and verified two recoveries on `4ab2f3c`. In both recoveries,
-HTTP started within 25 ms and before the peer request, received only
-the complementary ranges and delivered the exact signed object once.
+deadline. The loader regression reproduced the one-piece limit on
+`a3736a1` and verified two recoveries on `4ab2f3c`. Its controlled
+clock measured HTTP starting within 25 ms and before the peer request.
+The HTTP responses covered the complementary ranges and each load
+delivered the exact signed object once.
 
 The hosted repeat used the same Sapflow and stock Ubuntu FFmpeg binary
 digests as the earlier comparison, with Chrome 159.0.8154.58 and the
