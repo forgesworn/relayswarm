@@ -26,7 +26,7 @@ const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH },
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
   "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" }, "origin-startup-pages": { type: "string" },
-  sustained: { type: "boolean" },
+  sustained: { type: "boolean" }, "transmux-worker": { type: "string" },
 } });
 const sustained = values.sustained === true;
 const observationMs = sustained ? 300_000 : 30_000;
@@ -38,12 +38,15 @@ for (const flag of required) assert.ok(values[flag], `--${flag} is required`);
 const receiverLiveSync = values["receiver-live-sync"];
 const startupPages = values["origin-startup-pages"];
 const packetProbe = values["packet-probe"];
+const transmuxWorker = values["transmux-worker"];
 const measureStartup = startupPages !== undefined || sustained;
 assert.ok(receiverLiveSync === undefined || ["8", "11"].includes(receiverLiveSync), "--receiver-live-sync must be 8 or 11");
 assert.ok(receiverLiveSync === undefined || !values["restart-sender"], "Compare audience lag in steady playback");
 assert.ok(startupPages === undefined || ["1", "4"].includes(startupPages), "--origin-startup-pages must be 1 or 4");
 assert.ok(startupPages === undefined || (receiverLiveSync === undefined && !values["restart-sender"]),
   "Compare origin-only startup separately from receiver lag and sender restart");
+assert.ok(transmuxWorker === undefined || (startupPages === "4" && ["on", "off"].includes(transmuxWorker)),
+  "Use --transmux-worker on or off with four origin-only viewers");
 assert.ok(!sustained || (startupPages === undefined && receiverLiveSync === undefined && !values["restart-sender"]),
   "The sustained test compares steady peer-first and origin-only playback at the same receiver target");
 assert.ok(referenceFfmpeg === undefined || ((startupPages !== undefined || sustained) && !values.sapflow && !values["rtmp-publish"]),
@@ -218,7 +221,7 @@ function mirror(readPublication, directory, checkProcesses) {
   };
 }
 
-function probeFrames({ measureLiveLag, measureStartup }) {
+function probeFrames({ measureLiveLag, measureStartup, transmuxWorker }) {
   let activeFragment;
   const bufferedEnd = new Map();
   const bufferedVideo = new Map();
@@ -236,6 +239,10 @@ function probeFrames({ measureLiveLag, measureStartup }) {
     target.set(path, sample);
   }
   window.observeQualificationStartup = (hls, events) => {
+    if (transmuxWorker !== undefined) {
+      hls.config.enableWorker = transmuxWorker === "on";
+      window.sapflowTransmuxWorkerEnabled = () => hls.config.enableWorker === true;
+    }
     activeFragment = undefined;
     bufferedEnd.clear();
     bufferedVideo.clear();
@@ -377,8 +384,13 @@ function probeFrames({ measureLiveLag, measureStartup }) {
 async function viewer(browser, demo, mode, role, publication, windowEnd) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
   const page = await context.newPage();
+  const transmuxWorkers = [];
+  if (transmuxWorker !== undefined) page.on("worker", worker => {
+    const path = new URL(worker.url()).pathname;
+    if (/^\/hls-transmuxer-[^/]+\.js$/u.test(path)) transmuxWorkers.push(path);
+  });
   await page.addInitScript(installPlaybackFrameDrops);
-  await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained, measureStartup });
+  await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained, measureStartup, transmuxWorker });
   const url = new URL(demo.base), responses = {}, errors = [];
   const observeHttp = await measureHttp(context, page, url.origin, null, () => null, publication.objectIdsByPath, windowEnd);
   url.searchParams.set("qualificationLiveSync", role === "receiver" ? receiverLiveSync ?? "8" : "8");
@@ -412,6 +424,7 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
       const qualitySampleEpochMs = performance.timeOrigin + performance.now();
       const probe = window.sapflowFrameProbe;
       return { ...probe, qualitySampleEpochMs, ...window.sapflowFrameDiagnostics?.(droppedVideoFrames), lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
+        transmuxWorkerEnabled: window.sapflowTransmuxWorkerEnabled?.(),
         totalVideoFrames, droppedVideoFrames, decodedAudioBytes: video.webkitAudioDecodedByteCount, nativeError: video.error?.code ?? null,
         acceptance: { count: player.fragmentsLoaded, fragments: player.fragments, timeOrigin: performance.timeOrigin,
           capturedEpochMs: performance.timeOrigin + performance.now() },
@@ -434,7 +447,8 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
         discontinuity: first[5], atEpochMs: acceptance.fragments[0].acceptedEpochMs } : null;
       if (decoded.firstRenderedFragment) decoded.firstRenderedFragment.sha256 = publication.digest(decoded.firstRenderedFragment.path);
     }
-    return { role, ...decoded, ...http, matchedMedia: { ...http.matchedMedia, accepted, acceptedBefore: accepted?.length, acceptedAfter: accepted?.length },
+    return { role, ...decoded, ...http, ...(transmuxWorker !== undefined && { transmuxWorkers }),
+      matchedMedia: { ...http.matchedMedia, accepted, acceptedBefore: accepted?.length, acceptedAfter: accepted?.length },
       responses: { ...responses }, errors: [...errors] };
   } };
 }
@@ -442,7 +456,8 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
 const receipt = { version: 2, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs,
   scenario: startupPages !== undefined ? "origin-startup" : values["restart-sender"] ? "sender-reconnect" : "steady", ok: false };
 if (referenceFfmpeg !== undefined) receipt.kind = "relayswarm-ffmpeg-reference-playback";
-if (startupPages !== undefined) receipt.startup = { concurrentPages: Number(startupPages), targetSeconds: 8 };
+if (startupPages !== undefined) receipt.startup = { concurrentPages: Number(startupPages), targetSeconds: 8,
+  ...(transmuxWorker !== undefined && { transmuxWorker }) };
 const cleanup = [];
 try {
   const git = (...args) => execFileSync("git", args, { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 }).trim();
@@ -585,6 +600,11 @@ try {
       assert.ok(!result.hiddenDuringObservation && [result.firstFrameVisibility, result.terminalVisibility].every(sample =>
         sample?.state === "visible" && sample.intersection > 0), "Expected visible video at startup and through the observation");
       assert.ok(result.firstAcceptedFragment?.sha256 && result.firstRenderedFragment?.sha256, "First accepted and rendered media must be attributable");
+    }
+    if (transmuxWorker !== undefined) {
+      const enabled = transmuxWorker === "on";
+      assert.ok(result.transmuxWorkerEnabled === enabled && (result.transmuxWorkers.length > 0) === enabled,
+        "Observed Chrome transmux worker differed from the trial configuration");
     }
     assert.deepEqual(result.resolutions, ["1280x720"]);
     assert.ok(result.isLive && !result.paused && result.visible, "Expected visible, active live playback");

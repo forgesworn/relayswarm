@@ -5553,6 +5553,13 @@ the fixture builder and the playback command. Pass the four receipts in
 trial order to `node test/sapflow-sustained-packager-report.mjs` to regenerate
 the report.
 
+Set `sapflow_worker=true` to compare Chrome startup with hls.js running its
+transmuxer in a worker and on the main thread. Each packager runs each setting
+twice with four origin-only viewers at the eight-second live target. The
+receipts record actual Chrome worker starts and use the same first-media and
+zero-drop checks. For local runs use `--origin-startup-pages 4` with
+`--transmux-worker on` or `--transmux-worker off`.
+
 ## Use separate devices and networks
 
 Remote browsers need an HTTPS address trusted by the devices. Configure an

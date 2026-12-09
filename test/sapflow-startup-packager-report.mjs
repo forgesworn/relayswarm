@@ -1,13 +1,20 @@
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
-const order = ["sapflow", "ffmpeg-reference", "ffmpeg-reference", "sapflow"];
+const { values, positionals } = parseArgs({ options: {
+  "stock-first": { type: "boolean" }, "transmux-worker": { type: "string" },
+}, allowPositionals: true });
+const order = values["stock-first"] ? ["ffmpeg-reference", "sapflow", "sapflow", "ffmpeg-reference"] :
+  ["sapflow", "ffmpeg-reference", "ffmpeg-reference", "sapflow"];
+const transmuxWorker = values["transmux-worker"];
+if (transmuxWorker !== undefined && !["on", "off"].includes(transmuxWorker)) throw new Error("Expected --transmux-worker on or off");
 const sha256 = value => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 const fixture = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const firstPacket = "e5c0da9dfbcdd5f95d3107c65d8f7b41f49edf3434e1568f8391be4e07289899";
 const priorSapflowObject = "63d4050f268dc86289cf143e018ee7a7f636406b8719618ab235afef28b35efd";
 const same = values => new Set(values.map(value => JSON.stringify(value))).size === 1;
 
-const arms = process.argv.slice(2).map((file, index) => {
+const arms = positionals.map((file, index) => {
   try {
     const { kind, startup, liveSequenceStart, liveSequenceEnd, fixtureSha256, chrome, relaySwarm, platform, binaries,
       packetProbeSha256, rooms, cleanupErrors, failure, ok } = JSON.parse(readFileSync(file, "utf8"));
@@ -27,12 +34,17 @@ const arms = process.argv.slice(2).map((file, index) => {
         rendered.bufferedAtEpochMs <= rendered.atEpochMs && rendered.mediaTime === viewer.firstMediaTime;
       return { role: viewer.role, visible, originOnly: viewer.effectiveMode === "off" && viewer.peers === 0 && viewer.peerBytes === 0,
         media, rendered, start: viewer.start, firstFrameMs: viewer.firstFrameMs, drops: viewer.droppedVideoFrames,
-        stalls: viewer.stallEvents, fatalErrors: viewer.fatalErrors };
+        stalls: viewer.stallEvents, fatalErrors: viewer.fatalErrors,
+        transmuxWorkerEnabled: viewer.transmuxWorkerEnabled, transmuxWorkers: viewer.transmuxWorkers };
     });
+    const workerModeMatches = startup?.transmuxWorker === transmuxWorker && (transmuxWorker === undefined || viewers.every(viewer =>
+      viewer.transmuxWorkerEnabled === (transmuxWorker === "on") && Array.isArray(viewer.transmuxWorkers) &&
+      (viewer.transmuxWorkers.length > 0) === (transmuxWorker === "on")));
     const viewerStarts = viewers.map(viewer => viewer.start);
     const exposure = startup?.concurrentPages === 4 && startup.targetSeconds === 8 && Number.isFinite(startup.startEpochMs) &&
       startup.cutoffEpochMs - startup.startEpochMs === 30_000 && liveSequenceStart === 24 && liveSequenceEnd - liveSequenceStart >= 28 &&
-      rooms?.length === 1 && rooms[0].mode === "off" && viewers.length === 4 && viewers.every(viewer => viewer.visible && viewer.originOnly) &&
+      rooms?.length === 1 && rooms[0].mode === "off" && viewers.length === 4 && workerModeMatches &&
+      viewers.every(viewer => viewer.visible && viewer.originOnly) &&
       viewerStarts.every(Number.isFinite) && Math.max(...viewerStarts) - Math.min(...viewerStarts) <= 250;
     return { file, packager, startup, liveSequenceStart, liveSequenceEnd, shared, binaries, binaryPins,
       identity, exposure, viewers, strictPlayback: ok === true && !cleanupErrors?.length, failure };
