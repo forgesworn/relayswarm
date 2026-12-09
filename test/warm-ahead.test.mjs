@@ -425,7 +425,7 @@ test('deferred speculation regenerates the actual SDK fragment-loader context be
   assert.equal(f.swarm.metrics().bytes.peerFirst, 0);
 });
 
-test('an in-buffer seek retains wanted demand and speculation while an outside seek cancels speculation', async t => {
+test('an in-buffer seek retains wanted demand and speculation while an outside seek cancels speculation', { timeout: 10_000 }, async t => {
   const f = await fixture(t, { held: [1, 2] });
   await f.load(0).result;
   await until(() => f.requests.some(row => row.context.frag.sn === 1));
@@ -433,9 +433,15 @@ test('an in-buffer seek retains wanted demand and speculation while an outside s
   await until(() => f.requests.some(row => row.context.frag.sn === 2));
   f.media.currentTime = 1.25; f.media.dispatchEvent(new Event('seeking'));
   assert(f.requests.filter(row => [1, 2].includes(row.context.frag.sn)).every(row => !row.aborted));
-  f.requests.find(row => row.context.frag.sn === 1).finish();
-  assert.deepEqual(await demand.result, f.bytes);
-  assert.equal(f.requests.filter(row => row.context.frag.sn === 1).length, 1);
+  // Hold source recovery while the real signed-authority check completes.
+  // Separate tests exercise the 25 ms recovery deadline.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    f.requests.find(row => row.context.frag.sn === 1).finish();
+    assert.deepEqual(await demand.result, f.bytes);
+    assert.equal(f.requests.filter(row => row.context.frag.sn === 1).length, 1);
+    assert.equal(f.swarm.metrics().warmAhead.localReuseBytes, f.bytes.length);
+  } finally { t.mock.timers.reset(); }
   f.media.currentTime = 25; f.media.dispatchEvent(new Event('seeking'));
   assert.equal(f.requests.find(row => row.context.frag.sn === 2).aborted, true);
   assert.equal(f.swarm.metrics().warmAhead.reservationBytes, 0);
