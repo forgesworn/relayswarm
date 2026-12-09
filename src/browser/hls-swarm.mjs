@@ -3498,11 +3498,26 @@ class HlsSwarm {
           if (result?.then) result.then(receive, () => finish(null, 'submit-rejected')); else receive(result);
         } catch { finish(null, 'submit-threw'); }
       };
+      // A transport close supplies no payload. Repair only the uncovered
+      // pieces using the original source owner and recovery budget.
+      const repairClosedHolder = peer => submit("failed", { source: peer }, at => transfer.failed(at, peer), state => {
+        if (!plan.revalidateAuthority() || !plan.currentValid() || !this.#rangesEnabled() ||
+            worker && (this.transferWorker !== flowWorker || this.transferWorkerState !== 'ready')) {
+          return finish(null, 'peer-failure-authority-current');
+        }
+        apply(state);
+      });
       const run = (command, state) => {
         if (command.t === "request") {
           if (plan.bufferedMixed && !plan.peerCurrentValid()) { submit("tick", {}, at => transfer.tick(at)); return; }
           const link = ids.get(command.peer);
           if (plan.bufferedMixed && (!eligible(link) || this.peerLeases.get(link) !== lease)) {
+            if (originRequests.size > 0 && link.closed && RANGE_TRANSPORT_CLOSES.has(link.closeReason)) {
+              // The source loader can close this link before its WANT. Finish
+              // applying the current commands before submitting the repair.
+              queueMicrotask(() => repairClosedHolder(command.peer));
+              return;
+            }
             return finish(null, 'request-holder-current');
           }
           const controller = new AbortController();
@@ -3538,16 +3553,7 @@ class HlsSwarm {
               if (bytes !== null || report?.outcome !== 'closed' || !RANGE_TRANSPORT_CLOSES.has(report.closeReason)) {
                 return finish(null, 'peer-physical-eligibility-current');
               }
-              // A transport close supplies no payload. Let the scheduler repair
-              // the uncovered pieces using the original recovery budget.
-              submit("failed", { source: command.peer }, at => transfer.failed(at, command.peer), state => {
-                if (!plan.revalidateAuthority() || !plan.currentValid() || !this.#rangesEnabled() ||
-                    worker && (this.transferWorker !== flowWorker || this.transferWorkerState !== 'ready')) {
-                  return finish(null, 'peer-failure-authority-current');
-                }
-                apply(state);
-              });
-              return;
+              return repairClosedHolder(command.peer);
             }
             if (plan.bufferedMixed && bytes && (peerCompletedAt >= deadline || !plan.peerCurrentValid())) {
               this.multiHolder.unusedBytes += bytes.byteLength;

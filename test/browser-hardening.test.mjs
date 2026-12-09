@@ -11903,6 +11903,21 @@ test('owned steady warm late NEW observation preserves source completion before 
     holdNewAllocation: true, holdNewUntilBody: true }));
 
 
+const bufferedWorkerSetupTimer = setTimeout;
+async function waitForBufferedWorker(fixture) {
+  // Worker initialisation uses native IPC. Keep the playback clock stopped
+  // until the real init reply arrives, before training or demand starts.
+  const deadline = process.hrtime.bigint() + 5_000_000_000n;
+  for (;;) {
+    const { state, reason } = fixture.swarm.metrics().core.transferWorker;
+    if (state === 'ready') return;
+    const details = `state=${state}, reason=${reason ?? 'none'}`;
+    assert(state === 'waiting-core' || state === 'loading', `transfer worker setup failed (${details})`);
+    assert(process.hrtime.bigint() < deadline, `transfer worker did not become ready within 5s (${details})`);
+    await new Promise(resolve => bufferedWorkerSetupTimer(resolve, 10));
+  }
+}
+
 async function bufferedMixedFixture(t, clock, options = {}) {
   lateRaceKeyClock(t);
   let training = true;
@@ -11913,7 +11928,14 @@ async function bufferedMixedFixture(t, clock, options = {}) {
   f.ctx = { ...multiContext, frag: { ...multiContext.frag, start: 10, duration: .1 } };
   f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1,
     buffered: { length: 0 } };
-  if (options.swarmOptions?.transferWorkerUrl) await clock.advanceUntil(() => f.swarm.metrics().core.transferWorker.state === 'ready', 1000);
+  if (options.swarmOptions?.transferWorkerUrl) {
+    try {
+      await waitForBufferedWorker(f);
+    } catch (error) {
+      await f.close();
+      throw error;
+    }
+  }
   if (options.untrained) f.channels[0].receive(JSON.stringify({ t: 'have', keys: [] }));
   if (!options.skipTraining) sameBytes(await clock.settle(f.load(f.ctx)), f.bytes);
   if (!options.skipTraining) await clock.advance(2);
@@ -12380,9 +12402,12 @@ for (const bad of ['ignored-range', 'corrupt-peer', 'corrupt-probe']) {
   });
 }
 
-for (const worker of [false, true]) test(`buffered mixed keeps verified origin ranges after a holder closes (${worker ? 'worker' : 'main'})`, async t => {
+for (const stage of ['after WANT', 'before WANT', 'expired']) for (const worker of [false, true]) test(
+  `buffered mixed ${stage === 'expired' ? 'stops range repair when authority expires before WANT'
+    : `keeps origin ranges when a holder closes ${stage}`} (${worker ? 'worker' : 'main'})`, async t => {
   const clock = virtualClock(t), bridge = worker ? transferWorkerFixture(t) : null; let f;
   try {
+    const beforeWant = stage !== 'after WANT', expired = stage === 'expired';
     f = await bufferedMixedFixture(t, clock, {
       untrained: true,
       holders: [{ Channel: PhasedFlowChannel, firstByteMs: 500, flowMs: 350 }],
@@ -12391,25 +12416,65 @@ for (const worker of [false, true]) test(`buffered mixed keeps verified origin r
       }),
       swarmOptions: bridge ? { transferWorkerUrl: 'https://worker.example/transfer.js', WorkerImpl: bridge.WorkerImpl } : {},
     });
-    const wholeBefore = f.wholeLoads.length, rangesBefore = f.ranges.length, before = f.swarm.metrics();
+    const wholeBefore = f.wholeLoads.length, rangesBefore = f.ranges.length, before = f.swarm.metrics(), enteredAt = clock.now();
+    let closedAt = null;
+    if (expired) {
+      const wall = Date.now.bind(Date);
+      t.mock.method(Date, 'now', () => wall() + (closedAt === null ? 0 : 61_000));
+    }
+    if (beforeWant) {
+      const prototype = f.hls.config.loader.prototype, load = prototype.load;
+      t.mock.method(prototype, 'load', function (...args) {
+        load.apply(this, args);
+        if (closedAt === null && f.ranges.length > rangesBefore) {
+          closedAt = clock.now();
+          f.channels[0].close();
+        }
+      });
+    }
     const pending = beginCountedMultiLoad(f, f.ctx);
-    await clock.advanceUntil(() => f.channels[0].wants.length > 0 &&
-      f.swarm.metrics().core.multiHolder.originBytes > before.core.multiHolder.originBytes, 200);
-    assert(f.ranges.length > rangesBefore);
-    assert.equal(pending.calls.success.length, 0);
-    f.channels[0].close();
+    if (!beforeWant) {
+      await clock.advanceUntil(() => f.channels[0].wants.length > 0 &&
+        f.swarm.metrics().core.multiHolder.originBytes > before.core.multiHolder.originBytes, 200);
+      assert(f.ranges.length > rangesBefore);
+      assert.equal(pending.calls.success.length, 0);
+      f.channels[0].close();
+    }
 
     sameBytes(await clock.settle(pending.response), f.bytes);
     const after = f.swarm.metrics();
-    assert.equal(f.wholeLoads.length, wholeBefore, 'the closed holder must not restart the whole GET');
-    const ranges = f.ranges.slice(rangesBefore).sort(([left], [right]) => left - right);
-    let next = 0;
-    for (const [start, end] of ranges) { assert.equal(start, next); next = end + 1; }
-    assert.equal(next, f.bytes.length, 'origin ranges cover the complete segment without overlap');
-    assert.equal(after.core.multiHolder.originBytes - before.core.multiHolder.originBytes, f.bytes.length);
+    if (beforeWant) {
+      assert(closedAt !== null && closedAt - enteredAt < 25, 'the close occurs inside the first origin range invocation');
+      assert.deepEqual(f.channels[0].wants, [], 'the closed holder receives no WANT');
+      assert.equal(after.peerRequestDiagnostics.records.length, before.peerRequestDiagnostics.records.length);
+    } else {
+      assert(after.peerRequestDiagnostics.records.some(row => row.outcome === 'closed' && row.closeReason === 'channel-close'));
+    }
+    const rows = f.swarm.trace().rows;
+    const entry = rows.findLast(row => row.k === 'mixedScope' && row.reason === 'entry');
+    assert(entry);
+    const finished = rows.find(row => row.k === 'xferFinish' && row.load === entry.load);
+    assert(finished);
+    const ranges = f.ranges.slice(rangesBefore);
+    if (expired) {
+      assert.equal(finished.reason, 'peer-failure-authority-current');
+      assert.equal(ranges.length, 1, 'expired authority permits no repair ranges');
+      assert.equal(f.wholeLoads.length, wholeBefore + 1);
+      assert.equal(after.core.multiHolder.originBytes, before.core.multiHolder.originBytes);
+    } else {
+      assert.equal(f.wholeLoads.length, wholeBefore, 'the closed holder must not restart the whole GET');
+      ranges.sort(([left], [right]) => left - right);
+      let next = 0;
+      for (const [start, end] of ranges) { assert.equal(start, next); next = end + 1; }
+      assert.equal(next, f.bytes.length, 'origin ranges cover the complete segment without overlap');
+      assert.equal(after.core.multiHolder.originBytes - before.core.multiHolder.originBytes, f.bytes.length);
+      assert.equal(finished.reason, 'delivered');
+      assert(finished.recoveryRemainingMs > 0);
+      assert.equal(finished.recoveryRemainingMs + finished.at - entry.at, entry.mixedRemainingMs,
+        'repair keeps the original mixed recovery deadline');
+    }
     assert.equal(after.bytes.fromOrigin - before.bytes.fromOrigin, f.bytes.length);
     assert.equal(after.bytes.peerFirst, before.bytes.peerFirst);
-    assert(after.peerRequestDiagnostics.records.some(row => row.outcome === 'closed' && row.closeReason === 'channel-close'));
     await clock.advance(500);
     assert.equal(pending.calls.success.length, 1);
     assert.equal(pending.calls.abort.length + pending.calls.error.length, 0);
