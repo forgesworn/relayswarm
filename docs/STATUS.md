@@ -118,6 +118,19 @@ Chrome's Long Tasks observer recorded zero entries in all 32 viewer windows
 across the two comparisons, including at every bracketed drop.
 [Matched hosted receipts](https://github.com/forgesworn/relayswarm/actions/runs/48295712468/artifacts/16279829515)
 
+### Chrome transmux worker comparison
+
+Each packager ran two four-viewer origin-only starts with the hls.js worker
+enabled and two with it disabled. Chrome created the worker in all 16 enabled
+windows and none of the 16 disabled windows. Sapflow dropped zero frames with
+the worker and one with it disabled. Stock FFmpeg dropped five and three
+respectively. All nine drops occurred in the opening segment, 331–449 ms
+after Start with more than 7.7 s buffered. Across all windows the first
+rendered positions were within 0.811 ms of each other, and all viewers had
+zero stalls or fatal errors. Stock FFmpeg reproduced the drop in both
+settings. The small Sapflow sample leaves the effect of the worker uncertain.
+[Hosted worker comparison receipts](https://github.com/forgesworn/relayswarm/actions/runs/48297584959/artifacts/16282685453)
+
 ### Five-minute Sapflow and stock FFmpeg delivery
 
 On Ubuntu x64, Chrome 159.0.8154.58 played four 300-second trials in Sapflow,
@@ -130,10 +143,11 @@ The matched-media and whole-window reductions were equal in each trial.
 
 All 16 viewer windows played at 720p with zero stalls or fatal errors.
 They dropped 51 frames across both room modes, 44 on the opening segment.
-Every viewer accepted sequence 17, and 14 had a first rendered packet
-attributed to the same source keyframe. One viewer under each packager lacked
-that render witness, leaving the exact startup comparison incomplete. The
-origin accounting was complete. Both packagers failed strict playback.
+Every viewer accepted sequence 17. For 14 viewers the first rendered fragment
+started with the same source keyframe. One viewer under each packager lacked
+that render witness, and the 43 ms start-position spread in the attributed
+windows exceeded the one-frame tolerance of 41.7 ms. The origin accounting
+was complete. Both packagers failed strict playback.
 [Hosted five-minute receipts](https://github.com/forgesworn/relayswarm/actions/runs/48294999476/artifacts/16281512066)
 
 On macOS arm64, stock FFmpeg 8.0.1 and Chrome 158.0.8127.108 passed the
