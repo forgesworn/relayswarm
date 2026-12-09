@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       core_packages:
-        description: Build native core artefacts only, without attaching a release
+        description: Build and check release artefacts without attaching a release
         type: boolean
         default: false
       soak:
@@ -81,7 +81,7 @@ jobs:
 
   hls-4k-qualification-smoke:
     if: ${{ !inputs.core_packages }}
-    name: Paired 4K playback smoke
+    name: 4K playback smoke (stock FFmpeg)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -95,15 +95,10 @@ jobs:
       - run: scripts/ci-install-ffmpeg.sh
       - run: npx playwright-core install --with-deps chrome
       - run: npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
-      - name: Measure stock live audience delay
-        run: >-
-          npm run test:playback:qualification -- --chrome /opt/google/chrome/chrome
-          --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
-          --resultsDir artifacts/playback-qualification/live-audience-delay
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
-          name: hls-4k-playback-qualification
+          name: hls-4k-stock-playback-smoke
           path: artifacts/playback-qualification/**/*.json
 
   swift-interop:
@@ -200,6 +195,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
+      - run: node --test test/package-core-release.test.mjs
       - run: npm run test:native
       - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm
@@ -220,6 +216,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node --test test/fixture-ice.test.mjs
+      - run: node --test test/package-core-release.test.mjs
       - run: npm run test:native
       - name: Loader suite without the optional real-clock cases
         run: npm run test:swarm
@@ -530,7 +527,7 @@ jobs:
       - run: npm test
 
   core-release-packages:
-    name: native core release packaging
+    name: release packaging
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.core_packages)
     permissions:
       contents: write

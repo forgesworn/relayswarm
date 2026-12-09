@@ -393,7 +393,7 @@ export class PeerLink {
       }, this.drainTimeoutMs);
       const cleanup = () => {
         clearTimeout(timer);
-        this.channel.removeEventListener("bufferedamountlow", done);
+        this.channel.removeEventListener("bufferedamountlow", onLow);
         this.channel.removeEventListener("close", done);
         if (upload.resume === done) delete upload.resume;
       };
@@ -401,7 +401,11 @@ export class PeerLink {
         cleanup();
         resolve();
       };
-      this.channel.addEventListener("bufferedamountlow", done);
+      const onLow = () => {
+        // A queued notification can arrive after other sends fill the buffer.
+        if (this.channel.bufferedAmount <= HIGH_WATER_BYTES) done();
+      };
+      this.channel.addEventListener("bufferedamountlow", onLow);
       this.channel.addEventListener("close", done);
       upload.resume = done;
     });

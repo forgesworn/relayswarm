@@ -1,7 +1,7 @@
 //! Framing 2: piece ranges on `want` and `meta`. The JavaScript link has no
 //! ranges, so these cases are written against the Rust link directly.
 
-use relayswarm_proto::link::{Link, LinkConfig, LinkEvent, Outcome};
+use relayswarm_proto::link::{Link, LinkConfig, LinkEvent, Outcome, HIGH_WATER_BYTES};
 use relayswarm_proto::pieces::{piece_count, range_bytes, PieceRange};
 use serde_json::{json, Value};
 
@@ -259,6 +259,36 @@ fn a_matching_cancel_ends_a_backpressured_range_without_a_low_water_event() {
     assert_eq!(texts(&next).last(), Some(&json!({ "t": "eof", "id": 9 })));
     assert_eq!(holder.bytes_out(), sent + 98_304);
     assert!(!holder.closed());
+}
+
+#[test]
+fn stale_low_water_neither_sends_nor_extends_the_upload_watchdog() {
+    let mut holder = Link::new(config(), NOW);
+    holder.handle_text(NOW, &json!({ "t": "want", "id": 7, "k": KEY, "p": [0, 4] }).to_string());
+    holder.drain_events();
+    holder.serve_response(NOW, Some(object(SIZE)));
+    assert_eq!(
+        holder
+            .drain_events()
+            .iter()
+            .filter(|event| matches!(event, LinkEvent::SendBinary(_)))
+            .count(),
+        9
+    );
+    assert!(holder.upload_waiting());
+    let deadline = NOW + config().drain_timeout_ms;
+    assert_eq!(holder.next_deadline(), Some(deadline));
+
+    holder.buffered_amount_low(NOW + 1000, HIGH_WATER_BYTES + 1);
+    let sent = holder.drain_events().len();
+    let current_deadline = holder.next_deadline();
+    holder.tick(deadline - 1);
+    assert!(!holder.closed());
+    holder.tick(deadline);
+    assert_eq!(
+        (sent, current_deadline, closed(&holder.drain_events())),
+        (0, Some(deadline), Some("upload-drain-timeout"))
+    );
 }
 
 #[test]

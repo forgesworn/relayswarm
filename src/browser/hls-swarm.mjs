@@ -246,6 +246,7 @@ const TRANSPORT_EVENTS = Object.freeze({
     "native-failed", "native-closed", "native-disconnected", "channel-close", "channel-error",
     "protocol", "send-error", "serve-error", "upload-queue", "upload-drain-timeout"],
 });
+const RANGE_TRANSPORT_CLOSES = new Set(["native-failed", "native-closed", "native-disconnected", "channel-close", "channel-error"]);
 const increment = (value) => Math.min(Number.MAX_SAFE_INTEGER, value + 1);
 const PEER_ELIGIBILITY_REASONS = Object.freeze([
   "no-budget", "aborted-before-eligibility", "no-have-no-wait", "no-have-wait",
@@ -1546,6 +1547,9 @@ class HlsSwarm {
         // Whole fallback retains the original parent and first-byte budgets.
         const limit = Math.max(enteredAt, Math.min(mixedEnd - geometry.originReserveMs,
           enteredAt + Math.min(2500, swarm.options.maxPeerWaitMs)));
+        // The Core's clock uses integer milliseconds. Preserve the full
+        // recovery interval while sharing its earlier peer deadline.
+        const peerDeadline = Math.floor(limit);
         const traceLoad = swarm.#traceBegin(context, 0, limit - enteredAt, geometry);
         let phase = 'mixed', originInvoked = false, setupTimer, recoveryTimer, retireSource;
         let observedScope = null, observedGeometry = null;
@@ -1665,7 +1669,7 @@ class HlsSwarm {
           get loaderConfig() { return remainingOriginConfig(config, recoveryDeadline, firstDeadline); } };
         const plan = { deadline: limit, limit, originReserveMs: Math.max(0, mixedEnd - limit), expired: false, onDeadline: null, origin,
           cachedOnly: new Map([...captured].map(([link, entry]) => [link, entry.have])), lateHaveRace: false,
-          bufferedMixed: true, currentValid: current, peerCurrentValid: () => current() && now() < limit,
+          bufferedMixed: true, currentValid: current, peerCurrentValid: () => current() && now() < peerDeadline,
           entryLinkCurrent, revalidateAuthority: true, extend: () => false,
           beforeOriginLoad: () => {
             if (!current() || now() >= firstDeadline) { fallback('before-origin-invalid'); return false; }
@@ -3486,10 +3490,10 @@ class HlsSwarm {
         const receive = state => {
           if (finished) return;
           if (plan.currentValid && !plan.currentValid()) return finish(null, 'reply-current-invalid');
-          // A suspended/throttled page may process a worker message before
-          // its already-expired timer. Fence all credit and commands using
-          // the same absolute origin backstop, not timer task ordering.
-          if ((worker || plan.peerOnly || plan.bufferedMixed) && now() >= hardDeadline) return finish(null, 'reply-recovery-expired');
+          // A suspended page can process a range completion or worker reply
+          // before its deadline timer. Check the absolute recovery deadline
+          // before applying commands or verified credit.
+          if (now() >= hardDeadline) return finish(null, 'reply-recovery-expired');
           if (!state) finish(null, 'reply-state-empty'); else accept(state);
         };
         try {
@@ -3497,12 +3501,34 @@ class HlsSwarm {
           if (result?.then) result.then(receive, () => finish(null, 'submit-rejected')); else receive(result);
         } catch { finish(null, 'submit-threw'); }
       };
+      // A transport close supplies no payload. Repair only the uncovered
+      // pieces using the original source owner and recovery budget.
+      const repairClosedHolder = peer => submit("failed", { source: peer }, at => transfer.failed(at, peer), state => {
+        if (!plan.revalidateAuthority() || !plan.currentValid() || !this.#rangesEnabled() ||
+            worker && (this.transferWorker !== flowWorker || this.transferWorkerState !== 'ready')) {
+          return finish(null, 'peer-failure-authority-current');
+        }
+        apply(state);
+      });
       const run = (command, state) => {
         if (command.t === "request") {
           if (plan.bufferedMixed && !plan.peerCurrentValid()) { submit("tick", {}, at => transfer.tick(at)); return; }
-          const link = ids.get(command.peer), controller = new AbortController();
+          const link = ids.get(command.peer);
+          if (plan.bufferedMixed && (!eligible(link) || this.peerLeases.get(link) !== lease)) {
+            if (originRequests.size > 0 && link.closed && RANGE_TRANSPORT_CLOSES.has(link.closeReason)) {
+              // The source loader can close this link before its WANT. Finish
+              // applying the current commands before submitting the repair.
+              queueMicrotask(() => repairClosedHolder(command.peer));
+              return;
+            }
+            return finish(null, 'request-holder-current');
+          }
+          const [from, to] = bytesOf(command.range), startedAt = now();
+          // Recheck at dispatch: validating a holder can cross the deadline.
+          if (plan.bufferedMixed && startedAt >= deadline) { submit("tick", {}, at => transfer.tick(at)); return; }
+          const controller = new AbortController();
           requests.set(command.peer, controller);
-          const [from, to] = bytesOf(command.range), startedAt = now(), remainingMs = Math.max(1, deadline - startedAt);
+          const remainingMs = Math.max(1, deadline - startedAt);
           let report = null, reportedAt = -Infinity;
           requestCount += 1;
           if (models.get(link).refresh) {
@@ -3528,7 +3554,13 @@ class HlsSwarm {
             slowestMs = Math.max(slowestMs, now() - startedAt);
             const peerCompletedAt = now();
             if (finished) return;
-            if (plan.bufferedMixed && (!eligible(link) || !plan.currentValid())) return finish(null, 'peer-physical-eligibility-current');
+            if (plan.bufferedMixed && !plan.currentValid()) return finish(null, 'peer-physical-eligibility-current');
+            if (plan.bufferedMixed && !eligible(link)) {
+              if (bytes !== null || report?.outcome !== 'closed' || !RANGE_TRANSPORT_CLOSES.has(report.closeReason)) {
+                return finish(null, 'peer-physical-eligibility-current');
+              }
+              return repairClosedHolder(command.peer);
+            }
             if (plan.bufferedMixed && bytes && (peerCompletedAt >= deadline || !plan.peerCurrentValid())) {
               this.multiHolder.unusedBytes += bytes.byteLength;
               submit("tick", {}, at => transfer.tick(at)); return;

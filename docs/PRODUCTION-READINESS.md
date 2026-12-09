@@ -5,6 +5,75 @@ retains the full scope of the feature review. Implementation, automated tests,
 publication, deployment and physical acceptance are separate requirements.
 An entry remains open until the evidence described below exists.
 
+## Source checkpoint — 9 December 2026
+
+This checkpoint covers `main` through `10a0e61` and the revisions linked below.
+The latest published experimental prerelease is
+[v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5).
+The October entries record earlier deployed pilots.
+
+- **P01/P12 live playback.** The maintained comparator runs matched five-minute
+  pairs on one encode, reversing arm order. In a stock FFmpeg run, the first
+  pair saved 16,629,760 origin body bytes and passed the quality gates. The
+  reverse pair saved 4,276,224 bytes and failed the strict quality gate after
+  one dropped frame in a plain-HLS donor. The merged qualification launcher
+  requires both FFmpeg executables and the expected SHA-256 from the in-house
+  build record. Paired playback remains open.
+  [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371) ·
+  [Paired launcher](https://github.com/forgesworn/relayswarm/pull/155)
+- **Three seconds of extra audience lag.** Both hosted Chrome pairs passed
+  playback and sharing. Origin body bytes for common accepted media were
+  identical. Whole-room origin body bytes rose 6.04% across the two pairs.
+  [Audience-lag comparison](STATUS.md#live-delivery-qualification-8-december-2026)
+- **P01/P10 transport recovery.** After a holder disconnect, buffered mixed
+  transfers keep verified origin ranges and repair within the original
+  deadline. The main-thread and worker regressions each fetched exactly 1 MiB
+  from origin across disjoint HTTP 206 responses. JavaScript and Rust also keep
+  the original upload watchdog when a stale WebRTC low-water event arrives
+  while the send buffer is still above its limit. Four focused regressions
+  passed together on merged `10a0e61`. The hosted end-to-end and realtime
+  workflows passed on both pull request heads, including the stock FFmpeg 4K
+  smoke tests.
+  [Holder disconnect](https://github.com/forgesworn/relayswarm/pull/166) ·
+  [Upload backpressure](https://github.com/forgesworn/relayswarm/pull/168)
+- **P02 browser recovery.** Draft `0a50b9a` requires fresh playback evidence
+  after a fatal Media Source Extensions reset. The recovery and demo client
+  suites passed 134 cases. Hosted Chrome passed the recovery suite with stock
+  FFmpeg 8.0.1, including VOD and live media repair. Paired recovery
+  qualification remains open pending the in-house build.
+  [Recovery draft](https://github.com/forgesworn/relayswarm/pull/167) ·
+  [Stock playback job](https://github.com/forgesworn/relayswarm/actions/runs/48211657447/job/147989131839)
+- **P04 admission.** Merged fixes preserve shared request capacity after an
+  address refusal and charge completed ticket issuance against the window in
+  effect when the ticket completes. Field capacity remains open.
+  [Request accounting](https://github.com/forgesworn/relayswarm/pull/153) ·
+  [Issuance accounting](https://github.com/forgesworn/relayswarm/pull/160)
+- **P05/P07 reporting and recovery.** On hosted loopback, the original 360p and
+  720p viewers recovered video and audio 9.987 seconds after a parent crash.
+  A separate hosted run verified consent, replay after restart and on-disk
+  expiry at 302.039 seconds.
+  [Recovery](STATUS.md#live-delivery-qualification-8-december-2026) ·
+  [Reporting receipt](https://github.com/forgesworn/relayswarm/actions/runs/48158421654)
+- **P09/P11 packaging.** Exact `5711cba` passed the clean JavaScript consumer,
+  Android, Apple and binary verification jobs. Release attachment was skipped
+  in this rehearsal.
+  [Packaging run](https://github.com/forgesworn/relayswarm/actions/runs/48186118248)
+- **P10 transport.** On macOS arm64 loopback, the pinned Swift SDK verified
+  108,347 object bytes from two Chrome holders with zero Swift origin bytes.
+  [Hosted interoperability](STATUS.md#hosted-swift-and-chrome-object-transfer-8-december-2026)
+- **P12 provider costs.** The checker now requires both measured rooms to match
+  the preregistered roster before it reports whole-room provider costs. Field
+  savings still require isolated provider meters and applicable tariffs.
+  [Roster check](https://github.com/forgesworn/relayswarm/pull/162) ·
+  [Measurement procedure](FIELD-TEST.md#compare-provider-egress-and-incremental-cost)
+
+Physical Android and iPhone playback, remaining desktop browser coverage,
+separate networks, difficult NAT, independent TURN TLS and expiry, the matching
+fourteen-role short qualifier, and final publication and deployment acceptance
+remain open. The owner deferred the P06 both-quality shared-cap run and the
+7,200-second soak. The full [delivery checklist](#delivery-checklist) still
+applies.
+
 ## Current deployed pilot: 21 October 2026
 
 Exact `140c256` (PR 9) passed all nine required CI jobs, fresh 286-member

@@ -2079,10 +2079,12 @@ Native metadata identifies the same tagged source as the JavaScript metadata.
 
 Extract both Apple archives beside one another to use the local-path Swift
 package; its minimums are iOS 16 and macOS 14, arm64 only. The AAR requires
-Android API 26+ and Kotlin 2.2+; JNA is not required.
-See [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md) for the complete dependency,
-build and verification contract. These are core bindings, with no native
-WebRTC adapter or client application. RelaySwarmKit v0.6.0 separately consumes the v0.3.0 core; its existing WebRTC transport remains macOS arm64 only.
+Android API 26+ and Kotlin 2.2+. For the v0.4.5 AAR, add the JNA dependency
+`net.java.dev.jna:jna:5.14.0@aar` to your app. Current development source uses
+a JNI facade with no JNA dependency. See [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md)
+for the current build and verification contract. These assets contain the
+core bindings only. RelaySwarmKit v0.6.0 separately consumes the v0.3.0 core.
+Its WebRTC transport remains macOS arm64 only.
 
 ## Run the source demo
 
@@ -3604,6 +3606,24 @@ prerelease of 21 October 2026, including failures recorded then, is in
 These runs use synthetic media and a single hosted machine per run. Physical devices,
 public NAT paths, sustained field rooms and provider egress remain under the
 [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md).
+
+## Hosted Swift and Chrome object transfer (8 December 2026)
+
+The [first hosted transport-only run](https://github.com/forgesworn/relayswarm/actions/runs/48180832906)
+used RelaySwarm `778e73ca7298a2b9f661fe290dcb751a11e6a26a`, RelaySwarmKit
+`f312c0a0229397050dd115aa4c854d31477f665d` and Chrome 159.0.8154.59 on
+macOS arm64. Swift verified 108,347 synthetic bytes using schema 3 and native
+framing-2 WebRTC. Two independently observed Chrome holders contributed
+65,536 B and 42,811 B, each through its own accepted native channel. The
+Swift receiver recorded zero origin bytes. Both Chrome holders were seeded
+by loopback HTTP.
+
+The [receipt](https://github.com/forgesworn/relayswarm/actions/runs/48180832906/artifacts/16228631819)
+archive has SHA-256 `f5c67161292150f3fbbc5591253cd8a19ccddf03bdb926be5a8c71f016f94fa7`.
+Its 35 recorded source hashes matched the pinned Git blobs and an independent
+regeneration matched the fixture digest. The run measures synthetic object
+transport on loopback. Media decoding, playback and physical-device acceptance
+have separate evidence requirements.
 
 ## v0.4.5 security maintenance prerelease (3 December 2026)
 
@@ -5487,23 +5507,30 @@ for other holder limits. Loopback traces test the tool only; they do not set sch
 ### Compare provider egress and incremental cost
 
 ```bash
-node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json
+node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json /private/path/room-plan.json
 ```
 
 Use the same exact source, media, viewer roles and matched viewing experience
-for complete origin-only and peer-first room windows. Supply the lowercase
-SHA-256 digest of the recorded or encoded input asset in each window's
-`mediaSha256`. A matching digest identifies the operator-supplied input.
-Use browser playback evidence to establish which live media was presented.
-The digest stays in the private input receipt. Choose the displayed
-resolution, minimum target share and live-lag tolerances before the run.
-Include every viewer, including seeders. Record each role's elapsed exposure
+for complete origin-only and peer-first room windows. Save a separate private
+room plan before execution. Set the exact `revision`, planned window `durationMs`,
+input `mediaSha256` and one unique role per expected viewer, including seeders.
+Set each role's `viewerMs` to its planned exposure within the window. A planned
+late arrival or early departure can have less exposure than `durationMs`.
+
+Supply the lowercase SHA-256 digest of the recorded or encoded input asset in
+each receipt window's `mediaSha256`. The digest identifies the operator-supplied
+input and stays in the private files. Use browser playback evidence to establish
+which live media was presented. Choose the displayed resolution, minimum target
+share and live-lag tolerances before the run. Record each role's elapsed exposure
 (`viewerMs`), including startup and stalls while the viewer is present, and
 the time covered by quality sampling (`qualitySampleMs`). Count time in
 `atTargetMs` only when playback advances at or above the target resolution.
-Enter p95 live lag for the same interval. The validator requires
-equal exposure per role, at least 90% in-target playback and a matching
-quality and lag envelope. Keep the playback and topology receipts privately.
+Enter p95 live lag for the same interval. The validator matches both windows
+and all measured roles and exposures to the separate plan before reporting
+provider totals. It also requires at least 90% in-target playback and a matching
+quality and lag envelope. `roomCoverage.status` is `matched-plan` on a match.
+Keep the plan, playback and topology receipts privately. The operator attests
+that the saved plan preceded both runs and covered every participant.
 
 Use unique opaque meter labels for isolated provider billing boundaries.
 Take cumulative egress readings at the exact start and end of both disjoint,
@@ -5516,7 +5543,22 @@ signalling in origin when its bytes are already included there, or supply a
 separate exclusive signalling meter. Omit unavailable meters, snapshots or
 tariffs. The corresponding measure remains unassessed.
 
-This synthetic input shows a tier crossing and bundled signalling.
+This synthetic room plan goes in the second input file.
+
+```json
+{
+  "version": 1,
+  "revision": "e536132bead41ee473c206f588b6404a6dadc417",
+  "mediaSha256": "08cc5e7fd4ea0dcbd6415ba3d3e4caee67bcb3a32c45c2ebbef078c42d982960",
+  "durationMs": 1800000,
+  "viewers": [
+    {"role": "seeder", "viewerMs": 1800000},
+    {"role": "receiver", "viewerMs": 1800000}
+  ]
+}
+```
+
+Its example receipt shows a tier crossing and bundled signalling.
 
 ```json
 {
@@ -5593,6 +5635,10 @@ egress and incremental traffic rates. Use the browser receipts to establish
 verified peer delivery and use whole-room HTTP media-body measurement for
 origin media traffic. Device wire usage, fixed charges, taxes, credits and
 actual invoices require separate evidence.
+
+For an older receipt, pass `--legacy` before the receipt path. The command
+reports quantities and cost normalised by the reported viewer roles.
+Whole-room coverage remains `unassessed`.
 
 ## Automated coverage and remaining field gates
 
@@ -6296,9 +6342,13 @@ The current source additionally supplies `relayswarm-native` and the
 `relayswarm/native-client` API. It requires an independently trusted digest,
 size, seeder allowlist and explicit endpoint policy. A bounded native attempt
 precedes HTTPS fallback; redirects, excess bytes and wrong digests are refused.
-Cancellation stops rather than starting fallback. The executable creates a
-new verified output atomically and requires installed Node. The original PoC
-journey described above retains its original behaviour. See
+Cancellation stops rather than starting fallback. The executable requires
+installed Node and creates new verified output atomically.
+
+HyperDHT requires Node-API 10, available from Node 22.14 in the 22 series
+and in Node 24. On Node 22.13 the installed receiver can still verify objects
+from a trusted origin. Peer-only requests and seeders report the runtime
+requirement before loading the native addon. See
 [production features](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-FEATURES.md#installed-native-client) and
 [API](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/API.md#installed-native-client).
 
@@ -8277,18 +8327,20 @@ when explicitly dispatched with `core_packages: true`. Ordinary branch pushes
 and pull requests do not run the release-packaging jobs. Their existing
 validation jobs retain their normal behaviour.
 
-The packaging-only dispatch skips the ordinary test matrix, builds Apple and
-Android artefacts, uploads them to Actions and verifies their checksums and
-source commit. Build/download jobs have read-only repository permission.
+The packaging-only dispatch skips the ordinary test matrix, builds Apple,
+Android and JavaScript artefacts, and uploads the checked files to Actions.
+The native verifier checks checksums and source commit for both platforms.
+Build/download jobs have read-only repository permission.
 The attachment job requires **both** a tag-push event and the caller's publish
 flag; a dispatch cannot attach assets, including when dispatched at a tag.
 
 On a tag push, attachment requires an already existing GitHub release for that
 tag. It fails if the release does not exist, and never creates one. Uploads
-omit `--clobber`, so existing release assets are not replaced. Both platforms
-must build and pass the combined verification before attachment. The caller
-grants write permission only to the reusable workflow; only its attachment
-job uses that permission.
+omit `--clobber`, so existing release assets are not replaced. Native attachment
+waits for Apple and Android to pass combined verification and for the clean
+JavaScript consumer checks on both Node versions. The caller grants write
+permission only to the reusable workflow; only its attachment job uses that
+permission.
 
 ## Dry run
 
@@ -8304,9 +8356,9 @@ node scripts/package-core-release.mjs verify artifacts/core-release-download
 The entry point already exists on the default branch, so the dispatch can test
 a new reusable-workflow file on an unmerged candidate branch. Use a fresh
 empty download directory and check out the exact dispatched commit before
-verification. The verifier rejects mismatched source commits, missing or
-unexpected assets and invalid checksums. Actions artefacts are retained for
-30 days; a successful dispatch is not a release or publication.
+verification. The verifier rejects mismatched source commits or package
+versions, missing or unexpected assets and invalid checksums. Actions
+artefacts from a dispatch are retained for 30 days.
 
 ## Assets
 
@@ -8332,6 +8384,10 @@ rules and all six libraries.
 
 ## Local build and scope
 
+Commit changes to build inputs before packaging. Existing ignored build outputs
+can stay in place. In the Apple package's `Sources` directory, the only
+untracked file allowed is the Swift facade that the build regenerates.
+
 ```sh
 npm ci
 node scripts/package-core-release.mjs apple
@@ -8352,12 +8408,24 @@ no native WebRTC adapter, client application or transport dependency.
 
 ## JavaScript and WASM downloads
 
-From a clean release commit after `npm ci`, run `npm run release:build`.
-It checks the committed WASM source stamp, audits the npm package file list,
-bundles the browser loader without external imports and writes the tarball,
-separate module, source metadata and `SHA256SUMS` under `artifacts/release`.
-It creates no tag or release. Verify fresh consumption before uploading those
-files to the same release as the source-matched native assets.
+The packaging workflow builds these downloads from a clean commit with Node
+24. It checks the committed WASM source stamp, audits the npm package file
+list, bundles the browser loader without external imports and writes the
+tarball, separate modules, source metadata and `SHA256SUMS` under
+`artifacts/release`. For a local build, run `npm ci` and `npm run release:build`.
+
+On macOS, the workflow installs the same checksum-verified tarball in a clean
+npm project under Node 24 and another under Node 22.13.0. The installed CLI
+must fetch and verify peer bytes without contacting the origin on Node 24.
+On Node 22.13.0 it must verify the trusted HTTP fallback, reject corrupt bytes
+and decline a peer-only request without opening a relay connection. The logs
+record the tarball digest, package and source version, runtime and resolved
+native dependencies. For a local check, run `node test/native-package-consumer.mjs peer`
+with Node 24 and `node test/native-package-consumer.mjs legacy` with Node 22.13.0.
+
+When attaching the JavaScript downloads to an existing release, use the
+`relayswarm-javascript` Actions artefact from the exact tag commit and verify
+its `SHA256SUMS` before upload. JavaScript attachment is manual.
 
 ---
 
@@ -9083,6 +9151,10 @@ options consistently and uses the committed WASM on the browser thread.
 
 With the repository dependencies, Chrome and FFmpeg with `libx264` installed,
 run the smoke used in CI or collect more samples on one reference machine.
+For qualification, run each media case with both FFmpeg builds. Pass each
+exact executable with `--ffmpeg` and give it a separate `--resultsDir`. See
+[the paired launcher](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md#run-comparisons-with-both-ffmpeg-builds) for the standard
+smoke and live profiles.
 
 ```sh
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
@@ -9243,18 +9315,55 @@ Local media counters provide diagnostics for that comparison. See the
 [production delivery checklist](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md#delivery-checklist)
 and [field test guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#collect-comparable-receipts).
 
-### Live audience-delay comparison
+### Run comparisons with both FFmpeg builds
 
-Run the paired loopback experiment with two-second live HLS segments, a
-consenting donor and a receive-only audience viewer. Both arms use the same
-synthetic 720p and 2160p encode and automatic rendition selection. The donor
-targets eight seconds behind the live edge in each arm. The audience targets
-eight seconds in the control and eleven seconds in the candidate. The two
-viewers start together and the arm order reverses in the second repetition.
+Use a clean source checkout on a trusted Linux host with `jq` and install
+dependencies with `npm ci`. The three-engine profiles also need
+`npm ci --ignore-scripts --prefix test/support/novage`. For capped runs, install
+`iperf3` and the Linux `ip` and `tc` tools and make `sudo` available to the
+calibration and routing checks.
+
+Use the in-house executable's SHA-256 from its build record. Pass both FFmpeg
+executables, one Chrome executable and a new results directory.
 
 ```sh
-npm run test:playback:qualification -- --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
+scripts/qualify-live-ffmpeg-builds.sh --audience-delay \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /path/to/chrome \
+  artifacts/playback-qualification/encoder-pair
 ```
+
+The launcher checks that the in-house digest matches the build record and
+differs from the stock digest before starting playback. Each encoder gets all
+arms of the same profile in its own `stock/` or `in-house/` directory. Read
+both receipts. They include the exact executable digests. The playback
+comparison receipts also include encoded media digests.
+Pull-request checks cover the report code, Linux routing and a short stock
+4K playback smoke. Use `--4k-smoke` to run that smoke with both builds.
+
+Use `--media-recovery` with the same binary arguments and a fresh results
+directory to qualify the five loopback fMP4 MSE recovery journeys. Find the
+receipts at `stock/media-recovery.json` and `in-house/media-recovery.json`.
+Both builds must pass all five journeys with the same Chrome version. The
+launcher runs the second build even if the first fails.
+
+Use `--broadcast-parent-recovery` with the same binary arguments and a fresh
+results directory to qualify live restart with both builds. Install the pinned
+MediaMTX using `npm run broadcast:install` and make `ffprobe` available on PATH.
+The fixture uses the selected FFmpeg for the synthetic RTMP source and both
+broadcaster processes. It audits the running executables through Linux `/proc`,
+kills the initial broadcaster parent and requires both original Chrome viewers
+at 360p and 720p to decode fresh video and audio after restart. Find the receipts
+at `stock/broadcast-parent-recovery.json` and `in-house/broadcast-parent-recovery.json`.
+
+### Live audience-delay comparison
+
+Use `--audience-delay` for the loopback experiment with two-second live HLS
+segments, a consenting donor and a receive-only audience viewer. Both arms
+use the same synthetic 720p and 2160p encode and automatic rendition selection.
+The donor targets eight seconds behind the live edge in each arm. The
+audience targets eight seconds in the control and eleven in the candidate.
+The viewers start together and the arm order reverses in the second repetition.
 
 Read `live-audience-delay.json` in the run directory. `summary.execution`
 reports whether the harness captured the planned arms. `summary.comparison`
@@ -9275,13 +9384,12 @@ media. Version 1 receipts carry only the whole-room comparison.
 
 ### Live audience acquisition horizon
 
-In the **Matched live peer egress** workflow, select **audienceHorizon** and
-three repetitions. Each pair uses the same encode, consenting donor,
-receive-only audience and 10 Mbit/s donor peer-link cap. Both arms target eight
-seconds at the donor and eleven at the audience. The control keeps the
-player's configured 20/30-second forward buffer limits. The treatment sets
-both limits to six seconds at the audience only. Playback uses automatic
-rendition selection in each arm.
+Use `--audience-horizon` with the default three repetitions. Each pair uses
+the same encode, consenting donor, receive-only audience and 10 Mbit/s donor
+peer-link cap. Both arms target eight seconds at the donor and eleven at the
+audience. The control keeps the player's configured 20/30-second forward
+buffer limits. The treatment sets both limits to six seconds at the audience
+only. Playback uses automatic rendition selection in each arm.
 
 Read `live-audience-horizon.json`. Harness execution and the comparison
 verdict are independent. A positive comparison needs more exact HAVEs at the
@@ -9300,16 +9408,16 @@ covers two viewers on direct links with loopback origin and signalling.
 
 ### Five-minute capped live comparison
 
-In the **Matched live peer egress** workflow, select **sustainedComparison**
-and one or two repetitions. The first pair plays plain hls.js HLS first and
-RelaySwarm second. A second pair reverses the order on the same host and
-reuses the same encode and Chrome build. Each room uses synthetic 720p and
-2160p media, two-second segments, automatic rendition selection, eight-second donor and eleven-second
-audience targets, and a calibrated 10 Mbit/s cap on donor peer-link traffic.
+Use `--sustained` with one or two repetitions. The first pair plays plain
+hls.js HLS first and RelaySwarm second. A second pair reverses the order on
+the same host and reuses the same encode and Chrome build. Each room uses
+synthetic 720p and 2160p media, two-second segments, automatic rendition
+selection, eight-second donor and eleven-second audience targets, and a
+calibrated 10 Mbit/s cap on donor peer-link traffic.
 RelaySwarm shares from one consenting donor to a receive-only audience.
 
-Open `sustained-comparison/live-engine-comparison.json`. The 300-second window
-starts at publication, so startup time earns no UHD credit.
+Open `live-engine-comparison.json` in each encoder's directory. The 300-second
+window starts at publication, so startup time earns no UHD credit.
 `summary.execution` reports whether every arm produced the required evidence.
 Each pair records its own `sustainedOutcome`. The summary passes when every
 pair passes. A pair passes when publication and measured lag match,
@@ -9319,16 +9427,14 @@ both matched and whole-room origin body bytes fall. Match lag within one second
 at both p50 and p95 for each seat. Whole-room bytes include incomplete
 responses. The receipt separately shows the shaper's packet drops. The pairs
 measure a synthetic direct path with loopback origin and signalling.
-Select **frameDropDiagnostics** to add per-frame timing brackets around any
+Add `--frame-drop-diagnostics` to include per-frame timing brackets around any
 increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
 per viewer and reports omitted brackets and changes after its last sample.
 
-For encoder qualification, run the same cases with stock FFmpeg and the
-in-house build. Give each run a separate results directory and pass the exact
-executable with `--ffmpeg /path/to/ffmpeg`. The receipt records the encoder's
-version line, executable SHA-256 and encoded media SHA-256. Each encoder
-gets a full plain HLS and RelaySwarm comparison on its own output. The public
-workflow uses Ubuntu's packaged FFmpeg.
+Use `--live-engine-comparison` or `--capped-live-engine-comparison` for the
+30-second comparison with plain hls.js, RelaySwarm and Novage. Add
+`--startup-diagnostics` to the capped profile to capture the timing from
+publication through visible playback.
 
 ## Changes and measurements
 
@@ -9654,6 +9760,11 @@ fallback. Redirects are refused. Exact size and SHA-256 are checked before
 bytes are returned or a new output file is published. Cancellation does not
 start fallback, and existing output files are never replaced.
 
+The HyperDHT transport requires Node-API 10. On Node 22.13, a receiver
+with a trusted origin URL can still use verified HTTP fallback. Seeders and
+peer-only requests require a runtime with Node-API 10, such as Node 22.14 or
+Node 24.
+
 Connections require the expected Noise key and acknowledged handshake writes
 within one connection deadline. Final completion checks the absolute transfer
 deadline even when synchronous work delays an abort timer. Discovery accepts
@@ -9681,6 +9792,75 @@ This checklist tracks the production work requested on 13 October 2026. It
 retains the full scope of the feature review. Implementation, automated tests,
 publication, deployment and physical acceptance are separate requirements.
 An entry remains open until the evidence described below exists.
+
+## Source checkpoint — 9 December 2026
+
+This checkpoint covers `main` through `10a0e61` and the revisions linked below.
+The latest published experimental prerelease is
+[v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5).
+The October entries record earlier deployed pilots.
+
+- **P01/P12 live playback.** The maintained comparator runs matched five-minute
+  pairs on one encode, reversing arm order. In a stock FFmpeg run, the first
+  pair saved 16,629,760 origin body bytes and passed the quality gates. The
+  reverse pair saved 4,276,224 bytes and failed the strict quality gate after
+  one dropped frame in a plain-HLS donor. The merged qualification launcher
+  requires both FFmpeg executables and the expected SHA-256 from the in-house
+  build record. Paired playback remains open.
+  [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371) ·
+  [Paired launcher](https://github.com/forgesworn/relayswarm/pull/155)
+- **Three seconds of extra audience lag.** Both hosted Chrome pairs passed
+  playback and sharing. Origin body bytes for common accepted media were
+  identical. Whole-room origin body bytes rose 6.04% across the two pairs.
+  [Audience-lag comparison](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#live-delivery-qualification-8-december-2026)
+- **P01/P10 transport recovery.** After a holder disconnect, buffered mixed
+  transfers keep verified origin ranges and repair within the original
+  deadline. The main-thread and worker regressions each fetched exactly 1 MiB
+  from origin across disjoint HTTP 206 responses. JavaScript and Rust also keep
+  the original upload watchdog when a stale WebRTC low-water event arrives
+  while the send buffer is still above its limit. Four focused regressions
+  passed together on merged `10a0e61`. The hosted end-to-end and realtime
+  workflows passed on both pull request heads, including the stock FFmpeg 4K
+  smoke tests.
+  [Holder disconnect](https://github.com/forgesworn/relayswarm/pull/166) ·
+  [Upload backpressure](https://github.com/forgesworn/relayswarm/pull/168)
+- **P02 browser recovery.** Draft `0a50b9a` requires fresh playback evidence
+  after a fatal Media Source Extensions reset. The recovery and demo client
+  suites passed 134 cases. Hosted Chrome passed the recovery suite with stock
+  FFmpeg 8.0.1, including VOD and live media repair. Paired recovery
+  qualification remains open pending the in-house build.
+  [Recovery draft](https://github.com/forgesworn/relayswarm/pull/167) ·
+  [Stock playback job](https://github.com/forgesworn/relayswarm/actions/runs/48211657447/job/147989131839)
+- **P04 admission.** Merged fixes preserve shared request capacity after an
+  address refusal and charge completed ticket issuance against the window in
+  effect when the ticket completes. Field capacity remains open.
+  [Request accounting](https://github.com/forgesworn/relayswarm/pull/153) ·
+  [Issuance accounting](https://github.com/forgesworn/relayswarm/pull/160)
+- **P05/P07 reporting and recovery.** On hosted loopback, the original 360p and
+  720p viewers recovered video and audio 9.987 seconds after a parent crash.
+  A separate hosted run verified consent, replay after restart and on-disk
+  expiry at 302.039 seconds.
+  [Recovery](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#live-delivery-qualification-8-december-2026) ·
+  [Reporting receipt](https://github.com/forgesworn/relayswarm/actions/runs/48158421654)
+- **P09/P11 packaging.** Exact `5711cba` passed the clean JavaScript consumer,
+  Android, Apple and binary verification jobs. Release attachment was skipped
+  in this rehearsal.
+  [Packaging run](https://github.com/forgesworn/relayswarm/actions/runs/48186118248)
+- **P10 transport.** On macOS arm64 loopback, the pinned Swift SDK verified
+  108,347 object bytes from two Chrome holders with zero Swift origin bytes.
+  [Hosted interoperability](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#hosted-swift-and-chrome-object-transfer-8-december-2026)
+- **P12 provider costs.** The checker now requires both measured rooms to match
+  the preregistered roster before it reports whole-room provider costs. Field
+  savings still require isolated provider meters and applicable tariffs.
+  [Roster check](https://github.com/forgesworn/relayswarm/pull/162) ·
+  [Measurement procedure](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#compare-provider-egress-and-incremental-cost)
+
+Physical Android and iPhone playback, remaining desktop browser coverage,
+separate networks, difficult NAT, independent TURN TLS and expiry, the matching
+fourteen-role short qualifier, and final publication and deployment acceptance
+remain open. The owner deferred the P06 both-quality shared-cap run and the
+7,200-second soak. The full [delivery checklist](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md#delivery-checklist) still
+applies.
 
 ## Current deployed pilot: 21 October 2026
 

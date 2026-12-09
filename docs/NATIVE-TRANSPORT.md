@@ -145,8 +145,12 @@ The current source additionally supplies `relayswarm-native` and the
 `relayswarm/native-client` API. It requires an independently trusted digest,
 size, seeder allowlist and explicit endpoint policy. A bounded native attempt
 precedes HTTPS fallback; redirects, excess bytes and wrong digests are refused.
-Cancellation stops rather than starting fallback. The executable creates a
-new verified output atomically and requires installed Node. The original PoC
-journey described above retains its original behaviour. See
+Cancellation stops rather than starting fallback. The executable requires
+installed Node and creates new verified output atomically.
+
+HyperDHT requires Node-API 10, available from Node 22.14 in the 22 series
+and in Node 24. On Node 22.13 the installed receiver can still verify objects
+from a trusted origin. Peer-only requests and seeders report the runtime
+requirement before loading the native addon. See
 [production features](PRODUCTION-FEATURES.md#installed-native-client) and
 [API](API.md#installed-native-client).

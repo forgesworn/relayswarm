@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { reportFieldCost } from "../scripts/field-cost-report.mjs";
 
 const durationMs = 1800000;
 const mediaSha256 = "08cc5e7fd4ea0dcbd6415ba3d3e4caee67bcb3a32c45c2ebbef078c42d982960";
+const revision = "e536132bead41ee473c206f588b6404a6dadc417";
+const roomPlan = () => ({ version: 1, revision, mediaSha256, durationMs, viewers: [
+  { role: "receiver", viewerMs: 1800000 }, { role: "seeder", viewerMs: 1800000 },
+] });
 const window = startMs => ({
   startMs, endMs: startMs + durationMs, mediaSha256,
   viewers: ["seeder", "receiver"].map(role => ({
@@ -23,7 +32,7 @@ function receipt() {
   });
   return {
     version: 1,
-    revision: "e536132bead41ee473c206f588b6404a6dadc417",
+    revision,
     quality: { width: 1920, height: 1080, minTargetPermille: 950, maxTargetDeltaPermille: 25,
       maxLiveLagP95Ms: 5000, maxLiveLagDeltaMs: 500 },
     windows: { originOnly, peerFirst },
@@ -39,7 +48,9 @@ function receipt() {
 
 test("matches the full room, counts unbundled egress once and prices crossed tariff tiers", () => {
   const input = receipt();
-  const report = reportFieldCost(input);
+  input.windows.peerFirst.viewers.reverse();
+  const report = reportFieldCost(input, roomPlan());
+  assert.deepEqual(report.roomCoverage, { status: "matched-plan", viewerCount: 2, durationMs });
   assert.equal(report.matchedViewerMs, 3600000);
   assert.deepEqual(report.providerEgress, {
     status: "assessed",
@@ -59,28 +70,89 @@ test("matches the full room, counts unbundled egress once and prices crossed tar
   assert.equal(JSON.stringify(report).includes(mediaSha256), false);
 });
 
-test("rounds cost after summing and normalises by the whole matched exposure", () => {
+test("rounds cost after summing and labels unassessed legacy room coverage", () => {
   const input = receipt();
   for (const arm of Object.values(input.windows)) arm.viewers.pop();
   input.boundaries.origin.tariff = { currency: "GBP", unitBytes: 3, referenceBytes: 0,
     tiers: [{ throughBytes: null, microsPerUnit: 1 }] };
   input.boundaries.turn.tariff.tiers[0].microsPerUnit = 0;
-  assert.deepEqual(reportFieldCost(input).incrementalCost, {
+  const report = reportFieldCost(input);
+  assert.deepEqual(report.roomCoverage, { status: "unassessed", reason: "missing-room-plan" });
+  assert.match(report.scope, /reported viewers only/u);
+  assert.equal(report.matchedViewerMs, durationMs);
+  assert.deepEqual(report.incrementalCost, {
     status: "assessed", currency: "GBP",
     estimatedMicros: { originOnly: 67, peerFirst: 33, delta: -33 },
     estimatedMicrosPerViewerHour: { originOnly: 133, peerFirst: 67, delta: -67 },
   });
 });
 
+test("rejects an identical viewer omission in both arms", () => {
+  const input = receipt();
+  for (const arm of Object.values(input.windows)) arm.viewers.shift();
+  assert.equal(reportFieldCost(input).providerEgress.status, "assessed");
+  assert.throws(() => reportFieldCost(input, roomPlan()), /viewer roles differ from the room plan/u);
+});
+
+test("accepts planned partial attendance and rejects equal unplanned exposure loss", () => {
+  const input = receipt(), plan = roomPlan();
+  plan.viewers.find(viewer => viewer.role === "receiver").viewerMs = 1200000;
+  for (const arm of Object.values(input.windows)) {
+    Object.assign(arm.viewers.find(viewer => viewer.role === "receiver"), { viewerMs: 1200000, qualitySampleMs: 1200000, atTargetMs: 1180000 });
+  }
+  assert.equal(reportFieldCost(input, plan).matchedViewerMs, 3000000);
+  assert.throws(() => reportFieldCost(input, roomPlan()), /viewer exposure differs from the room plan/u);
+});
+
+test("binds the room plan to the exact source, media, window and unique roles", () => {
+  const input = receipt();
+  assert.throws(() => reportFieldCost(input, { ...roomPlan(), revision: "0".repeat(40) }), /plan source revision or media digest/u);
+  assert.throws(() => reportFieldCost(input, { ...roomPlan(), mediaSha256: "f".repeat(64) }), /plan source revision or media digest/u);
+  assert.throws(() => reportFieldCost(input, { ...roomPlan(), durationMs: durationMs + 1 }), /window duration differs/u);
+  const plan = roomPlan();
+  plan.viewers[0].role = plan.viewers[1].role;
+  assert.throws(() => reportFieldCost(input, plan), /Invalid planned viewer role or exposure/u);
+  plan.viewers[0].role = "another-receiver";
+  assert.throws(() => reportFieldCost(input, plan), /viewer roles differ/u);
+});
+
+test("CLI requires a separate plan unless the operator explicitly reads a legacy receipt", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "relayswarm-field-cost-test-"));
+  try {
+    const input = receipt(), receiptPath = join(scratch, "receipt.json"), planPath = join(scratch, "plan.json");
+    const command = fileURLToPath(new URL("../scripts/field-cost-report.mjs", import.meta.url));
+    const run = (...args) => spawnSync(process.execPath, [command, ...args], { encoding: "utf8", timeout: 5000 });
+    for (const arm of Object.values(input.windows)) arm.viewers.shift();
+    await Promise.all([writeFile(receiptPath, JSON.stringify(input)), writeFile(planPath, JSON.stringify(roomPlan()))]);
+    const missing = run(receiptPath);
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.match(missing.stderr, /FIELD-RECEIPT\.json ROOM-PLAN\.json/u);
+    assert.equal(missing.stdout, "");
+    const strict = run(receiptPath, planPath);
+    assert.equal(strict.status, 1, strict.stderr);
+    assert.match(strict.stderr, /viewer roles differ from the room plan/u);
+    assert.equal(strict.stdout, "");
+    const legacy = run("--legacy", receiptPath);
+    assert.equal(legacy.status, 0, legacy.stderr);
+    assert.equal(JSON.parse(legacy.stdout).roomCoverage.status, "unassessed");
+    await writeFile(receiptPath, JSON.stringify(receipt()));
+    const complete = run(receiptPath, planPath);
+    assert.equal(complete.status, 0, complete.stderr);
+    assert.equal(JSON.parse(complete.stdout).roomCoverage.status, "matched-plan");
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("missing providers and rates are explicitly unassessed", () => {
   const input = receipt();
   delete input.boundaries.turn.tariff;
-  let report = reportFieldCost(input);
+  let report = reportFieldCost(input, roomPlan());
   assert.equal(report.providerEgress.status, "assessed");
   assert.deepEqual(report.incrementalCost, { status: "unassessed", missingCounters: [], missingTariffs: ["turn"] });
   delete input.boundaries.origin.snapshots.peerFirst;
   delete input.boundaries.signalling;
-  report = reportFieldCost(input);
+  report = reportFieldCost(input, roomPlan());
   assert.equal(report.providerEgress.status, "unassessed");
   assert.deepEqual(report.providerEgress.missingCounters, ["origin", "signalling"]);
   assert.equal(report.providerEgress.perBoundary.origin, null);
