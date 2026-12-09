@@ -196,6 +196,32 @@ zero bytes on both arms at every size. Chrome rejected a changed
 certificate hash, and the receiver rejected an entire WebTransport object
 when given the wrong expected SHA-256.
 
+#### Fixed delay on Linux loopback
+
+The [9 December hosted run](https://github.com/forgesworn/relayswarm/actions/runs/48195535828)
+used Chrome 159.0.8154.58 on a single Linux host. The four profiles applied
+0, 12, 12 and 0 ms of packet delay in order inside an isolated network
+namespace, with alternating transport order in each profile. The UDP echo
+probe measured at least 24.05 ms of added round-trip time. The receipt
+records reciprocal WebRTC host candidates, both transports' loopback routes
+and queue counters for every sample. The queue recorded zero drops, and
+the run removed the namespace without forcing any process to stop.
+
+Each cell is the median of four verified requests, measured after readiness.
+All 48 requests met the 3,000 ms deadline.
+
+| Object | WebRTC, baseline | WebTransport, baseline | WebRTC, added delay | WebTransport, added delay |
+|---|---:|---:|---:|---:|
+| 200,000 B | 14.4 ms | 3.1 ms | 150.2 ms | 81.2 ms |
+| 670,000 B | 37.9 ms | 6.1 ms | 213.4 ms | 124.2 ms |
+| 6 MiB | 336.4 ms | 52.7 ms | 977.8 ms | 209.9 ms |
+
+For 6 MiB with added delay, median readiness was 101.8 ms on WebRTC and
+60.4 ms on WebTransport. The WebRTC requests ranged from 770.9 to 1,237.6 ms
+and WebTransport ranged from 208.4 to 210.4 ms. This measures a Chrome peer
+sender and a Go server sender with different framing. The link had fixed
+delay and no configured bandwidth cap, packet loss or jitter.
+
 ### HTTP/2 and WebTransport origin fan-out
 
 Use the same pinned Go helper to serve an identical 6 MiB object from
