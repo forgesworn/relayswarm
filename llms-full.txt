@@ -4077,6 +4077,47 @@ fetched 835,584 B more from origin. The full comparison failed the
 playback, same-media and origin-improvement gates.
 [Hosted frame diagnostics and playback receipts](https://github.com/forgesworn/relayswarm/actions/runs/48364789243/artifacts/16316610730)
 
+### Full-window drop timing and Chrome decoder readback
+
+On `ace8a66`, the paired repeat used the same binary digests, Chrome
+159.0.8154.58, eight-second targets and calibrated 10 Mbit/s donor
+cap. The one-second buckets accounted for all 106 in-window drops
+across eight of 32 viewer windows. Eight drops had counter reads on
+opposite sides of a bucket boundary. The detailed brackets captured
+29 drops. No viewer added drops between its last in-window sample and
+terminal capture. All 32 windows had zero stalls and fatal errors.
+Every viewer reported Chrome's `FFmpegVideoDecoder` with the platform
+flag false, `RendererImpl`, and 3840×2160 at capture. CDP reported zero
+pipeline errors or error-level media logs.
+
+The largest burst shifted to the plain HLS Sapflow audience in repeat 2.
+It recorded 94 drops, with ten drops counted in each of the final eight
+one-second buckets. Between the last detailed bracket and the final
+increase, Chrome submitted 154 frames and dropped 77 over 7.700 s of
+media time, yielding 20 submitted frames per second on the 30 fps input.
+The same-room donor recorded zero drops. Both viewers fetched
+108,087,375 B from origin, with zero failed requests. The audience
+requested the final UHD segment with 5.90 s buffered. Linux supplied
+30 host CPU pressure readings per room. The affected room's pressure
+averaged 10.45% from seconds 22 to 29. Five clean rooms reported a
+higher average over the same span. The final drop bucket extends past
+the last pressure reading. The previous stock FFmpeg outlier submitted
+about 20.24 frames per second over its final 12.45 s. These measurements
+locate the reduced cadence, with the responsible browser stage still
+unresolved.
+
+All four pairs matched accepted media. Bounded delivery reduced matched
+and whole-room origin bytes against unbounded delivery in every pair.
+Both Sapflow audiences in the bounded RelaySwarm rooms had zero drops.
+The overall zero-drop gate still failed across the matched rooms.
+
+| Packager | Bounded audience origin saving against its plain HLS audience | Whole-room origin bytes saved against unbounded, by repeat |
+|----------|--------------------------------------------------------------:|----------------------------------------------------------:|
+| Sapflow | 7.49% and 8.58% | 6,602,752 B and 7,782,400 B |
+| Stock FFmpeg | 7.22% and 8.16% | 6,307,840 B and 7,323,648 B |
+
+[Hosted full-window diagnostics and playback receipts](https://github.com/forgesworn/relayswarm/actions/runs/48370321987/artifacts/16320066455)
+
 ### Adaptive startup and quality selection
 
 The same source was tested in Ubuntu x64 Chrome 159.0.8154.58 with frozen
