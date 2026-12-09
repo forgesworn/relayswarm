@@ -48,6 +48,16 @@ pre-encoded rendition, with native RTMP input on Sapflow and a paced file on
 FFmpeg. The receipt records the input and executable SHA-256 values.
 [Passing broadcaster receipt](https://github.com/forgesworn/relayswarm/actions/runs/48390067607/artifacts/16329706726)
 
+A repeat with the visible frame probe recorded a 2.50 s frame gap across
+the native sender reconnect, with 1.45 s of that gap before restarting
+the sender and 1.05 s afterwards. An initial comparison of four- and
+seven-second targets on the same runner paused the producer process.
+The stock FFmpeg arm recorded one 250 ms frame gap at four seconds and
+zero stalls at seven. The native sender hit an interrupted system call
+after the pause in one arm, and playback recovery timed out in the other.
+The native pair failed the trial.
+[Reconnect timing and initial buffer receipts](https://github.com/forgesworn/relayswarm/actions/runs/48391568994/artifacts/16330140078)
+
 The first hosted trial verified both producers' opening signed objects and
 exact byte ranges. The browser check timed out on both arms with the smaller
 test viewport, before exercising sender reconnect.

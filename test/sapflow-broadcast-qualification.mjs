@@ -14,6 +14,7 @@ import { parseArgs } from "node:util";
 import { verifySegmentCommitment } from "../src/browser/segment-commitment.mjs";
 import { parseHlsMaster, parseHlsMedia } from "../src/hls-media-catalogue.mjs";
 import { installBroadcastRecoveryFrameProbe } from "./support/broadcast-recovery-frame-probe.mjs";
+import { startBroadcastRtmpSuspension } from "./support/broadcast-rtmp-suspension.mjs";
 
 const fixtureSha256 = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const fixtureBytes = 11_565_393;
@@ -75,9 +76,6 @@ function child(label, file, args, directory, env) {
       assert.ok(process.exitCode === null && process.signalCode === null, `${label} stopped: ${errors.trim()}`);
     },
     output: () => output,
-    send(signal) {
-      assert.ok(process.exitCode === null && process.signalCode === null && !spawnError && process.kill(signal), `${label} cannot be signalled`);
-    },
     async close(signal = "SIGTERM") {
       if (process.exitCode !== null || process.signalCode !== null || spawnError) return closed;
       process.kill(signal);
@@ -258,7 +256,7 @@ async function play(context, origin, arm) {
   return page;
 }
 
-async function suspendPublisher(sender, page, published, arm) {
+async function suspendRtmp(relay, page, published, arm) {
   const currentPublication = async () => {
     const latest = (await published()).at(-1);
     assert.ok(latest, "The live playlist must retain a complete segment");
@@ -266,16 +264,16 @@ async function suspendPublisher(sender, page, published, arm) {
   };
   const initial = await currentPublication();
   const advances = [initial];
-  const timing = arm.suspension = { plannedPauseMs: senderOutageMs, advances };
+  const timing = arm.suspension = { plannedPauseMs: senderOutageMs, advances, transport: "loopback-sender-to-receiver-rtmp" };
   timing.before = await page.evaluate(readPlayer);
   assert.equal(timing.before.targetSeconds, arm.targetSeconds, "Chrome did not use the assigned live target");
   const suspend = (async () => {
-    sender.send("SIGSTOP");
-    timing.pauseEpochMs = epoch();
+    timing.held = relay.hold();
+    timing.pauseEpochMs = timing.held.heldAtEpochMs;
     try { await sleep(senderOutageMs, undefined, { signal: interruption.signal }); }
     finally {
-      sender.send("SIGCONT");
-      timing.resumeEpochMs = epoch();
+      timing.resumed = relay.resume();
+      timing.resumeEpochMs = timing.resumed.resumedAtEpochMs;
     }
   })();
   suspend.catch(() => {});
@@ -291,17 +289,24 @@ async function suspendPublisher(sender, page, published, arm) {
     }, "No advancing public playlist after producer resume");
   } finally { await suspend; }
   timing.pauseMs = timing.resumeEpochMs - timing.pauseEpochMs;
+  assert.equal(timing.held.forwardedUpstreamBytes, timing.resumed.forwardedUpstreamBytes, "Upstream bytes crossed the active RTMP hold");
   timing.quietPublicationMs = timing.firstPostResume.observedEpochMs - advances.at(-2).observedEpochMs;
-  assert.ok(timing.quietPublicationMs >= 3000, "The producer stop did not yield a comparable publication gap");
-  await page.waitForFunction(({ sequence, discontinuity }) => window.relaySwarmDemo.report().player.fragments.some(fragment =>
-    fragment.sequence >= sequence && fragment.discontinuity === discontinuity && fragment.source === "origin"), timing.firstPostResume, { timeout: 12_000 });
-  const accepted = await page.evaluate(readPlayer);
-  await page.waitForFunction(({ mediaTime, decodedAudioBytes }) => window.broadcastQualification.last?.mediaTime >= mediaTime + 2 &&
-    document.querySelector("video").webkitAudioDecodedByteCount > decodedAudioBytes,
-  { mediaTime: accepted.last.mediaTime, decodedAudioBytes: accepted.decodedAudioBytes }, { timeout: 10_000 });
-  timing.after = await page.evaluate(readPlayer);
-  timing.frames = await page.evaluate(bounds => window.broadcastQualification.snapshotRecovery(bounds),
-    { pauseEpochMs: timing.pauseEpochMs, resumeEpochMs: timing.resumeEpochMs });
+  assert.ok(timing.quietPublicationMs >= 3000, "The RTMP hold did not yield a comparable publication gap");
+  try {
+    await page.waitForFunction(({ sequence, discontinuity }) => window.relaySwarmDemo.report().player.fragments.some(fragment =>
+      fragment.sequence >= sequence && fragment.discontinuity === discontinuity && fragment.source === "origin"), timing.firstPostResume, { timeout: 12_000 });
+    timing.accepted = await page.evaluate(readPlayer);
+    await page.waitForFunction(({ mediaTime, decodedAudioBytes }) => window.broadcastQualification.last?.mediaTime >= mediaTime + 2 &&
+      document.querySelector("video").webkitAudioDecodedByteCount > decodedAudioBytes,
+    { mediaTime: timing.accepted.last.mediaTime, decodedAudioBytes: timing.accepted.decodedAudioBytes }, { timeout: 10_000 });
+  } finally {
+    timing.after = await page.evaluate(readPlayer);
+    timing.frames = await page.evaluate(bounds => window.broadcastQualification.snapshotRecovery(bounds),
+      { pauseEpochMs: timing.pauseEpochMs, resumeEpochMs: timing.resumeEpochMs });
+    timing.transportAfter = relay.snapshot();
+  }
+  assert.ok(timing.transportAfter.senderConnected && timing.transportAfter.receiverConnected &&
+    timing.transportAfter.forwardedUpstreamBytes > timing.resumed.forwardedUpstreamBytes, "The held RTMP connection did not resume delivery");
   assertPlayback(timing.after);
   const { coverage } = timing.frames;
   assert.ok(timing.frames.continuouslyVisible && coverage.beforePause && coverage.afterResume && coverage.observedThroughCutoff &&
@@ -312,7 +317,9 @@ const destination = resolve(values.receipt);
 await mkdir(dirname(destination), { recursive: true });
 const receiptFile = await open(destination, "wx", 0o600);
 const receipt = { v: 1, kind: bufferTrial ? "relayswarm-broadcast-buffer-trial" : "relayswarm-paired-sapflow-broadcast", ok: false,
-  scope: "loopback, fixed 720p pre-encoded AVC/AAC, native RTMP to Sapflow or paced file to stock FFmpeg, fMP4 stream copy, same signed publisher and Chrome",
+  scope: bufferTrial
+    ? "loopback, fixed 720p pre-encoded AVC/AAC, same native RTMP sender and transport hold to each packager, fMP4 stream copy, same signed publisher and Chrome"
+    : "loopback, fixed 720p pre-encoded AVC/AAC, native RTMP to Sapflow or paced file to stock FFmpeg, fMP4 stream copy, same signed publisher and Chrome",
   failures: [], arms: [] };
 const cleanup = [];
 const git = (...args) => execFileSync("git", args, { cwd: project, encoding: "utf8", timeout: 5000 }).trim();
@@ -354,9 +361,23 @@ try {
         owned.push(() => process.close());
         return process;
       };
-      let origin, sender, startSender, receiver, broadcast;
+      const stream = "event-relayswarm-test";
+      const launchRtmp = port => launch("RTMP sender", binary["rtmp-publish"], [`127.0.0.1:${port}`, "live", stream, input], cwd, env);
+      let origin, sender, startSender, receiver, broadcast, relay;
+      const relaySender = async receiverPort => {
+        relay = await startBroadcastRtmpSuspension({ receiverPort });
+        owned.push(() => relay.close());
+        const source = launchRtmp(relay.port);
+        await waitFor(() => {
+          source.check();
+          const status = relay.snapshot();
+          if (status.failure) throw new Error(status.failure);
+          return status.senderConnected && status.receiverConnected;
+        }, "The RTMP relay did not connect the sender and receiver", 3500);
+        return source;
+      };
       if (engine === "sapflow") {
-        const [httpPort, rtmpPort] = await localPorts(), stream = "event-relayswarm-test";
+        const [httpPort, rtmpPort] = await localPorts();
         const upstream = `http://127.0.0.1:${httpPort}/live/${stream}/`;
         receiver = launch("Sapflow", binary.sapflow, [], cwd, { ...env,
           SAPFLOW_HTTP_ADDR: `127.0.0.1:${httpPort}`, SAPFLOW_RTMP_ADDR: `127.0.0.1:${rtmpPort}`, SAPFLOW_SRT_ADDR: "127.0.0.1:0",
@@ -379,8 +400,8 @@ try {
         const waitingPage = await read(waiting, "/");
         assert.match(waitingPage.headers.get("content-type") ?? "", /^text\/html/u);
         assert.match(waitingPage.body.toString(), /Waiting for the broadcast/u);
-        startSender = () => launch("RTMP sender", binary["rtmp-publish"], [`127.0.0.1:${rtmpPort}`, "live", stream, input], cwd, env);
-        sender = startSender();
+        startSender = () => launchRtmp(rtmpPort);
+        sender = bufferTrial ? await relaySender(rtmpPort) : startSender();
         origin = await waitFor(() => {
           receiver.check(); sender.check(); broadcast.check();
           return /RelaySwarm broadcaster player: (http:\/\/(?:localhost|127\.0\.0\.1):\d+\/?)\s/u.exec(broadcast.output())?.[1];
@@ -388,14 +409,20 @@ try {
         assert.equal(new URL(origin).origin, new URL(waiting).origin, "The broadcaster moved to a different listener");
         arm.verifiedWaitingHandoff = true;
       } else {
-        sender = launch("stock FFmpeg", binary.ffmpeg, ["-nostdin", "-hide_banner", "-loglevel", "error", "-readrate", "1", "-copyts", "-i", input,
+        const [rtmpPort] = bufferTrial ? await localPorts() : [];
+        const source = bufferTrial
+          ? ["-rtmp_listen", "1", "-timeout", "12", "-rw_timeout", "12000000", "-copyts", "-i", `rtmp://127.0.0.1:${rtmpPort}/live/${stream}`]
+          : ["-readrate", "1", "-copyts", "-i", input];
+        const packager = launch("stock FFmpeg", binary.ffmpeg, ["-nostdin", "-hide_banner", "-loglevel", "error", ...source,
           "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_segment_type", "fmp4",
           "-hls_list_size", "24", "-start_number", "7", "-hls_fmp4_init_filename", "000000000000_init.mp4",
           "-hls_flags", "independent_segments+temp_file+omit_endlist", "-hls_segment_filename", join(cwd, "000000000000_seg%d.mp4"),
           join(cwd, "stream.m3u8")], cwd, env);
+        if (bufferTrial) receiver = packager;
+        sender = bufferTrial ? await relaySender(rtmpPort) : packager;
         await writeFile(join(cwd, "master.m3u8"), "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nstream.m3u8\n");
         await waitFor(async () => {
-          sender.check();
+          receiver?.check(); sender.check();
           return Boolean(await stat(join(cwd, "stream.m3u8")).catch(error => { if (error.code !== "ENOENT") throw error; }));
         }, "FFmpeg did not publish a live playlist");
         const demo = await startDemoServer({ mediaDir: cwd, manifest: "master.m3u8", publisherState: join(cwd, "publisher.json"), iceServers: [] });
@@ -421,7 +448,7 @@ try {
       assertPlayback(arm.playback);
       assert.equal(arm.playback.stalls, 0, "Unexpected stall during healthy playback");
 
-      if (bufferTrial) await suspendPublisher(sender, page, published, arm);
+      if (bufferTrial) await suspendRtmp(relay, page, published, arm);
       else if (startSender) {
         assert.equal((await sender.close("SIGKILL")).signal, "SIGKILL", "The owned RTMP sender must be interrupted");
         const stoppedAt = epoch();
