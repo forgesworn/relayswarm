@@ -50,9 +50,11 @@ The October entries record earlier deployed pilots.
   [Paired recovery and binary identities](https://github.com/forgesworn/relayswarm/actions/runs/48270815588/artifacts/16266384491)
 - **Native Sapflow.** The RTMP sender and Sapflow packager exercised the
   eight-second live target and sender reconnect in Chrome on loopback.
-  A four-trial comparison found two startup frame drops and no stalls.
-  Moving the audience to the 11-second target increased origin response
-  bytes in both paired orders. The strict playback gate remains open.
+  The five-minute Sapflow trials saved 18.13% and 18.20% in origin media
+  bodies at that target. Sapflow and the stock FFmpeg reference had zero
+  stalls but dropped frames across both delivery modes. Moving the audience
+  to the 11-second target in the short Sapflow trials increased origin
+  response bytes in both trial orders. The strict playback gate remains open.
   [Sapflow playback evidence](STATUS.md#native-sapflow-playback-9-december-2026)
 - **P04 admission.** Merged fixes preserve shared request capacity after an
   address refusal and charge completed ticket issuance against the window in

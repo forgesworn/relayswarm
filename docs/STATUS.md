@@ -118,7 +118,23 @@ Chrome's Long Tasks observer recorded zero entries in all 32 viewer windows
 across the two comparisons, including at every bracketed drop.
 [Matched hosted receipts](https://github.com/forgesworn/relayswarm/actions/runs/48295712468/artifacts/16279829515)
 
-### Five-minute stock reference
+### Five-minute Sapflow and stock FFmpeg delivery
+
+On Ubuntu x64, Chrome 159.0.8154.58 played four 300-second trials in Sapflow,
+stock FFmpeg 6.1.1, stock FFmpeg, Sapflow order. In each trial the two rooms
+accepted the same 308 media objects per viewer role at the eight-second live
+target. Peer-first fetched 19,061,019 B and 19,131,084 B less from origin in
+the Sapflow trials (18.13% and 18.20%). The FFmpeg trials saved 18,989,562 B
+and 19,174,364 B (18.17% and 18.35%). All savings came from the receivers.
+The matched-media and whole-window reductions were equal in each trial.
+
+All 16 viewer windows played at 720p with zero stalls or fatal errors.
+They dropped 51 frames across both room modes, 44 on the opening segment.
+Every viewer accepted sequence 17, and 14 had a first rendered packet
+attributed to the same source keyframe. One viewer under each packager lacked
+that render witness, leaving the exact startup comparison incomplete. The
+origin accounting was complete. Both packagers failed strict playback.
+[Hosted five-minute receipts](https://github.com/forgesworn/relayswarm/actions/runs/48294999476/artifacts/16281512066)
 
 On macOS arm64, stock FFmpeg 8.0.1 and Chrome 158.0.8127.108 passed the
 300-second synthetic 720p trial with zero drops, stalls or fatal errors
