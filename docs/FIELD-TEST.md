@@ -222,6 +222,22 @@ The **Live HLS comparison reports** workflow can run both cases on Ubuntu with
 `sapflow=true`. It builds the same pinned sources and retains the Chrome
 playback receipts.
 
+For the three-second audience delay comparison, dispatch with
+`sapflow_delay=true`. The workflow runs two steady playback pairs, in
+8/11 and 11/8 second order. Donors keep an eight-second live target. The
+receiver in each room uses the target for that arm, including the HTTP-only
+control. Chrome samples the player’s live-edge lag estimate during visible
+frame presentation and records frame timestamps for segments it can
+identify. The report checks the measured lag and the playback counters
+sampled just after the cutoff. It compares whole-room HTTP response
+bodies and the bodies for complete objects accepted in both arms. It
+retains both pairs and the four underlying playback receipts.
+
+The same test can be run locally by using `--receiver-live-sync 8` or
+`--receiver-live-sync 11` with distinct receipt paths in the same order.
+Pass the four receipts to `node test/sapflow-audience-delay-report.mjs` in
+run order to reproduce the comparison.
+
 ## Use separate devices and networks
 
 Remote browsers need an HTTPS address trusted by the devices. Configure an

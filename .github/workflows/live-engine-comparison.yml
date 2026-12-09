@@ -11,6 +11,7 @@ on:
       - test/live-*-report*.mjs
       - test/playback-frame-drops.test.mjs
       - test/qualify-live-ffmpeg-builds.test.mjs
+      - test/sapflow-*.mjs
       - test/support/playback-frame-drops.mjs
       - test/support/playback-http-body.mjs
       - test/support/novage/**
@@ -21,13 +22,17 @@ on:
         description: Run native Sapflow Chrome playback on Linux
         type: boolean
         default: false
+      sapflow_delay:
+        description: Compare native Sapflow with three extra seconds of receiver lag on Linux
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -41,12 +46,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:playback:qualification:report
-      - run: node --test test/playback-frame-drops.test.mjs
+      - run: node --test test/playback-frame-drops.test.mjs test/sapflow-audience-delay-report.test.mjs
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow }}
-    name: Native Sapflow playback and sender reconnect
+    if: ${{ inputs.sapflow || inputs.sapflow_delay }}
+    name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -81,11 +86,13 @@ jobs:
           cargo build --locked -p sapflow --bin sapflow
           cargo build --locked -p sapflow-rtmp --example rtmp-publish
       - name: Reconstruct the pinned input
+        id: sapflow-input
         run: |
           python3 test/support/prepare-sapflow-browser-input.py \
             --source-checkout artifacts/sapflow-checkouts/fixture-source \
             --output "$RUNNER_TEMP/sapflow-playback-input.flv"
-      - name: Run both live playback scenarios
+      - name: Run steady playback and sender reconnect
+        if: ${{ inputs.sapflow }}
         run: |
           native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
           args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish"
@@ -94,6 +101,23 @@ jobs:
           npm run test:playback:sapflow -- "${args[@]}" --receipt artifacts/sapflow-playback/steady.json || steady=$?
           npm run test:playback:sapflow -- "${args[@]}" --receipt artifacts/sapflow-playback/reconnect.json --restart-sender || reconnect=$?
           test "$steady" -eq 0 && test "$reconnect" -eq 0
+      - name: Compare eight- and eleven-second receiver targets
+        if: ${{ !cancelled() && steps.sapflow-input.outcome == 'success' && inputs.sapflow_delay }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish"
+                --input "$RUNNER_TEMP/sapflow-playback-input.flv" --chrome /opt/google/chrome/chrome)
+          quality=0 report=0 index=0
+          receipts=()
+          for target in 8 11 11 8; do
+            index=$((index + 1))
+            receipt="artifacts/sapflow-playback/delay-$index-$target.json"
+            receipts+=("$receipt")
+            npm run test:playback:sapflow -- "${args[@]}" --receipt "$receipt" --receiver-live-sync "$target" || quality=$?
+          done
+          node test/sapflow-audience-delay-report.mjs "${receipts[@]}" > artifacts/sapflow-playback/delay-report.json || report=$?
+          cat artifacts/sapflow-playback/delay-report.json
+          test "$quality" -eq 0 && test "$report" -eq 0
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

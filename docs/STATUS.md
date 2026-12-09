@@ -18,6 +18,24 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Native Sapflow playback (9 December 2026)
+
+At the eight-second live target, a 30-second synthetic 720p Chrome run on
+Ubuntu recorded 12,946,652 B of HTTP media response bodies in the HTTP-only
+room and 10,915,036 B in the equivalent peer-first room (15.7% less).
+Across the sender reconnect, the corresponding totals were 11,513,484 B and
+9,939,259 B (13.7% less). The reductions came from the receiver and belonged
+entirely to complete segments accepted by both viewers of the corresponding
+role. All four viewers decoded video and audio from the new continuity
+after the 3.9-second sender outage.
+
+Both cases had zero stalls and fatal errors, with five dropped frames across
+the four steady viewers and four across the reconnect viewers. The drops
+occurred in both rooms on the initial media object within 0.61 seconds of
+startup. The strict playback gate failed. These runs held the live target
+constant while comparing delivery modes.
+[Hosted Sapflow receipts](https://github.com/forgesworn/relayswarm/actions/runs/48285201671/artifacts/16272949177)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s

@@ -19,15 +19,19 @@ import { measureHttp } from "./support/playback-http-body.mjs";
 const fixtureSha = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const observationMs = 30_000;
 const senderOutageMs = 3900;
+const donorUploadLimit = 1_250_000;
 const hash = value => createHash("sha256").update(value).digest("hex");
 const epoch = () => performance.timeOrigin + performance.now();
 const { values } = parseArgs({ options: {
   sapflow: { type: "string" }, "rtmp-publish": { type: "string" }, input: { type: "string" },
   chrome: { type: "string", default: process.env.CHROME_PATH },
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
-  "restart-sender": { type: "boolean" },
+  "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" },
 } });
 for (const flag of ["sapflow", "rtmp-publish", "input", "chrome"]) assert.ok(values[flag], `--${flag} is required`);
+const receiverLiveSync = values["receiver-live-sync"];
+assert.ok(receiverLiveSync === undefined || ["8", "11"].includes(receiverLiveSync), "--receiver-live-sync must be 8 or 11");
+assert.ok(receiverLiveSync === undefined || !values["restart-sender"], "Compare audience lag in steady playback");
 await mkdir(dirname(values.receipt), { recursive: true });
 const receiptFile = await open(values.receipt, "wx", 0o600);
 const interruption = new AbortController();
@@ -147,7 +151,7 @@ function mirror(origin, directory, checkProcesses) {
   };
 }
 
-function probeFrames() {
+function probeFrames({ measureLiveLag }) {
   let activeFragment;
   const bufferedEnd = new Map();
   window.observeQualificationStartup = (hls, events) => {
@@ -176,6 +180,11 @@ function probeFrames() {
     const probe = { start: performance.timeOrigin + start, firstFrameMs: null, firstMediaTime: null, lastFrameAt: null, lastMediaTime: null,
       presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {}, irregularFrames: [], omittedIrregularFrames: 0 };
     const dropWitness = window.createPlaybackFrameDrops(video, probe.start);
+    let nextLagSampleMs = 5000;
+    if (measureLiveLag) {
+      probe.liveLagSamples = [];
+      probe.renderedSegments = [];
+    }
     const longTasks = [], supportsLongTasks = PerformanceObserver.supportedEntryTypes.includes("longtask");
     let omittedLongTasks = 0, previousFragment = null;
     function addLongTasks(entries) {
@@ -200,6 +209,16 @@ function probeFrames() {
         terminalVisibility: videoVisibility() };
     };
     function frame(now, metadata) {
+      const atEpochMs = performance.timeOrigin + now;
+      const elapsedMs = now - start;
+      if (measureLiveLag && elapsedMs >= nextLagSampleMs && atEpochMs <= window.sapflowPlaybackCutoffEpochMs) {
+        nextLagSampleMs = (Math.floor(elapsedMs / 1000) + 1) * 1000;
+        const timing = window.relaySwarmDemo.liveQualificationTiming();
+        if (timing.isLive && !timing.paused && document.visibilityState === "visible" && videoVisibility().intersection > 0 &&
+            Number.isFinite(timing.latencySeconds) && timing.latencySeconds > 0) {
+          probe.liveLagSamples.push([atEpochMs, timing.latencySeconds, timing.targetSeconds]);
+        }
+      }
       const fragment = activeFragment ?? null;
       const bracket = dropWitness.observe(now, metadata);
       if (bracket) {
@@ -211,7 +230,7 @@ function probeFrames() {
         const presentedDelta = metadata.presentedFrames - probe.presented;
         probe.maxFrameGapMs = Math.max(probe.maxFrameGapMs, wallGapMs);
         if (wallGapMs >= 75 || mediaGapMs >= 75 || presentedDelta > 1) {
-          if (probe.irregularFrames.length < 32) probe.irregularFrames.push({ atEpochMs: performance.timeOrigin + now,
+          if (probe.irregularFrames.length < 32) probe.irregularFrames.push({ atEpochMs,
             mediaTime: metadata.mediaTime, wallGapMs, mediaGapMs, presentedDelta, fragment });
           else probe.omittedIrregularFrames++;
         }
@@ -230,6 +249,10 @@ function probeFrames() {
       const previousEnd = fragment && bufferedEnd.get(fragment.cc - 1);
       if (fragment && metadata.mediaTime >= fragment.start && metadata.mediaTime < fragment.end &&
           (previousEnd === undefined || metadata.mediaTime > previousEnd)) {
+        if (measureLiveLag && atEpochMs <= window.sapflowPlaybackCutoffEpochMs && probe.renderedSegments.length < 40 &&
+            probe.renderedSegments.at(-1)?.path !== fragment.path) {
+          probe.renderedSegments.push({ ...fragment, atEpochMs, mediaTime: metadata.mediaTime });
+        }
         const entry = probe.discontinuities[fragment.cc] ??= { firstFrameEpochMs: performance.timeOrigin + now,
           firstSequence: fragment.sequence, firstMediaTime: metadata.mediaTime, previousBufferedEnd: previousEnd ?? null,
           decodedAudioAtFirstFrame: video.webkitAudioDecodedByteCount, frames: 0 };
@@ -247,10 +270,10 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
   const page = await context.newPage();
   await page.addInitScript(installPlaybackFrameDrops);
-  await page.addInitScript(probeFrames);
+  await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined });
   const url = new URL(demo.base), responses = {}, errors = [];
   const observeHttp = await measureHttp(context, page, url.origin, null, () => null, publication.objectIdsByPath, windowEnd);
-  url.searchParams.set("qualificationLiveSync", "8");
+  url.searchParams.set("qualificationLiveSync", role === "receiver" ? receiverLiveSync ?? "8" : "8");
   url.searchParams.set("qualificationWarmAhead", "0");
   url.searchParams.set("steadyPeerWindow", "0");
   page.on("pageerror", error => { if (errors.length < 16) errors.push(error.message); });
@@ -271,22 +294,23 @@ async function viewer(browser, demo, mode, role, publication, windowEnd) {
   assert.equal(await page.locator("#upload").isChecked(), false);
   if (mode === "peer-first" && role === "donor") {
     await page.locator("#allowance").selectOption("1000000000");
-    await page.locator("#limit").selectOption("1250000");
+    await page.locator("#limit").selectOption(String(donorUploadLimit));
     await page.locator("#upload").check();
   }
   return { page, role, async sample() {
     const { acceptance, ...decoded } = await page.evaluate(() => {
       const { player, current, totals } = window.relaySwarmDemo.report();
       const video = document.querySelector("video"), { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
+      const qualitySampleEpochMs = performance.timeOrigin + performance.now();
       const probe = window.sapflowFrameProbe;
-      return { ...probe, ...window.sapflowFrameDiagnostics?.(droppedVideoFrames), lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
+      return { ...probe, qualitySampleEpochMs, ...window.sapflowFrameDiagnostics?.(droppedVideoFrames), lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
         totalVideoFrames, droppedVideoFrames, decodedAudioBytes: video.webkitAudioDecodedByteCount, nativeError: video.error?.code ?? null,
         acceptance: { count: player.fragmentsLoaded, fragments: player.fragments, timeOrigin: performance.timeOrigin,
           capturedEpochMs: performance.timeOrigin + performance.now() },
         stallEvents: player.stalls, stallMs: player.stallMs + player.activeStallMs, fatalErrors: player.fatalErrors,
         isLive: player.isLive, paused: player.paused, visible: document.visibilityState === "visible",
         mode: current?.mode, effectiveMode: current?.metrics.mode, serving: current?.metrics.serving,
-        peerBytes: totals.peerFirstBytes, uploadedBytes: current?.metrics.bytes.uploaded,
+        peerBytes: totals.peerFirstBytes, uploadedBytes: current?.metrics.bytes.uploaded, uploadLimit: current?.uploadLimit,
         peers: current?.metrics.peers.connected };
     });
     const http = observeHttp(undefined, true);
@@ -359,12 +383,14 @@ try {
   await waitForSegments(17);
   const start = epoch() + 1500;
   cutoffEpochMs = start + observationMs;
+  if (receiverLiveSync !== undefined) receipt.delay = { receiverTargetSeconds: Number(receiverLiveSync), startEpochMs: start, cutoffEpochMs };
   const viewers = rooms.flatMap(room => room.viewers);
-  await Promise.all(viewers.map(({ page }) => page.evaluate(at => {
-    const button = document.getElementById("start"), remaining = at - performance.timeOrigin - performance.now();
+  await Promise.all(viewers.map(({ page }) => page.evaluate(({ startEpochMs, cutoffEpochMs }) => {
+    window.sapflowPlaybackCutoffEpochMs = cutoffEpochMs;
+    const button = document.getElementById("start"), remaining = startEpochMs - performance.timeOrigin - performance.now();
     if (button.disabled || remaining < 150) throw new Error("Playback was not armed before the common start");
     setTimeout(() => button.click(), remaining);
-  }, start)));
+  }, { startEpochMs: start, cutoffEpochMs })));
   await pause(Math.max(0, start - epoch()));
   receipt.liveSequenceStart = publication.state().lastSequence;
   if (values["restart-sender"]) {
@@ -399,9 +425,10 @@ try {
   const [peerRoom, originRoom] = receipt.rooms;
   receipt.matchedMedia = compareMatchedMedia(originRoom, peerRoom, ["donor", "receiver"], receipt.media.objects.map(object => object[2]));
   const observations = receipt.rooms.flatMap(room => room.viewers.map(result => ({ ...result, expectedMode: room.mode })));
-  for (const { frameDrops, irregularFrames } of observations) {
+  for (const { frameDrops, irregularFrames, renderedSegments } of observations) {
     const frames = [...(irregularFrames ?? []), ...(frameDrops?.brackets ?? []).flatMap(bracket => [bracket.before, bracket.after])];
     for (const { fragment } of frames) if (fragment) fragment.sha256 = publication.digest(fragment.path);
+    for (const fragment of renderedSegments ?? []) fragment.sha256 = publication.digest(fragment.path);
   }
   const minimumAdvance = receipt.restart ? 23 : 28;
   assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Sapflow live publication stalled");
@@ -435,8 +462,10 @@ try {
     assert.ok(result.responses["playlist/200"] >= 2);
     assert.ok(Object.keys(result.responses).every(key => /\/(200|206)$/u.test(key)), "A media response failed");
     assert.equal(result.serving, result.mode === "peer-first" && result.role === "donor");
-    if (result.serving) assert.ok(result.uploadedBytes > 0, "Peer donor did not upload media");
-    else assert.equal(result.uploadedBytes, 0);
+    if (result.serving) {
+      assert.equal(result.uploadLimit, donorUploadLimit);
+      assert.ok(result.uploadedBytes > 0, "Peer donor did not upload media");
+    } else assert.equal(result.uploadedBytes, 0);
     if (result.mode === "peer-first" && result.role === "receiver") assert.ok(result.peerBytes > 0, "Receiver obtained no verified peer media");
     if (result.mode === "off") { assert.equal(result.peerBytes, 0); assert.equal(result.peers, 0); }
   }
