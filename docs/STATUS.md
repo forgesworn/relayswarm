@@ -140,6 +140,24 @@ These runs use synthetic media and a single hosted machine per run. Physical dev
 public NAT paths, sustained field rooms and provider egress remain under the
 [field gates](FIELD-TEST.md).
 
+## Hosted Swift and Chrome object transfer (8 December 2026)
+
+The [first hosted transport-only run](https://github.com/forgesworn/relayswarm/actions/runs/48180832906)
+used RelaySwarm `778e73ca7298a2b9f661fe290dcb751a11e6a26a`, RelaySwarmKit
+`f312c0a0229397050dd115aa4c854d31477f665d` and Chrome 159.0.8154.59 on
+macOS arm64. Swift verified 108,347 synthetic bytes using schema 3 and native
+framing-2 WebRTC. Two independently observed Chrome holders contributed
+65,536 B and 42,811 B, each through its own accepted native channel. The
+Swift receiver recorded zero origin bytes. Both Chrome holders were seeded
+by loopback HTTP.
+
+The [receipt](https://github.com/forgesworn/relayswarm/actions/runs/48180832906/artifacts/16228631819)
+archive has SHA-256 `f5c67161292150f3fbbc5591253cd8a19ccddf03bdb926be5a8c71f016f94fa7`.
+Its 35 recorded source hashes matched the pinned Git blobs and an independent
+regeneration matched the fixture digest. The run measures synthetic object
+transport on loopback. Media decoding, playback and physical-device acceptance
+have separate evidence requirements.
+
 ## v0.4.5 security maintenance prerelease (3 December 2026)
 
 [v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5) is an experimental GitHub prerelease cut

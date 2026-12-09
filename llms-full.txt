@@ -3607,6 +3607,24 @@ These runs use synthetic media and a single hosted machine per run. Physical dev
 public NAT paths, sustained field rooms and provider egress remain under the
 [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md).
 
+## Hosted Swift and Chrome object transfer (8 December 2026)
+
+The [first hosted transport-only run](https://github.com/forgesworn/relayswarm/actions/runs/48180832906)
+used RelaySwarm `778e73ca7298a2b9f661fe290dcb751a11e6a26a`, RelaySwarmKit
+`f312c0a0229397050dd115aa4c854d31477f665d` and Chrome 159.0.8154.59 on
+macOS arm64. Swift verified 108,347 synthetic bytes using schema 3 and native
+framing-2 WebRTC. Two independently observed Chrome holders contributed
+65,536 B and 42,811 B, each through its own accepted native channel. The
+Swift receiver recorded zero origin bytes. Both Chrome holders were seeded
+by loopback HTTP.
+
+The [receipt](https://github.com/forgesworn/relayswarm/actions/runs/48180832906/artifacts/16228631819)
+archive has SHA-256 `f5c67161292150f3fbbc5591253cd8a19ccddf03bdb926be5a8c71f016f94fa7`.
+Its 35 recorded source hashes matched the pinned Git blobs and an independent
+regeneration matched the fixture digest. The run measures synthetic object
+transport on loopback. Media decoding, playback and physical-device acceptance
+have separate evidence requirements.
+
 ## v0.4.5 security maintenance prerelease (3 December 2026)
 
 [v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5) is an experimental GitHub prerelease cut
@@ -8366,6 +8384,10 @@ rules and all six libraries.
 
 ## Local build and scope
 
+Commit changes to build inputs before packaging. Existing ignored build outputs
+can stay in place. In the Apple package's `Sources` directory, the only
+untracked file allowed is the Swift facade that the build regenerates.
+
 ```sh
 npm ci
 node scripts/package-core-release.mjs apple
@@ -9129,6 +9151,10 @@ options consistently and uses the committed WASM on the browser thread.
 
 With the repository dependencies, Chrome and FFmpeg with `libx264` installed,
 run the smoke used in CI or collect more samples on one reference machine.
+For qualification, run each media case with both FFmpeg builds. Pass each
+exact executable with `--ffmpeg` and give it a separate `--resultsDir`. See
+[the paired launcher](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md#run-comparisons-with-both-ffmpeg-builds) for the standard
+smoke and live profiles.
 
 ```sh
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
@@ -9289,18 +9315,39 @@ Local media counters provide diagnostics for that comparison. See the
 [production delivery checklist](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md#delivery-checklist)
 and [field test guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#collect-comparable-receipts).
 
-### Live audience-delay comparison
+### Run comparisons with both FFmpeg builds
 
-Run the paired loopback experiment with two-second live HLS segments, a
-consenting donor and a receive-only audience viewer. Both arms use the same
-synthetic 720p and 2160p encode and automatic rendition selection. The donor
-targets eight seconds behind the live edge in each arm. The audience targets
-eight seconds in the control and eleven seconds in the candidate. The two
-viewers start together and the arm order reverses in the second repetition.
+Use a clean source checkout on a trusted Linux host with `jq` and install
+dependencies with `npm ci`. The three-engine profiles also need
+`npm ci --ignore-scripts --prefix test/support/novage`. For capped runs, install
+`iperf3` and the Linux `ip` and `tc` tools and make `sudo` available to the
+calibration and routing checks.
+
+Use the in-house executable's SHA-256 from its build record. Pass both FFmpeg
+executables, one Chrome executable and a new results directory.
 
 ```sh
-npm run test:playback:qualification -- --live-audience-delay --repeats 2 --observation-ms 30000 --warm-ahead off
+scripts/qualify-live-ffmpeg-builds.sh --audience-delay \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /path/to/chrome \
+  artifacts/playback-qualification/encoder-pair
 ```
+
+The launcher checks that the in-house digest matches the build record and
+differs from the stock digest before starting playback. Each encoder gets all
+arms of the same profile in its own `stock/` or `in-house/` directory. Read
+both receipts. They include the exact executable and encoded media digests.
+Pull-request checks cover the report code, Linux routing and a short stock
+4K playback smoke. Use `--4k-smoke` to run that smoke with both builds.
+
+### Live audience-delay comparison
+
+Use `--audience-delay` for the loopback experiment with two-second live HLS
+segments, a consenting donor and a receive-only audience viewer. Both arms
+use the same synthetic 720p and 2160p encode and automatic rendition selection.
+The donor targets eight seconds behind the live edge in each arm. The
+audience targets eight seconds in the control and eleven in the candidate.
+The viewers start together and the arm order reverses in the second repetition.
 
 Read `live-audience-delay.json` in the run directory. `summary.execution`
 reports whether the harness captured the planned arms. `summary.comparison`
@@ -9321,13 +9368,12 @@ media. Version 1 receipts carry only the whole-room comparison.
 
 ### Live audience acquisition horizon
 
-In the **Matched live peer egress** workflow, select **audienceHorizon** and
-three repetitions. Each pair uses the same encode, consenting donor,
-receive-only audience and 10 Mbit/s donor peer-link cap. Both arms target eight
-seconds at the donor and eleven at the audience. The control keeps the
-player's configured 20/30-second forward buffer limits. The treatment sets
-both limits to six seconds at the audience only. Playback uses automatic
-rendition selection in each arm.
+Use `--audience-horizon` with the default three repetitions. Each pair uses
+the same encode, consenting donor, receive-only audience and 10 Mbit/s donor
+peer-link cap. Both arms target eight seconds at the donor and eleven at the
+audience. The control keeps the player's configured 20/30-second forward
+buffer limits. The treatment sets both limits to six seconds at the audience
+only. Playback uses automatic rendition selection in each arm.
 
 Read `live-audience-horizon.json`. Harness execution and the comparison
 verdict are independent. A positive comparison needs more exact HAVEs at the
@@ -9346,16 +9392,16 @@ covers two viewers on direct links with loopback origin and signalling.
 
 ### Five-minute capped live comparison
 
-In the **Matched live peer egress** workflow, select **sustainedComparison**
-and one or two repetitions. The first pair plays plain hls.js HLS first and
-RelaySwarm second. A second pair reverses the order on the same host and
-reuses the same encode and Chrome build. Each room uses synthetic 720p and
-2160p media, two-second segments, automatic rendition selection, eight-second donor and eleven-second
-audience targets, and a calibrated 10 Mbit/s cap on donor peer-link traffic.
+Use `--sustained` with one or two repetitions. The first pair plays plain
+hls.js HLS first and RelaySwarm second. A second pair reverses the order on
+the same host and reuses the same encode and Chrome build. Each room uses
+synthetic 720p and 2160p media, two-second segments, automatic rendition
+selection, eight-second donor and eleven-second audience targets, and a
+calibrated 10 Mbit/s cap on donor peer-link traffic.
 RelaySwarm shares from one consenting donor to a receive-only audience.
 
-Open `sustained-comparison/live-engine-comparison.json`. The 300-second window
-starts at publication, so startup time earns no UHD credit.
+Open `live-engine-comparison.json` in each encoder's directory. The 300-second
+window starts at publication, so startup time earns no UHD credit.
 `summary.execution` reports whether every arm produced the required evidence.
 Each pair records its own `sustainedOutcome`. The summary passes when every
 pair passes. A pair passes when publication and measured lag match,
@@ -9365,16 +9411,14 @@ both matched and whole-room origin body bytes fall. Match lag within one second
 at both p50 and p95 for each seat. Whole-room bytes include incomplete
 responses. The receipt separately shows the shaper's packet drops. The pairs
 measure a synthetic direct path with loopback origin and signalling.
-Select **frameDropDiagnostics** to add per-frame timing brackets around any
+Add `--frame-drop-diagnostics` to include per-frame timing brackets around any
 increase in Chrome's decoder-drop counter. The probe stores up to 16 brackets
 per viewer and reports omitted brackets and changes after its last sample.
 
-For encoder qualification, run the same cases with stock FFmpeg and the
-in-house build. Give each run a separate results directory and pass the exact
-executable with `--ffmpeg /path/to/ffmpeg`. The receipt records the encoder's
-version line, executable SHA-256 and encoded media SHA-256. Each encoder
-gets a full plain HLS and RelaySwarm comparison on its own output. The public
-workflow uses Ubuntu's packaged FFmpeg.
+Use `--live-engine-comparison` or `--capped-live-engine-comparison` for the
+30-second comparison with plain hls.js, RelaySwarm and Novage. Add
+`--startup-diagnostics` to the capped profile to capture the timing from
+publication through visible playback.
 
 ## Changes and measurements
 

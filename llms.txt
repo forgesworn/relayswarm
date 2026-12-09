@@ -291,7 +291,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 
 ## Evidence and maintenance
 
-- [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, capped live playback comparisons, crash recovery, reporting, field results and open acceptance gates from 24 October 2026.
+- [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, capped live playback comparisons, hosted Swift and Chrome object transfer, crash recovery, reporting, field results and open acceptance gates from 24 October 2026.
 - [Earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md): Dated checkpoints, CI/soak measurements, distribution proof and failures up to the v0.2.1 prerelease of 21 October 2026.
 - [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md): v0.4.5 ws security pin, v0.4.4 mixed-admission changes and historical release evidence.
 - [Maintaining the docs](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/MAINTAINING-DOCS.md): AI-context generation, link/freshness checks and public metadata.
@@ -299,8 +299,8 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 ## Optional
 
 - [Core signature budget](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-SIGNATURE-BUDGET.md): Dated compressed asset and actual Chrome verification measurements; an isolated prototype, with no production verifier change.
-- [Playback qualification and hot-path performance](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md): Paired 4K playback with an optional absolute UHD floor, page readiness, JavaScript body sizes, video visibility and whole-room HTTP media-body measurements, real-clock setup procedures, field acceptance criteria and dated in-memory benchmarks.
-- [Release packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md): Native attachment requires a tag push, verified Apple and Android artefacts and clean JavaScript installs on Node 24 and 22.13.0.
+- [Playback qualification and hot-path performance](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md): Live playback comparisons with stock and in-house FFmpeg, paired 4K playback with an optional absolute UHD floor, page readiness, JavaScript body sizes, video visibility, whole-room HTTP media-body measurements, real-clock setup, field acceptance criteria and dated in-memory benchmarks.
+- [Release packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md): Tag-gated release attachment, committed native build inputs, source and package version verification, Apple and Android artefact verification, the local-path Swift package and clean JavaScript installs on Node 24 and 22.13.0.
 
 - [Full documentation context](https://raw.githubusercontent.com/forgesworn/relayswarm/main/llms-full.txt): Generated maintained guides with absolute links; larger than the index.
 - [Landscape](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/LANDSCAPE.md): Primary-source comparison with other rendezvous/media projects.
