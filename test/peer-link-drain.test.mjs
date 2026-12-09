@@ -498,6 +498,29 @@ test("a holder queues at most about 128 KiB of a response before waiting, so a c
   assert.deepEqual(cancelled, [size - 9 * 16_384]);
 });
 
+test("a stale low-water event neither sends a chunk nor extends the upload watchdog", async (t) => {
+  clock(t);
+  const { channel, link, closed } = holder(t, new Uint8Array(300_000));
+  const send = channel.send.bind(channel);
+  channel.send = (data) => { send(data); if (typeof data !== "string") channel.bufferedAmount += data.byteLength; };
+  const chunks = () => channel.sent.filter(frame => frame.bytes).length;
+  channel.control("want", { k: KEY });
+  await turn();
+  assert.equal(chunks(), 9);
+
+  t.mock.timers.tick(1000);
+  // Other sends can refill the queue before a queued low-water event runs.
+  channel.dispatchEvent(new Event("bufferedamountlow"));
+  await turn();
+  const chunksAfterEvent = chunks();
+  t.mock.timers.tick(1999);
+  await turn();
+  assert.equal(link.closed, false);
+  t.mock.timers.tick(1);
+  await turn();
+  assert.deepEqual({ chunksAfterEvent, closed: [...closed] }, { chunksAfterEvent: 9, closed: ["upload-drain-timeout"] });
+});
+
 test("progress reports each accepted chunk with its first byte, and an abandon is recorded as abandoned", async (t) => {
   clock(t);
   const { channel, link } = fixture(t), rows = [], progress = [];
