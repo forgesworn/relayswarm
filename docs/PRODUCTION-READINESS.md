@@ -24,6 +24,10 @@ The October entries record earlier deployed pilots.
   The later capped UHD runs on both builds recorded origin savings, with
   the strict gate still open after donor frame drops and a publication
   mismatch. [Capped UHD evidence](STATUS.md#capped-uhd-delivery-9-december-2026)
+  In the policy-only comparison, matched origin media and audience peer
+  bytes were identical under the legacy and size-scoped policies in all
+  four pairs. The candidate never changed a selection decision in that
+  workload. [Policy-only receipts](https://github.com/forgesworn/relayswarm/actions/runs/48290801209/artifacts/16283011210)
 - **Three seconds of extra audience lag.** Both hosted Chrome pairs passed
   playback and sharing. Origin body bytes for common accepted media were
   identical. Whole-room origin body bytes rose 6.04% across the two pairs.

@@ -131,6 +131,18 @@ zero stalls or fatal errors. Stock FFmpeg reproduced the drop in both
 settings. The small Sapflow sample leaves the effect of the worker uncertain.
 [Hosted worker comparison receipts](https://github.com/forgesworn/relayswarm/actions/runs/48297584959/artifacts/16282685453)
 
+### Browser process comparison
+
+A macOS arm64 smoke test used stock FFmpeg 8.0.1 and Chrome 158.0.8127.108.
+The four viewers shared one Chrome browser process in the first trial and
+used four distinct processes in the second. All eight viewers started the
+same media object at the same position with the worker enabled. There were
+zero stalls and fatal errors. The shared trial had zero drops. One viewer in
+the separate-process trial dropped one frame 850 ms after first render on
+the opening segment with 9.20 s buffered. This was one trial per setting on
+macOS. The matched Linux comparison includes Sapflow and stock FFmpeg.
+[Linux comparison](https://github.com/forgesworn/relayswarm/actions/runs/48300407870)
+
 ### Five-minute Sapflow and stock FFmpeg delivery
 
 On Ubuntu x64, Chrome 159.0.8154.58 played four 300-second trials in Sapflow,
@@ -178,6 +190,19 @@ first team-build pair also exceeded the publication-alignment tolerance.
 Both encoders failed strict qualification. This measured the integrated
 delivery path with the size-scoped projection candidate present.
 [Hosted UHD receipts and build identities](https://github.com/forgesworn/relayswarm/actions/runs/48288487243/artifacts/16280503188)
+
+The policy-only comparison at `8a14cea` held the client and 10 Mbit/s donor
+cap fixed. It ran two reversed-order, five-minute legacy and size-scoped
+pairs on each FFmpeg build. All four pairs matched publication and live lag.
+The audience got the same verified peer bytes within every pair, and the
+origin body delta for common accepted media was 0 B in every pair. Whole-room
+origin bodies were unchanged in three pairs and increased by 5,948,508 B in
+the second team-build pair. Both policies recorded zero projected-late
+decisions. The candidate consequently recorded zero decisions relaxed by
+size-specific freshness. Two audience windows under the stock build each
+dropped one frame with the candidate. All windows had zero stalls and fatal
+errors. The four pairs failed the policy benefit gate.
+[Policy-only comparison and build identities](https://github.com/forgesworn/relayswarm/actions/runs/48290801209/artifacts/16283011210)
 
 ## Live delivery qualification (8 December 2026)
 
