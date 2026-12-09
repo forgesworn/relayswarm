@@ -11118,9 +11118,11 @@ function warmFunctionalClock(t, awaitingSetup, observeTimers = false) {
 test('measured buffered probe widens only after three verified large objects on the same continuity', { timeout: 20_000 }, async t => {
   const size = 1_572_864, bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
   const { url, received, requests, HttpLoader } = await mixedHttpOrigin(t, bytes, Loader);
-  let f, demandAfterLoad = null;
-  const clock = warmFunctionalClock(t, () => demandAfterLoad !== null && !f.swarm.trace().rows.some(row =>
-    row.load > demandAfterLoad && (row.k === 'originStart' || row.k === 'mixedScope' && row.reason === 'origin-invoked')));
+  // Compute each fixture key with real SHA-256 before yielding to the logical
+  // clock. Core verification and HTTP/peer work still use the normal paths.
+  const selectSegmentKey = synchronousFixtureSegmentKey(t);
+  const clock = warmFunctionalClock(t, () => false);
+  let f;
   const wanted = [];
   class TimedPeer extends PhasedFlowChannel {
     send(data) {
@@ -11147,6 +11149,7 @@ test('measured buffered probe widens only after three verified large objects on 
       return { url: segment, responseType: 'arraybuffer', frag: { ...multiContext.frag, url: segment, sn, cc,
         baseurl: new URL('index.m3u8', url).href, start: 10 + (sn - 1) * .1, duration: .1 } };
     };
+    selectSegmentKey('/media/seg.ts');
     sameBytes(await clock.settle(f.load(ctx('/media/seg.ts', 1, 0))), bytes);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].status, 200, 'the initial source-only load calibrates ordinary HTTP');
@@ -11157,9 +11160,10 @@ test('measured buffered probe widens only after three verified large objects on 
     for (const object of f.objects) {
       holder.receive(JSON.stringify({ t: 'have', keys: [object.key] }));
       const context = ctx(object.pathname, object.sequence, object.discontinuity);
+      selectSegmentKey(object.pathname);
       f.hls.media.currentTime = context.frag.start;
       const wantedBefore = wanted.length, originBefore = received.length, peerBefore = f.swarm.metrics().bytes.peerFirst;
-      demandAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
+      const demandAfterLoad = Math.max(0, ...f.swarm.trace().rows.map(row => row.load).filter(Number.isFinite));
       const at = performance.now(), pending = beginCountedMultiLoad(f, context);
       try { sameBytes(await clock.settle(pending.response), bytes); }
       catch (error) {
@@ -11174,7 +11178,6 @@ test('measured buffered probe widens only after three verified large objects on 
       assert.deepEqual([load?.sn, load?.cc, load?.budgetMs], [object.sequence, object.discontinuity, 0]);
       const rows = trace.rows.filter(row => row.load === load.load);
       const start = rows.find(row => row.k === 'xfer' && row.op === 'start');
-      demandAfterLoad = null;
       assert.equal(start?.exclusiveOrigin, true, `object ${object.sequence} used the actual mixed Core transfer`);
       const pieceCount = object.sequence === 5 ? 3 : 1;
       assert.deepEqual(start.probePeers, [start.peers[0][0]], 'the fixture retains the unmeasured link lane');
@@ -11185,7 +11188,7 @@ test('measured buffered probe widens only after three verified large objects on 
       assert.deepEqual(objectWants[0].pieces, [0, pieceCount], 'initial range observed on the admitted peer channel');
       assert(objectWants[0].originInvocations > originBefore, 'origin invokes before the first WANT');
       assert(source[0].invokedAtMs - at <= 25, 'the original source setup budget still applies');
-      assert.equal(start.at, load.at, 'the logical clock holds only during asynchronous setup');
+      assert.equal(start.at, load.at, 'the actual signed setup completes before any logical timer tick');
       const peerDeadline = at + start.deadline - load.at;
       assert.equal(peerDeadline - at, 650, 'widening cannot change the original peer window');
       assert(objectWants.every(row => row.at < peerDeadline), 'no WANT starts after the original peer deadline');
@@ -11208,7 +11211,6 @@ test('measured buffered probe widens only after three verified large objects on 
     assert.deepEqual(f.swarm.peerConnections(), [pc], 'all signed objects use the same live holder connection');
     assert.deepEqual(new Set(requests.map(row => row.path)), new Set(['/media/seg.ts', ...extraObjects.map(row => row.pathname)]));
   } finally {
-    demandAfterLoad = null;
     try { if (f) await clock.settle(f.close()); } finally { clock.restore(); }
   }
 });
