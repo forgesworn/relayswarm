@@ -7,14 +7,15 @@ import { fixturePlaylistSegments } from "../playback-qualification-fixture.mjs";
 const initialSegments = 8;
 const playlistSegments = 12;
 
-function mediaPlaylist(segments, segmentSeconds) {
+function mediaPlaylist(segments, segmentSeconds, init) {
   return [
     "#EXTM3U",
-    "#EXT-X-VERSION:3",
+    `#EXT-X-VERSION:${init ? 7 : 3}`,
     "#EXT-X-INDEPENDENT-SEGMENTS",
     `#EXT-X-TARGETDURATION:${segmentSeconds}`,
     `#EXT-X-MEDIA-SEQUENCE:${segments[0].sequence}`,
-    ...segments.flatMap(({ path }) => [`#EXTINF:${segmentSeconds.toFixed(6)},`, path]),
+    ...(init ? [`#EXT-X-MAP:URI="${init}"`] : []),
+    ...segments.flatMap(({ path, duration = segmentSeconds }) => [`#EXTINF:${duration.toFixed(6)},`, path]),
     "",
   ].join("\n");
 }
@@ -25,11 +26,10 @@ export async function createPacedPlaybackFixture(encoded, { signal } = {}) {
   const { segmentSeconds } = media;
   if (segmentSeconds !== 2) throw new Error("Paced playback requires two-second segments.");
   signal?.throwIfAborted();
-  const renditions = [];
-  for (const { name } of media.renditions) {
+  const renditions = encoded.renditionPlaylists ?? await Promise.all(media.renditions.map(async ({ name }) => {
     const playlist = await readFile(join(source, name, "index.m3u8"), "utf8");
-    renditions.push({ name, segments: fixturePlaylistSegments(playlist) });
-  }
+    return { name, segments: fixturePlaylistSegments(playlist) };
+  }));
   const segments = renditions[0]?.segments ?? [];
   const totalSegments = segments.length;
   if (renditions.length !== 2 || totalSegments <= initialSegments ||
@@ -66,8 +66,8 @@ export async function createPacedPlaybackFixture(encoded, { signal } = {}) {
   async function publish(count) {
     const first = Math.max(0, count - playlistSegments);
     // Prepare both lists before replacing either. Each replacement is atomic.
-    for (const { name, segments } of renditions) {
-      await writeFile(join(directory, name, "index.m3u8.tmp"), mediaPlaylist(segments.slice(first, count), segmentSeconds));
+    for (const { name, init, segments } of renditions) {
+      await writeFile(join(directory, name, "index.m3u8.tmp"), mediaPlaylist(segments.slice(first, count), segmentSeconds, init));
     }
     lifetime.throwIfAborted();
     const writes = await Promise.allSettled(renditions.map(({ name }) =>
@@ -114,8 +114,9 @@ export async function createPacedPlaybackFixture(encoded, { signal } = {}) {
 
   try {
     await link(join(source, manifest), join(directory, manifest));
-    for (const { name, segments } of renditions) {
+    for (const { name, init, segments } of renditions) {
       await mkdir(join(directory, name));
+      if (init) await link(join(source, name, init), join(directory, name, init));
       for (const { path } of segments) {
         lifetime.throwIfAborted();
         await link(join(source, name, path), join(directory, name, path));

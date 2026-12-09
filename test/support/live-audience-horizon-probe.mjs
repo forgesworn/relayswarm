@@ -1,8 +1,8 @@
 // Serialised by Playwright and called by the existing qualification-only hook
 // before hls.js loads its source. Preserve stock ABR and the loader.
-export function installLiveAudienceHorizon({ capAudience }) {
+export function installLiveAudienceHorizon({ capAudience, recordLadder }) {
   const limit = 96, loads = [];
-  let player, initial, mounts = 0, dropped = 0;
+  let player, initial, mounts = 0, dropped = 0, fatalErrors = 0;
   const config = hls => ({ maxBufferLength: hls.config.maxBufferLength, maxMaxBufferLength: hls.config.maxMaxBufferLength,
     liveSyncDuration: hls.config.liveSyncDuration, autoLevelEnabled: hls.autoLevelEnabled, enableWorker: hls.config.enableWorker });
   window.observeQualificationStartup = (hls, events) => {
@@ -14,6 +14,10 @@ export function installLiveAudienceHorizon({ capAudience }) {
     }
     initial = config(hls);
     const { publicationEpochMs, cutoffEpochMs } = window.playbackQualificationBounds;
+    if (recordLadder) hls.on(events.ERROR, (_event, error) => {
+      const atEpochMs = performance.timeOrigin + performance.now();
+      if (player === hls && error.fatal && publicationEpochMs <= atEpochMs && atEpochMs <= cutoffEpochMs) fatalErrors++;
+    });
     hls.on(events.FRAG_LOADING, (_event, { frag, part }) => {
       const atEpochMs = performance.timeOrigin + performance.now();
       if (player !== hls || atEpochMs < publicationEpochMs || atEpochMs > cutoffEpochMs ||
@@ -27,8 +31,11 @@ export function installLiveAudienceHorizon({ capAudience }) {
       loads.push({ atEpochMs, sequence: frag.sn, level: frag.level, discontinuity: frag.cc, playing,
         loaderStatsStartEpochMs: loaderStart >= publicationEpochMs && loaderStart <= atEpochMs ? loaderStart : null,
         fragmentStart: Number.isFinite(frag.start) ? frag.start : null, currentTime,
-        bufferedSeconds: hls.mainForwardBufferInfo?.len ?? null });
+        bufferedSeconds: hls.mainForwardBufferInfo?.len ?? null,
+        ...(recordLadder && { autoLevelEnabled: hls.autoLevelEnabled }) });
     });
   };
-  window.playbackQualificationAudienceHorizon = () => ({ mounts, dropped, initial, terminal: player ? config(player) : null, loads });
+  window.playbackQualificationAudienceHorizon = () => ({ mounts, dropped, initial, terminal: player ? config(player) : null, loads,
+    ...(player && recordLadder && { ladder: player.levels.map(({ width, height }) => [width, height]), fatalErrors }),
+  });
 }

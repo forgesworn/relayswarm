@@ -42,7 +42,8 @@ export function matchedMediaCatalogue(media) {
     if (!Array.isArray(entry) || entry.length !== 3) return null;
     const [level, sequence, size] = entry;
     const identity = JSON.stringify([level, sequence]);
-    if (!count(level) || !count(sequence) || !bytes(size) || members.has(identity)) return null;
+    const init = media.container === "fmp4" && sequence === null;
+    if (!count(level) || (!init && !count(sequence)) || !bytes(size) || members.has(identity)) return null;
     members.add(identity);
     sizes.push(size);
   }

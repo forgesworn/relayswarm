@@ -19,6 +19,7 @@ on:
       - test/support/playback-native-media-trace.mjs
       - test/support/novage/**
       - test/support/paced-playback-fixture.mjs
+      - test/support/live-audience-horizon-probe.mjs
   workflow_dispatch:
     inputs:
       sapflow:
@@ -78,12 +79,17 @@ on:
         type: boolean
         default: false
 
+      sapflow_adaptive_delay:
+        description: Compare three extra seconds of audience lag on advancing 720p and UHD with both packagers
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -101,10 +107,10 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.sapflow_sustained && 40 || 20 }}
+    timeout-minutes: ${{ inputs.sapflow_sustained && 40 || inputs.sapflow_adaptive_delay && 30 || 20 }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
@@ -131,7 +137,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay }}
         id: media-tools
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
@@ -360,11 +366,41 @@ jobs:
           test "$failed" -eq 0
       - name: Prepare one compressed UHD source
         id: sapflow-uhd-input
-        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse) }}
+        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || inputs.sapflow_adaptive_delay) }}
         run: |
           mkdir -p artifacts/sapflow-playback
           node test/support/prepare-sapflow-uhd-input.mjs --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
             --output "$RUNNER_TEMP/sapflow-uhd-input.flv" --receipt artifacts/sapflow-playback/uhd-fixture.json
+      - name: Compare extra audience lag on advancing adaptive media
+        if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && inputs.sapflow_adaptive_delay }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          input="$RUNNER_TEMP/sapflow-uhd-input.flv"
+          output=artifacts/sapflow-playback
+          input_digest=$(jq -er .sha256 "$output/uhd-fixture.json")
+          scratch=$(mktemp -d "$RUNNER_TEMP/relayswarm-adaptive-delay.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          node test/support/prepare-live-boundary-packagers.mjs --live-audience --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
+            --sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish" \
+            --uhd-input "$input" --input-sha256 "$input_digest" --output "$scratch/media"
+          cp "$scratch/media/fixture.json" "$output/adaptive-delay-fixture.json"
+          failed=0
+          for packager in sapflow ffmpeg; do
+            results="$scratch/results-$packager"
+            node test/playback-qualification-browser.mjs --live-audience-delay --adaptive-packager "$packager" \
+              --adaptive-packager-fixture "$scratch/media/fixture.json" --repeats 2 --observation-ms 30000 \
+              --warm-ahead off --chrome /opt/google/chrome/chrome --resultsDir "$results" || failed=1
+            if [[ -s "$results/live-audience-delay.json" ]]; then
+              cp "$results/live-audience-delay.json" "$output/adaptive-delay-$packager.json"
+            else
+              failed=1
+            fi
+          done
+          report="$output/adaptive-delay-report.json"
+          node test/sapflow-adaptive-delay-report.mjs "$output/adaptive-delay-fixture.json" \
+            "$output/adaptive-delay-sapflow.json" "$output/adaptive-delay-ffmpeg.json" > "$report" || failed=1
+          jq '{comparable, strictPlayback, verifiedOriginReduction}' "$report"
+          test "$failed" -eq 0
       - name: Isolate the first paced audience request from playback
         if: ${{ !cancelled() && steps.sapflow-uhd-input.outcome == 'success' && inputs.sapflow_uhd_audience_standby }}
         run: |

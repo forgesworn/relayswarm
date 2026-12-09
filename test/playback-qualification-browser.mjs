@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { arch, platform, release } from "node:os";
 import { join } from "node:path";
@@ -58,6 +60,8 @@ const { values } = parseArgs({ options: {
   "min-4k-share": { type: "string" },
   "observation-ms": { type: "string", default: "10000" },
   "live-audience-delay": { type: "boolean", default: false },
+  "adaptive-packager-fixture": { type: "string" },
+  "adaptive-packager": { type: "string" },
   "live-audience-horizon": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
   "sustained-live-comparison": { type: "boolean", default: false },
@@ -90,6 +94,11 @@ const sustained = values["sustained-live-comparison"];
 const liveComparisonWindowMs = sustained ? SUSTAINED_LIVE_WINDOW_MS : 30_000;
 const observationMs = integer("observation-ms", 4000, liveComparisonWindowMs);
 const liveAudienceDelay = values["live-audience-delay"];
+const adaptivePackager = values["adaptive-packager"];
+const adaptiveFixture = values["adaptive-packager-fixture"];
+assert.ok(Boolean(adaptivePackager) === Boolean(adaptiveFixture) && (!adaptivePackager ||
+  (liveAudienceDelay && ["sapflow", "ffmpeg"].includes(adaptivePackager) && values.ffmpeg === undefined && !values["frame-drop-diagnostics"])),
+  "Use --adaptive-packager sapflow or ffmpeg and --adaptive-packager-fixture with --live-audience-delay.");
 const liveAudienceHorizon = values["live-audience-horizon"];
 const liveEngineComparison = values["live-engine-comparison"];
 const equalPeerEgress = values["equal-peer-egress"];
@@ -152,7 +161,7 @@ const receiptBase = {
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
 
-function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }) {
+function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, strictLiveWindow }) {
   // Record when the real Start control becomes actionable, before the harness
   // sets playback options or asks Chromium to expose loopback ICE candidates.
   const readyObserver = new MutationObserver(() => {
@@ -186,9 +195,20 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }
     const startEpochMs = performance.timeOrigin + start;
     const visibilityAtClick = sampleVisibility(video, startControl);
     const bounds = live ? window.playbackQualificationBounds : null;
+    const strict = strictLiveWindow && bounds;
+    const cutoff = strict ? bounds.cutoffEpochMs - performance.timeOrigin : Infinity;
     const dropWitness = diagnoseDrops ? window.createPlaybackFrameDrops?.(video, startEpochMs, bounds?.cutoffEpochMs) : null;
     const liveLagSamples = [];
     let visibleThroughout = document.visibilityState === "visible";
+    let inViewportThroughout = visibilityAtClick.videoIntersection >= 0.99;
+    let lastFrameEpochMs = null, lastDroppedFrames = null, positiveAudio = false, dropCounterReset = false, nativeErrors = 0;
+    if (strict) {
+      const intersect = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.time <= cutoff && entry.intersectionRatio < 0.99)) inViewportThroughout = false;
+      }, { threshold: [0.99] });
+      intersect.observe(video);
+      video.addEventListener("error", () => { if (performance.now() <= cutoff) nativeErrors++; });
+    }
     let previousFrameEpochMs = null, liveFourKMs = 0, lastLagEpochMs = -Infinity, targetLatencyMs = null;
     if (bounds) document.addEventListener("visibilitychange", () => {
       if (performance.timeOrigin + performance.now() <= bounds.cutoffEpochMs && document.visibilityState !== "visible") {
@@ -202,8 +222,9 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }
     let observedUs = 0, observed4kUs = 0;
     let waitingSince = null, stalledMs = 0, stalls = 0, presentedFrames = 0;
     video.addEventListener("waiting", () => {
-      if (firstFrame && !video.seeking && !video.paused && waitingSince === null) {
-        waitingSince = performance.now();
+      const now = performance.now();
+      if (firstFrame && !video.seeking && !video.paused && waitingSince === null && now <= cutoff) {
+        waitingSince = now;
         stalls++;
       }
     });
@@ -213,8 +234,11 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }
         const quality = video.getVideoPlaybackQuality();
         return { startEpochMs, firstFrame, firstFrameMs: firstFrame?.atMs ?? null, timeTo4kMs, timeToSustained4kMs,
           elapsedSinceFirstFrameMs: firstFrame ? current - start - firstFrame.atMs : null,
-          stalledMs: stalledMs + (waitingSince === null ? 0 : current - waitingSince),
-          stalls, presentedFrames, droppedFrames: quality.droppedVideoFrames, totalVideoFrames: quality.totalVideoFrames,
+          stalledMs: stalledMs + (waitingSince === null ? 0 : Math.min(current, cutoff) - waitingSince),
+          stalls, presentedFrames, droppedFrames: strict ? lastDroppedFrames : quality.droppedVideoFrames, totalVideoFrames: quality.totalVideoFrames,
+          ...(strict && { observationQuality: { lastFrameEpochMs, lastDroppedFrames, terminalDroppedFrames: quality.droppedVideoFrames,
+            cutoffUncertainDrops: lastDroppedFrames === null || dropCounterReset || quality.droppedVideoFrames < lastDroppedFrames
+              ? null : quality.droppedVideoFrames - lastDroppedFrames, positiveAudio, inViewportThroughout, nativeErrors } }),
           currentTime: video.currentTime,
           fourKMediaMs, elapsedMediaMs, liveLatencyMs: null, supportsFrameCallback: typeof video.requestVideoFrameCallback === "function" };
       },
@@ -227,6 +251,7 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }
       ...(dropWitness && { frameDrops: dropWitness.snapshot }),
     };
     const frame = (now, metadata) => {
+      if (now > cutoff) return;
       dropWitness?.observe(now, metadata);
       const { width, height, mediaTime } = metadata;
       const atEpochMs = bounds ? performance.timeOrigin + now : null;
@@ -235,15 +260,25 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }
         firstFrameEpochMs = atEpochMs;
       }
       if (waitingSince !== null) {
-        stalledMs += Math.max(0, now - waitingSince);
+        stalledMs += Math.max(0, Math.min(now, cutoff) - waitingSince);
         waitingSince = null;
       }
-      presentedFrames = metadata.presentedFrames;
+      if (now <= cutoff) {
+        presentedFrames = metadata.presentedFrames;
+        if (strict) {
+          const { droppedVideoFrames } = video.getVideoPlaybackQuality();
+          dropCounterReset ||= lastDroppedFrames !== null && droppedVideoFrames < lastDroppedFrames;
+          lastDroppedFrames = droppedVideoFrames;
+          lastFrameEpochMs = atEpochMs;
+          positiveAudio ||= video.webkitAudioDecodedByteCount > 0;
+        }
+      }
       const is4k = width >= 3840 && height >= 2160;
       if (bounds) {
         const visible = document.visibilityState === "visible";
         // Startup and visible frame gaps longer than 150 ms earn no UHD credit.
-        if (visible && previousFrameEpochMs !== null && atEpochMs - previousFrameEpochMs <= 150 && is4k && previous4k) {
+        if (visible && (!strict || inViewportThroughout) && previousFrameEpochMs !== null &&
+            atEpochMs - previousFrameEpochMs <= 150 && is4k && previous4k) {
           liveFourKMs += Math.max(0, Math.min(atEpochMs, bounds.cutoffEpochMs) - Math.max(previousFrameEpochMs, bounds.publicationEpochMs));
         }
         previousFrameEpochMs = visible ? atEpochMs : null;
@@ -345,10 +380,12 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   }
   if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops);
   if (startupDiagnostics) await page.addInitScript(installPlaybackStartupTiming);
-  if (comparison?.horizon) await page.addInitScript(installLiveAudienceHorizon, {
-    capAudience: comparison.horizon === "audience-6s" && role === "audience",
+  if (comparison?.horizon || adaptivePackager) await page.addInitScript(installLiveAudienceHorizon, {
+    capAudience: (comparison?.horizon === "audience-6s" || adaptivePackager !== undefined) && role === "audience",
+    recordLadder: adaptivePackager !== undefined,
   });
-  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live), diagnoseDrops: frameDropDiagnostics });
+  await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live),
+    diagnoseDrops: frameDropDiagnostics, strictLiveWindow: adaptivePackager !== undefined });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
@@ -371,7 +408,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
 }
 
 async function captureViewer(viewer) {
-  const playback = await viewer.page.evaluate(live => {
+  const playback = await viewer.page.evaluate(({ live, strictLiveWindow }) => {
     const report = window.relaySwarmDemo?.report();
     if (!report) return null;
     const { player, current, totals } = report;
@@ -382,6 +419,7 @@ async function captureViewer(viewer) {
       ? player.fragments.filter(fragment => fragment.mediaType === "main").reduce((sum, fragment) => sum + fragment.size, 0)
       : null;
     const frames = window.playbackQualification?.snapshot() ?? {};
+    const acquisitionHorizon = window.playbackQualificationAudienceHorizon?.();
     return {
       ...frames, visibility: window.playbackQualification?.visibility(),
       ...(window.playbackQualification?.frameDrops && { frameDropDiagnostics: window.playbackQualification.frameDrops(frames.droppedFrames) }),
@@ -389,10 +427,8 @@ async function captureViewer(viewer) {
       fourKWindow: window.playbackQualification?.fourKWindow(),
       ...(live ? window.playbackQualification?.liveReport() : {}),
       ...(window.playbackQualificationStartupTiming && { startupTiming: window.playbackQualificationStartupTiming() }),
-      ...(window.playbackQualificationAudienceHorizon && {
-        acquisitionHorizon: window.playbackQualificationAudienceHorizon(), uploadLimit: current?.uploadLimit ?? null,
-      }),
-      engine: player.engine, fatalErrors: player.fatalErrors,
+      ...(acquisitionHorizon && { acquisitionHorizon, uploadLimit: current?.uploadLimit ?? null }),
+      engine: player.engine, fatalErrors: strictLiveWindow ? acquisitionHorizon?.fatalErrors ?? null : player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
       consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
       mode: metrics?.mode ?? null, disabledReason: metrics?.disabledReason ?? null,
@@ -408,7 +444,7 @@ async function captureViewer(viewer) {
       warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
       ...(window.playbackQualificationNovage && { novage: window.playbackQualificationNovage.snapshot() }),
     };
-  }, Boolean(viewer.live));
+  }, { live: Boolean(viewer.live), strictLiveWindow: adaptivePackager !== undefined });
   return { role: viewer.role, ...playback,
     ...(viewer.admissionHold && { admissionHold: viewer.admissionHold }),
     ...(frameDropDiagnostics && !playback?.frameDropDiagnostics && { frameDropDiagnostics: null }),
@@ -418,9 +454,13 @@ async function captureViewer(viewer) {
 
 function validateViewer(result, mode, warmAhead, live, engine) {
   const peer = mode !== "origin-only";
-  assert.ok(result.supportsFrameCallback && result.firstFrame, result.role + " did not produce a rendered frame");
+  assert.ok(result.supportsFrameCallback, result.role + " did not support rendered frame observation");
+  if (!adaptivePackager) {
+    assert.ok(result.firstFrame, result.role + " did not produce a rendered frame");
+    assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");
+    assert.equal(result.nativeErrors.length, 0, result.role + " had native media errors");
+  }
   if (values.headed) assert.ok(hasUsableVideoVisibility(result.visibility), result.role + " did not keep the video fully in the viewport at both visibility samples");
-  assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
   assert.equal(result.warmAheadEnabled, peer && warmAhead, result.role + " warm-ahead mode did not match");
@@ -439,7 +479,6 @@ function validateViewer(result, mode, warmAhead, live, engine) {
   }
   assert.equal(result.pageErrors.length, 0, result.role + " had uncaught page errors");
   if (!live) assert.equal(result.fatalErrors, 0, result.role + " had fatal playback errors");
-  assert.equal(result.nativeErrors.length, 0, result.role + " had native media errors");
 }
 
 async function observeViewer(viewer, mode, warmAhead) {
@@ -759,7 +798,8 @@ const liveRun = liveEngineComparison ? {
       videoVisibility: "Document visibility through the window, viewport intersection at Start and capture.",
       playback: "Automatic rendition selection on a synthetic live HLS ladder with 2-second segments" },
     plan: { profile: "loopback", repeats, observationMs, targetLatencySeconds: { donor: liveBaselineSeconds, audience: [liveBaselineSeconds, liveBaselineSeconds + 3] },
-      warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 }, trials: [], failures: [] },
+      warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000,
+      ...(adaptivePackager && { packagerOrigin: adaptivePackager, audienceForwardBufferSeconds: [6, 6] }) }, trials: [], failures: [] },
 } : null;
 const runs = liveRun ? [liveRun] : warmAheadProfiles.flatMap(warmAhead => originMediaProfiles.map(originMedia => {
   const warmName = warmAhead ? "warm-ahead-on" : "warm-ahead-off";
@@ -790,7 +830,16 @@ process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
 try {
   const durationSeconds = sustained ? SUSTAINED_FIXTURE_SECONDS : liveRun ? 64 : 48;
-  fixture = await createPlaybackQualificationFixture({ durationSeconds, ffmpegPath: values.ffmpeg, signal: abort.signal });
+  if (adaptivePackager) {
+    const { loadLiveAudiencePackagerFixture } = await import("./support/prepare-live-boundary-packagers.mjs");
+    fixture = await loadLiveAudiencePackagerFixture(adaptiveFixture, adaptivePackager, { signal: abort.signal });
+    const chromeHash = createHash("sha256");
+    for await (const chunk of createReadStream(values.chrome, { signal: abort.signal })) chromeHash.update(chunk);
+    liveRun.receipt.environment.chromeSha256 = chromeHash.digest("hex");
+    liveRun.receipt.playbackPackager = { name: adaptivePackager, fixtureSha256: fixture.media.sha256 };
+  } else {
+    fixture = await createPlaybackQualificationFixture({ durationSeconds, ffmpegPath: values.ffmpeg, signal: abort.signal });
+  }
   const novage = liveEngineComparison && comparisonEngines.includes("novage") ? await buildNovageControl(fixture, abort.signal) : null;
   let peerEgress;
   if (equalPeerEgress) {
@@ -800,7 +849,8 @@ try {
     peerEgress = { launch: launchPeerEgressRoom, addresses: peerAddresses, installPeerPath: installRtcPathWitness,
       readPeerPath: readRtcPathWitness, settle: settleCloses };
   }
-  for (const { receipt } of runs) receipt.media = liveRun ? { ...fixture.media, kind: "live", encodeKind: "vod" } : fixture.media;
+  for (const { receipt } of runs) receipt.media = liveRun
+    ? { ...fixture.media, kind: "live", encodeKind: adaptivePackager ? "captured-live" : "vod" } : fixture.media;
   abort.signal.throwIfAborted();
   if (!equalPeerEgress) {
     browser = await chromium.launch({ executablePath: values.chrome, headless: !values.headed, args: browserArgs });
