@@ -60,6 +60,10 @@ on:
         description: Trace Chrome decoder and compositor events in matched UHD startup trials
         type: boolean
         default: false
+      sapflow_uhd_browser_processes:
+        description: Compare shared and separate UHD Chrome processes with both packagers
+        type: boolean
+        default: false
       sapflow_adaptive_start:
         description: Check adaptive startup and early quality choice with both packagers
         type: boolean
@@ -70,7 +74,7 @@ permissions:
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_adaptive_start }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_adaptive_start }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -88,7 +92,7 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_adaptive_start }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_adaptive_start }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.sapflow_sustained && 40 || 20 }}
@@ -118,7 +122,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_adaptive_start }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_adaptive_start }}
         id: media-tools
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
@@ -347,7 +351,7 @@ jobs:
           test "$failed" -eq 0
       - name: Prepare one compressed UHD source
         id: sapflow-uhd-input
-        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace) }}
+        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes) }}
         run: |
           mkdir -p artifacts/sapflow-playback
           node test/support/prepare-sapflow-uhd-input.mjs --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
@@ -358,6 +362,7 @@ jobs:
           RUN_MEASURED_PROBE: ${{ inputs.sapflow_uhd_probe }}
           RUN_START_BOUNDARY: ${{ inputs.sapflow_uhd_start_boundary }}
           RUN_NATIVE_TRACE: ${{ inputs.sapflow_uhd_native_trace }}
+          RUN_BROWSER_PROCESSES: ${{ inputs.sapflow_uhd_browser_processes }}
         run: |
           native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
           input="$RUNNER_TEMP/sapflow-uhd-input.flv"
@@ -367,9 +372,11 @@ jobs:
           if [[ "$RUN_MEASURED_PROBE" == true ]]; then trials+=(probe); fi
           if [[ "$RUN_START_BOUNDARY" == true ]]; then trials+=(start-boundary); fi
           if [[ "$RUN_NATIVE_TRACE" == true ]]; then trials+=(traced-boundary); fi
+          if [[ "$RUN_BROWSER_PROCESSES" == true ]]; then trials+=(browser-processes); fi
           failed=0
           for trial in "${trials[@]}"; do
             trace_args=()
+            arms=(sapflow:off sapflow:on ffmpeg:on ffmpeg:off)
             if [[ "$trial" == probe ]]; then
               flag=--uhd-measured-probe
               score_args=()
@@ -377,21 +384,34 @@ jobs:
               flag=--uhd-start-boundary
               score_args=(--start-boundary)
             fi
-            if [[ "$trial" == traced-boundary ]]; then trace_args=(--uhd-native-trace); fi
+            if [[ "$trial" == traced-boundary || "$trial" == browser-processes ]]; then
+              trace_args=(--uhd-native-trace)
+            fi
+            if [[ "$trial" == browser-processes ]]; then
+              score_args=(--start-boundary-processes)
+              arms=(sapflow:shared sapflow:separate ffmpeg:separate ffmpeg:shared
+                    ffmpeg:shared ffmpeg:separate sapflow:separate sapflow:shared)
+            fi
             receipts=()
             index=0
-            for arm in sapflow:off sapflow:on ffmpeg:on ffmpeg:off; do
+            for arm in "${arms[@]}"; do
               index=$((index + 1))
               packager="${arm%:*}"
-              setting="${arm#*:}"
-              receipt="artifacts/sapflow-playback/uhd-$trial-$index-$packager-$setting.json"
+              variant="${arm#*:}"
+              setting="$variant"
+              process_args=()
+              if [[ "$trial" == browser-processes ]]; then
+                setting=on
+                process_args=(--browser-processes "$variant")
+              fi
+              receipt="artifacts/sapflow-playback/uhd-$trial-$index-$packager-$variant.json"
               receipts+=("$receipt")
               if [[ "$packager" == sapflow ]]; then
                 args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish")
               else
                 args=(--reference-ffmpeg /usr/bin/ffmpeg)
               fi
-              if ! npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" "$flag" "$setting" "${trace_args[@]}" --receipt "$receipt"; then
+              if ! npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" "$flag" "$setting" "${trace_args[@]}" "${process_args[@]}" --receipt "$receipt"; then
                 # The boundary scorer requires the off arm to reproduce an opening stall.
                 if [[ "$trial" == probe || "$setting" == on ]]; then failed=1; fi
               fi

@@ -4,8 +4,11 @@ import { loadCore } from '../src/browser/core-wasm.mjs';
 import { replay, transfers } from '../scripts/trace-report.mjs';
 import { compareMatchedMedia } from './playback-qualification-media.mjs';
 import { catalogue, castRows } from './sapflow-audience-delay-report.mjs';
+import { playbackNativeTraceMarker } from './support/playback-native-media-trace.mjs';
 
-const order = [['sapflow', 'off'], ['sapflow', 'on'], ['ffmpeg', 'on'], ['ffmpeg', 'off']];
+const boundaryOrder = [['sapflow', 'off'], ['sapflow', 'on'], ['ffmpeg', 'on'], ['ffmpeg', 'off']];
+const processOrder = [['sapflow', 'on', 'shared'], ['sapflow', 'on', 'separate'],
+  ['ffmpeg', 'on', 'separate'], ['ffmpeg', 'on', 'shared']];
 const roles = ['donor', 'audience'];
 const sha256 = value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const same = values => values.length > 0 && values.every(value => JSON.stringify(value) === JSON.stringify(values[0]));
@@ -14,7 +17,9 @@ const observationMs = 30_000;
 const target = { donor: 8, audience: 11 };
 const forward = { donor: [20, 30], audience: [6, 6] };
 const pacing = { path: '/media/*.mp4', latencyMs: 10, downloadBytesPerSecond: 3_700_000 };
-const startBoundaryComparison = process.argv[2] === '--start-boundary';
+const processComparison = process.argv[2] === '--start-boundary-processes';
+const startBoundaryComparison = processComparison || process.argv[2] === '--start-boundary';
+const order = processComparison ? [...processOrder, ...processOrder.toReversed()] : boundaryOrder;
 
 function inspectTrace(core, trace, acceptedLoads) {
   if (trace?.capacity !== 32768 || trace.dropped !== 0 || !Array.isArray(trace.rows) || trace.rows.length > trace.capacity)
@@ -91,7 +96,8 @@ function inspectViewer(core, viewer, settings, media) {
       finite(lag) && lag > 0 && sync === expectedSync;
   }) ? samples.map(([, lag]) => lag).sort((a, b) => a - b) : [];
   const visible = viewer.visible === true && viewer.hiddenDuringObservation === false &&
-    [viewer.firstFrameVisibility, viewer.terminalVisibility].every(sample => sample?.state === 'visible' && sample.intersection > 0);
+    [viewer.firstFrameVisibility, viewer.terminalVisibility].every(sample => sample?.state === 'visible' && sample.intersection > 0) &&
+    (!processComparison || viewer.viewportObserved === true && viewer.leftViewport === false);
   const qualityOffset = viewer.qualitySampleEpochMs - settings.cutoffEpochMs;
   const strictPlayback = visible && same([viewer.resolutions, ['3840x2160']]) && viewer.isLive === true && viewer.paused === false &&
     viewer.decodedAudioBytes > 0 && viewer.presented >= 500 && viewer.lastMediaTime - viewer.firstMediaTime >= 26 &&
@@ -127,14 +133,48 @@ function inspectViewer(core, viewer, settings, media) {
   return { role, configuration, firstMedia, packet, firstPosition: rendered ? rendered.mediaTime - rendered.start : null,
     strictPlayback, topology, http, paced, start: viewer.start, lagSamples: lag.length, medianLag: lag[Math.ceil(lag.length / 2) - 1] ?? null,
     originBodyBytes, peerBytes: viewer.peerBytes, droppedVideoFrames, stallEvents, fatalErrors, ...(startup && { startup }),
+    ...(processComparison && { visible, browserPid: viewer.browserPid, qualitySampleEpochMs: viewer.qualitySampleEpochMs }),
     trace: inspectTrace(core, measuredProbe?.trace, acceptedLoads) };
 }
 
-function inspectArm(core, receipt, wasmDigest, [packager, setting]) {
+function inspectNativeProcesses(traces, viewers, mode, { cutoffEpochMs }) {
+  const expectedProcesses = mode === 'shared' ? 1 : 2;
+  const browserPids = new Set(viewers.map(viewer => viewer.browserPid));
+  if (!Array.isArray(traces) || browserPids.size !== expectedProcesses || traces.length !== expectedProcesses ||
+      !same([[...browserPids].sort(), traces.map(trace => trace.browserPid).sort()]) ||
+      traces.some(trace => !Number.isSafeInteger(trace.browserPid) || trace.browserPid <= 0 ||
+        trace.dataLossOccurred !== false || trace.omittedEvents !== 0 || !Array.isArray(trace.events) || trace.events.length > 32768 ||
+        trace.events.filter(([name]) => roles.some(role => name === playbackNativeTraceMarker(role))).length !==
+          viewers.filter(viewer => viewer.browserPid === trace.browserPid).length)) return { complete: false };
+
+  const samples = viewers.flatMap(viewer => {
+    const { events } = traces.find(trace => trace.browserPid === viewer.browserPid);
+    const marks = events.filter(([name]) => name === playbackNativeTraceMarker(viewer.role));
+    if (marks.length !== 1 || !finite(viewer.start) || !finite(cutoffEpochMs)) return [];
+    const [, rendererPid, , startUs, data] = marks[0];
+    if (!Number.isSafeInteger(rendererPid) || rendererPid <= 0 || !finite(startUs) || !finite(data?.startTimeMs)) return [];
+    const cutoffUs = startUs + (cutoffEpochMs - viewer.start) * 1000;
+    const nativeFrames = events.filter(([, pid, , ts]) => pid === rendererPid && ts >= startUs && ts <= cutoffUs);
+    const renderCalls = nativeFrames.filter(([name]) => name === 'VideoRendererImpl::Render').length;
+    const compositorFrames = nativeFrames.filter(([name]) => name === 'VideoFrameCompositor::SetCurrentFrame').length;
+    const drops = nativeFrames.filter(([name]) => name === 'VideoFramesDropped').map(([, , , timestamp, detail]) =>
+      ({ atMs: (timestamp - startUs) / 1000, count: detail?.count }));
+    return [{ role: viewer.role, browserPid: viewer.browserPid, rendererPid, renderCalls, compositorFrames,
+      nativeDrops: drops.reduce((total, drop) => total + drop.count, 0),
+      firstDropMs: drops[0]?.atMs ?? null, lastDropMs: drops.at(-1)?.atMs ?? null,
+      qualitySampleAfterCutoffMs: viewer.qualitySampleEpochMs - cutoffEpochMs }];
+  });
+  return { complete: samples.length === 2 && new Set(samples.map(sample => sample.rendererPid)).size === 2 &&
+    samples.every(sample => sample.renderCalls >= 500 && sample.compositorFrames > 0 && finite(sample.nativeDrops) &&
+      sample.qualitySampleAfterCutoffMs >= 0 && sample.qualitySampleAfterCutoffMs <= 1000), samples };
+}
+
+function inspectArm(core, receipt, wasmDigest, [packager, setting, browserProcesses]) {
   const settings = receipt.uhdMeasuredProbe ?? {};
   const { relaySwarm, fixtureSha256, platform, chrome, binaries, packetProbeSha256 } = receipt;
   const pins = packager === 'sapflow' ? [binaries?.sapflowSha256, binaries?.rtmpPublisherSha256] : [binaries?.ffmpegSha256];
-  const shared = { source: relaySwarm?.gitCommit, fixtureSha256, wasmDigest, packetProbeSha256, chrome, platform };
+  const shared = { source: relaySwarm?.gitCommit, fixtureSha256, wasmDigest, packetProbeSha256, chrome, platform,
+    ...(processComparison && { chromeSha256: receipt.chromeSha256 }) };
   const kind = packager === 'sapflow' ? 'relayswarm-sapflow-playback' : 'relayswarm-ffmpeg-reference-playback';
   const identity = receipt.version === 2 && receipt.kind === kind && receipt.network === 'loopback' &&
     receipt.scenario === (startBoundaryComparison ? 'uhd-start-boundary' : 'uhd-measured-probe') &&
@@ -142,7 +182,8 @@ function inspectArm(core, receipt, wasmDigest, [packager, setting]) {
     /^[0-9a-f]{40}$/u.test(shared.source) && [fixtureSha256, packetProbeSha256, ...pins].every(sha256) &&
     settings.wasmSha256 === wasmDigest && settings.packager === packager &&
     (startBoundaryComparison ? settings.startBoundary === setting && settings.setting === 'off' : settings.setting === setting) &&
-    Boolean(chrome && platform?.os && platform?.arch && platform?.node);
+    Boolean(chrome && platform?.os && platform?.arch && platform?.node) &&
+    (!processComparison || sha256(receipt.chromeSha256) && settings.browserProcesses === browserProcesses);
   const room = receipt.rooms?.length === 1 && receipt.rooms[0].mode === 'peer-first' ? receipt.rooms[0] : null;
   const viewers = room?.viewers.map(viewer => inspectViewer(core, viewer, settings, receipt.media)) ?? [];
   const exposure = viewers.length === 2 && roles.every(role => viewers.some(viewer => viewer.role === role)) &&
@@ -150,12 +191,14 @@ function inspectArm(core, receipt, wasmDigest, [packager, setting]) {
     finite(settings.startEpochMs) && settings.cutoffEpochMs - settings.startEpochMs === observationMs &&
     (!startBoundaryComparison || (!receipt.cleanupErrors?.length && Math.abs(viewers[0].start - viewers[1].start) <= 250)) &&
     receipt.liveSequenceEnd - receipt.liveSequenceStart >= 13 && viewers.every(viewer => viewer.configuration && viewer.topology &&
-      viewer.paced && viewer.lagSamples >= 24 && Math.abs(viewer.start - settings.startEpochMs) <= 250 &&
+      viewer.paced && (!processComparison || viewer.visible) && viewer.lagSamples >= 24 && Math.abs(viewer.start - settings.startEpochMs) <= 250 &&
       (!startBoundaryComparison || (viewer.startup.trusted && viewer.startup.observed &&
         (viewer.role === 'donor' || finite(viewer.startup.firstOriginObjectMs)))));
+  const nativeProcesses = processComparison ? inspectNativeProcesses(receipt.nativeBrowserTraces, viewers, browserProcesses, settings) : null;
   const strictPlayback = receipt.ok === true && !receipt.cleanupErrors?.length && viewers.length === 2 &&
     viewers.every(viewer => viewer.strictPlayback);
-  return { packager, setting, identity, shared, pins, exposure, strictPlayback, settings, viewers, failure: receipt.failure };
+  return { packager, setting, identity, shared, pins, exposure, strictPlayback, settings, viewers, failure: receipt.failure,
+    ...(processComparison && { browserProcesses, nativeProcesses }) };
 }
 
 function remapRoom(room, ids) {
@@ -214,6 +257,24 @@ function compareStartupBoundary(off, on) {
     passes: resolvedOpeningStall && on.strictPlayback && finite(medianLagDeltaSeconds) && medianLagDeltaSeconds <= 0.5 };
 }
 
+function compareProcesses(shared, separate) {
+  const matchedStart = shared.exposure && separate.exposure && roles.every(role => {
+    const a = shared.viewers.find(viewer => viewer.role === role);
+    const b = separate.viewers.find(viewer => viewer.role === role);
+    return a.firstMedia && b.firstMedia && a.startup.firstObject === b.startup.firstObject && same([a.packet, b.packet]) &&
+      Math.abs(a.firstPosition - b.firstPosition) <= 1 / 30 && Math.abs(a.medianLag - b.medianLag) <= 0.5;
+  });
+  const pace = arm => arm.viewers.find(viewer => viewer.role === 'audience')?.startup.firstOriginObjectMs;
+  const samePacing = finite(pace(shared)) && finite(pace(separate)) && Math.abs(pace(shared) - pace(separate)) <= 150;
+  const completeNativeTraces = shared.nativeProcesses.complete && separate.nativeProcesses.complete;
+  const comparable = matchedStart && samePacing && completeNativeTraces;
+  const drops = arm => Object.fromEntries(arm.viewers.map(viewer => [viewer.role, viewer.droppedVideoFrames]));
+  return { packager: shared.packager, comparable, matchedStart, samePacing, completeNativeTraces,
+    shared: { strictPlayback: shared.strictPlayback, drops: drops(shared) },
+    separate: { strictPlayback: separate.strictPlayback, drops: drops(separate) },
+    passes: comparable && shared.strictPlayback && separate.strictPlayback };
+}
+
 const wasmBytes = await readFile(new URL('../src/browser/relayswarm-core.wasm', import.meta.url));
 const wasmDigest = createHash('sha256').update(wasmBytes).digest('hex');
 const core = await loadCore(wasmBytes);
@@ -224,12 +285,19 @@ const receipts = await Promise.all(order.map(async (_, index) => {
 }));
 const arms = receipts.map((receipt, index) => inspectArm(core, receipt, wasmDigest, order[index]));
 const identity = files.length === order.length && arms.every(arm => arm.identity) && same(arms.map(arm => arm.shared)) &&
-  same(arms.slice(0, 2).map(arm => arm.pins)) && same(arms.slice(2).map(arm => arm.pins)) &&
+  ['sapflow', 'ffmpeg'].every(packager => same(arms.filter(arm => arm.packager === packager).map(arm => arm.pins))) &&
   arms.every((arm, index) => !index || arm.settings.startEpochMs >= arms[index - 1].settings.cutoffEpochMs);
 const strictPlayback = arms.every(arm => startBoundaryComparison && arm.setting === 'off' || arm.strictPlayback);
 const sameSource = roles.every(role => arms.every(arm => arm.viewers.find(viewer => viewer.role === role)?.firstMedia) &&
   same(arms.map(arm => arm.viewers.find(viewer => viewer.role === role).packet)));
-const comparedPairs = startBoundaryComparison ? [compareStartupBoundary(arms[0], arms[1]), compareStartupBoundary(arms[3], arms[2])] :
-  [comparePair(arms[0], arms[1], receipts[0], receipts[1]), comparePair(arms[3], arms[2], receipts[3], receipts[2])];
+let comparedPairs;
+if (processComparison) {
+  comparedPairs = [compareProcesses(arms[0], arms[1]), compareProcesses(arms[3], arms[2]),
+    compareProcesses(arms[4], arms[5]), compareProcesses(arms[7], arms[6])];
+} else if (startBoundaryComparison) {
+  comparedPairs = [compareStartupBoundary(arms[0], arms[1]), compareStartupBoundary(arms[3], arms[2])];
+} else {
+  comparedPairs = [comparePair(arms[0], arms[1], receipts[0], receipts[1]), comparePair(arms[3], arms[2], receipts[3], receipts[2])];
+}
 console.log(JSON.stringify({ identity, strictPlayback, sameSource, comparedPairs, arms }, null, 2));
 if (!(identity && strictPlayback && sameSource && comparedPairs.every(pair => pair.passes))) process.exitCode = 1;

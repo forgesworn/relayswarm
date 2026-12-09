@@ -36,6 +36,8 @@ const { values } = parseArgs({ options: {
 } });
 const startBoundary = values["uhd-start-boundary"];
 const nativeTrace = values["uhd-native-trace"];
+const browserProcesses = values["browser-processes"];
+const uhdProcessComparison = startBoundary === "on" && nativeTrace && browserProcesses !== undefined;
 assert.ok(!nativeTrace || startBoundary !== undefined, "--uhd-native-trace requires --uhd-start-boundary");
 assert.ok(startBoundary === undefined || values["uhd-measured-probe"] === undefined,
   "Compare the UHD start boundary and the measured probe in separate trials");
@@ -44,6 +46,7 @@ const measuredProbe = startBoundary === undefined ? values["uhd-measured-probe"]
 const uhd = measuredProbe === undefined ? null : {
   setting: measuredProbe, resolution: "3840x2160", segmentSeconds: 2, inputSeconds: 64, prerollSegments: 8,
   ...(startBoundary !== undefined && { startBoundary }),
+  ...(uhdProcessComparison && { browserProcesses }),
   targetSeconds: { donor: 8, audience: 11 }, forwardBufferSeconds: { donor: [20, 30], audience: [6, 6] },
   audienceOriginPacing: { path: "/media/*.mp4", latencyMs: 10, downloadBytesPerSecond: 3_700_000 },
   minSegmentBytes: 1.5 * MiB, maxSegmentBytes, traceCapacity: 32768, donorUploadLimit,
@@ -60,7 +63,6 @@ const receiverLiveSync = values["receiver-live-sync"];
 const startupPages = values["origin-startup-pages"];
 const packetProbe = values["packet-probe"];
 const transmuxWorker = values["transmux-worker"];
-const browserProcesses = values["browser-processes"];
 const measureStartup = startupPages !== undefined || sustained || Boolean(uhd);
 assert.ok(!uhd || ["off", "on"].includes(measuredProbe), "--uhd-measured-probe must be off or on");
 assert.ok(uhd ? /^[a-f0-9]{64}$/u.test(fixtureSha) && packetProbe : values["input-sha256"] === undefined,
@@ -74,9 +76,9 @@ assert.ok(startupPages === undefined || (receiverLiveSync === undefined && !valu
   "Compare origin-only startup separately from receiver lag and sender restart");
 assert.ok(transmuxWorker === undefined || (startupPages === "4" && ["on", "off"].includes(transmuxWorker)),
   "Use --transmux-worker on or off with four origin-only viewers");
-assert.ok(browserProcesses === undefined || (startupPages === "4" && transmuxWorker === "on" && packetProbe &&
-  ["shared", "separate"].includes(browserProcesses)),
-  "Use --browser-processes shared or separate with four origin-only viewers, the worker enabled and packet probing");
+assert.ok(browserProcesses === undefined || (["shared", "separate"].includes(browserProcesses) &&
+  (uhdProcessComparison || (startupPages === "4" && transmuxWorker === "on" && packetProbe))),
+  "Use --browser-processes shared or separate with traced UHD boundary-on playback or four origin-only viewers with worker and packet probing");
 assert.ok(!sustained || (startupPages === undefined && receiverLiveSync === undefined && !values["restart-sender"]),
   "The sustained test compares steady peer-first and origin-only playback at the same receiver target");
 assert.ok(referenceFfmpeg === undefined || ((startupPages !== undefined || sustained || uhd) && !values.sapflow && !values["rtmp-publish"]),
@@ -315,7 +317,7 @@ function mirror(readPublication, directory, checkProcesses) {
   };
 }
 
-function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBuffer, observeStartBoundary, nativeTraceMarker }) {
+function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBuffer, observeStartBoundary, nativeTraceMarker, observeViewport }) {
   let activeFragment;
   const bufferedEnd = new Map();
   const bufferedVideo = new Map();
@@ -449,11 +451,22 @@ function probeFrames({ measureLiveLag, measureStartup, transmuxWorker, forwardBu
       return { state: document.visibilityState, focused: document.hasFocus(), intersection: rect.width && rect.height
         ? width * height / (rect.width * rect.height) : 0 };
     }
+    let viewportObserved = false, leftViewport = false;
+    const recordIntersection = entries => {
+      for (const entry of entries) {
+        if (performance.timeOrigin + entry.time > window.sapflowPlaybackCutoffEpochMs) continue;
+        viewportObserved = true;
+        leftViewport ||= entry.intersectionRect.width === 0 || entry.intersectionRect.height === 0;
+      }
+    };
+    const intersection = observeViewport ? new IntersectionObserver(recordIntersection, { threshold: [0, 0.01] }) : null;
+    intersection?.observe(video);
     window.sapflowFrameProbe = probe;
     window.sapflowFrameDiagnostics = terminalDrops => {
+      if (intersection) { recordIntersection(intersection.takeRecords()); intersection.disconnect(); }
       if (observer) { addLongTasks(observer.takeRecords()); observer.disconnect(); }
       return { frameDrops: dropWitness.snapshot(terminalDrops), longTasks: { supported: supportsLongTasks, entries: longTasks, omitted: omittedLongTasks },
-        terminalVisibility: videoVisibility() };
+        terminalVisibility: videoVisibility(), ...(intersection && { viewportObserved, leftViewport }) };
     };
     function frame(now, metadata) {
       const atEpochMs = performance.timeOrigin + now;
@@ -574,7 +587,7 @@ async function viewer({ browser, processId }, demo, mode, role, publication, win
   await page.addInitScript(installPlaybackFrameDrops);
   await page.addInitScript(probeFrames, { measureLiveLag: receiverLiveSync !== undefined || sustained || Boolean(uhd), measureStartup,
     transmuxWorker, forwardBuffer: uhd?.forwardBufferSeconds[role], observeStartBoundary: startBoundary !== undefined,
-    nativeTraceMarker: nativeTrace ? playbackNativeTraceMarker(role) : undefined });
+    nativeTraceMarker: nativeTrace ? playbackNativeTraceMarker(role) : undefined, observeViewport: uhdProcessComparison });
   const url = new URL(demo.base), responses = {}, errors = [];
   const pacing = uhd && role === "audience" ? uhd.audienceOriginPacing : null;
   const observeHttp = await measureHttp(context, page, url.origin, pacing, () => null, publication.objectIdsByPath, windowEnd);
@@ -696,6 +709,11 @@ try {
     receipt.fixtureSha256 = hash(await readFile(values.input));
     assert.equal(receipt.fixtureSha256, fixtureSha, "Expected the pinned continuity-checked Sapflow fixture");
   }
+  if (uhdProcessComparison) {
+    const chromeHash = createHash("sha256");
+    for await (const chunk of createReadStream(values.chrome)) chromeHash.update(chunk);
+    receipt.chromeSha256 = chromeHash.digest("hex");
+  }
   const directory = await mkdtemp(join(tmpdir(), "relayswarm-sapflow-playback-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, TMPDIR: directory };
@@ -759,7 +777,7 @@ try {
     cleanup.push(() => browser.close());
     browsers.push({ browser });
   } else {
-    const count = browserProcesses === "shared" ? 1 : 4;
+    const count = browserProcesses === "shared" ? 1 : uhd ? 2 : Number(startupPages);
     for (let index = 0; index < count; index++) {
       const server = await chromium.launchServer({ ...chromeOptions, host: "127.0.0.1", timeout: 15_000 });
       cleanup.push(() => server.close());
@@ -782,7 +800,7 @@ try {
   }
   const armed = await waitForSegments(uhd?.prerollSegments ?? 17);
   if (uhd) assert.equal(armed.segments, uhd.prerollSegments, "The room missed its fixed publication preroll");
-  const finishNativeTrace = nativeTrace ? await startPlaybackNativeMediaTrace(browsers[0].browser) : undefined;
+  const finishNativeTraces = nativeTrace ? await Promise.all(browsers.map(({ browser }) => startPlaybackNativeMediaTrace(browser))) : [];
   const start = epoch() + 1500;
   cutoffEpochMs = start + observationMs;
   if (uhd) Object.assign(receipt.uhdMeasuredProbe, { startEpochMs: start, cutoffEpochMs, armedSequence: armed.lastSequence });
@@ -828,7 +846,10 @@ try {
   receipt.liveSequenceEnd = publication.state().lastSequence;
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
     viewers: await Promise.all(room.viewers.map(entry => uhd ? entry.sample().catch(error => ({ role: entry.role, sampleFailure: error.message })) : entry.sample())) })));
-  if (finishNativeTrace) receipt.nativeMediaTrace = await finishNativeTrace();
+  if (uhdProcessComparison) {
+    receipt.nativeBrowserTraces = await Promise.all(finishNativeTraces.map(async (finish, index) =>
+      ({ browserPid: browsers[index].processId, ...await finish() })));
+  } else if (nativeTrace) receipt.nativeMediaTrace = await finishNativeTraces[0]();
   receipt.media = { columns: ["level", "sequence", "bytes", "sha256", "path", "discontinuity"], objects: publication.media.objects.slice() };
   if (uhd) receipt.media.publications = publication.publications.filter(row => row.publishedEpochMs <= cutoffEpochMs);
   if (packetProbe) await bindFirstVideoPackets(receipt, directory, packetProbe, sourceKeyframes);
