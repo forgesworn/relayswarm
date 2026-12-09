@@ -9,18 +9,23 @@ import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { build } from "esbuild";
 import { startDemoServer } from "../../demo/server.mjs";
-export function observedFmp4Client(original) {
+export function observedFmp4Client(original, { includeMediaPath = false } = {}) {
   const marker = "      initialLoader = hls.config.fLoader;", videoMarker = 'const video = document.querySelector("video");';
   assert.equal(original.split(marker).length, 2, "The exact test observation seam must be unique");
   assert.equal(original.split(videoMarker).length, 2, "The exact video observation seam must be unique");
+  const observeMediaPath = includeMediaPath ? ", undefined, true" : "";
   return 'import { installFmp4StartupObserver } from "../test/support/fmp4-startup-observer.mjs";\n' +
-    original.replace(videoMarker, videoMarker + '\nconst startupObserver = installFmp4StartupObserver(() => hls, video, byId("quality"));').replace(marker, marker + '\n      startupObserver.attach(hls, Hls.Events);') +
+    original.replace(videoMarker, videoMarker + '\nconst startupObserver = installFmp4StartupObserver(() => hls, video, byId("quality")' + observeMediaPath + ');').replace(marker, marker + '\n      startupObserver.attach(hls, Hls.Events);') +
     '\nObject.defineProperty(window, "relaySwarmFmp4Startup", { value: () => startupObserver.snapshot() });\n';
 }
-export async function startObservedFmp4Demo(options) {
+export async function startObservedFmp4Demo(options, { useDemoDefines = false, includeMediaPath = false } = {}) {
   const path = fileURLToPath(new URL("../../demo/client.mjs", import.meta.url));
-  const original = await readFile(path, "utf8"), contents = observedFmp4Client(original);
-  const built = await build({ stdin: { contents, resolveDir: dirname(path), sourcefile: path }, bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent" });
+  const original = await readFile(path, "utf8"), contents = observedFmp4Client(original, { includeMediaPath });
+  const define = useDemoDefines ? {
+    RELAYSWARM_PLAYBACK_QUALIFICATION: options.playbackQualification === true ? "true" : "false",
+    RELAYSWARM_INLINE_POLICY_ENDPOINT: JSON.stringify(options.policySessionSnapshot === false ? null : "/delivery-policy.json?session=1"),
+  } : undefined;
+  const built = await build({ stdin: { contents, resolveDir: dirname(path), sourcefile: path }, bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent", define });
   const bytes = built.outputFiles[0].contents;
   let server, demo; const create = http.createServer;
   try {

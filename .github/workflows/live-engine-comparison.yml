@@ -60,13 +60,17 @@ on:
         description: Trace Chrome decoder and compositor events in matched UHD startup trials
         type: boolean
         default: false
+      sapflow_adaptive_start:
+        description: Check adaptive startup and early quality choice with both packagers
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_adaptive_start }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -84,7 +88,7 @@ jobs:
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_adaptive_start }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.sapflow_sustained && 40 || 20 }}
@@ -114,9 +118,11 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_adaptive_start }}
+        id: media-tools
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
+        id: sapflow-build
         working-directory: artifacts/sapflow-checkouts/sapflow
         run: |
           rustup toolchain install --profile minimal
@@ -313,9 +319,35 @@ jobs:
           jq '{comparable, strictPlayback, sameFirstObjectPerPackager, trials: [.arms[] | {packager, browserMode, exposure, drops: [.viewers[].drops]}]}' \
             artifacts/sapflow-playback/browser-processes-report.json
           test "$result" -eq 0 && test "$comparison" -eq 0
+      - name: Check adaptive startup from both packagers
+        if: ${{ inputs.sapflow_adaptive_start }}
+        run: |
+          native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
+          scratch=$(mktemp -d "$RUNNER_TEMP/relayswarm-adaptive.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir -p artifacts/sapflow-playback
+          node test/support/prepare-live-boundary-packagers.mjs --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
+            --sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish" --output "$scratch/media"
+          fixture=artifacts/sapflow-playback/adaptive-fixture.json
+          cp "$scratch/media/fixture.json" "$fixture"
+          failed=0
+          for engine in sapflow ffmpeg; do
+            receipt="artifacts/sapflow-playback/adaptive-$engine.json"
+            if node test/live-segment-boundary-browser.mjs --chrome /opt/google/chrome/chrome \
+              --media-dir "$scratch/media/$engine" --receipt "$receipt"; then
+              jq -e --arg engine "$engine" --arg revision "$GITHUB_SHA" --slurpfile fixture "$fixture" '
+                .ok and .revision == $revision and (.dirty == false)
+                and .input.masterSha256 == $fixture[0].masterSha256
+                and ([.input.levels[].playlistSha256] == [$fixture[0].publications[$engine][].playlistSha256])
+              ' "$receipt" > /dev/null || failed=1
+            else
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
       - name: Prepare one compressed UHD source
         id: sapflow-uhd-input
-        if: ${{ inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace }}
+        if: ${{ !cancelled() && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success' && (inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace) }}
         run: |
           mkdir -p artifacts/sapflow-playback
           node test/support/prepare-sapflow-uhd-input.mjs --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
