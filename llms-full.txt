@@ -3567,6 +3567,15 @@ attributed first rendered fragment, leaving the full comparison incomplete.
 The concurrent startup drop can occur on either packager.
 [Hosted stock comparison receipts](https://github.com/forgesworn/relayswarm/actions/runs/48293974194/artifacts/16279813315)
 
+A repeat under the same workload attributed the first rendered packet to the
+same source keyframe in all 16 windows. Sapflow dropped 6 and 11 frames in its trials.
+Stock FFmpeg dropped 10 and 8. Thirty-three of the 35 drops were on sequence
+17, 133–483 ms after first render. The other two were on sequences 22 and 45.
+The browser had at least 6.87 s buffered at every drop bracket and reported
+zero stalls, fatal errors or failed media requests. Both packagers failed the
+strict playback gate with peer delivery disabled.
+[Matched hosted receipts](https://github.com/forgesworn/relayswarm/actions/runs/48295712468/artifacts/16279829515)
+
 ### Five-minute stock reference
 
 On macOS arm64, stock FFmpeg 8.0.1 and Chrome 158.0.8127.108 passed the
@@ -5537,10 +5546,12 @@ The four raw receipts and the report are uploaded even when playback fails.
 Set `sapflow_sustained=true` to repeat the packager order with a five-minute
 observation per trial. Each trial starts a peer-first room and an HTTP-only
 room with identical eight-second live targets, two viewers each and the same
-pinned H.264/AAC input. The receipts include live-lag samples, startup media
-identity and origin bytes for the objects accepted in both rooms. Evaluate
-strict playback separately from origin savings. For a local trial, pass
-`--sustained` to both the fixture builder and the playback command.
+pinned H.264/AAC input. The report compares strict playback, startup media
+identity and matched and whole-window origin savings. The raw receipts also
+contain the live-lag samples. For a local trial, pass `--sustained` to both
+the fixture builder and the playback command. Pass the four receipts in
+trial order to `node test/sapflow-sustained-packager-report.mjs` to regenerate
+the report.
 
 ## Use separate devices and networks
 

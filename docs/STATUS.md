@@ -100,6 +100,15 @@ attributed first rendered fragment, leaving the full comparison incomplete.
 The concurrent startup drop can occur on either packager.
 [Hosted stock comparison receipts](https://github.com/forgesworn/relayswarm/actions/runs/48293974194/artifacts/16279813315)
 
+A repeat under the same workload attributed the first rendered packet to the
+same source keyframe in all 16 windows. Sapflow dropped 6 and 11 frames in its trials.
+Stock FFmpeg dropped 10 and 8. Thirty-three of the 35 drops were on sequence
+17, 133–483 ms after first render. The other two were on sequences 22 and 45.
+The browser had at least 6.87 s buffered at every drop bracket and reported
+zero stalls, fatal errors or failed media requests. Both packagers failed the
+strict playback gate with peer delivery disabled.
+[Matched hosted receipts](https://github.com/forgesworn/relayswarm/actions/runs/48295712468/artifacts/16279829515)
+
 ### Five-minute stock reference
 
 On macOS arm64, stock FFmpeg 8.0.1 and Chrome 158.0.8127.108 passed the

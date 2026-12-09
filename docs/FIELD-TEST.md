@@ -268,10 +268,12 @@ The four raw receipts and the report are uploaded even when playback fails.
 Set `sapflow_sustained=true` to repeat the packager order with a five-minute
 observation per trial. Each trial starts a peer-first room and an HTTP-only
 room with identical eight-second live targets, two viewers each and the same
-pinned H.264/AAC input. The receipts include live-lag samples, startup media
-identity and origin bytes for the objects accepted in both rooms. Evaluate
-strict playback separately from origin savings. For a local trial, pass
-`--sustained` to both the fixture builder and the playback command.
+pinned H.264/AAC input. The report compares strict playback, startup media
+identity and matched and whole-window origin savings. The raw receipts also
+contain the live-lag samples. For a local trial, pass `--sustained` to both
+the fixture builder and the playback command. Pass the four receipts in
+trial order to `node test/sapflow-sustained-packager-report.mjs` to regenerate
+the report.
 
 ## Use separate devices and networks
 

@@ -223,18 +223,22 @@ jobs:
           python3 test/support/prepare-sapflow-browser-input.py --sustained \
             --source-checkout artifacts/sapflow-checkouts/fixture-source --output "$input"
           common=(--sustained --input "$input" --chrome /opt/google/chrome/chrome --packet-probe /usr/bin/ffprobe)
-          result=0 index=0
+          result=0 comparison=0 index=0
+          receipts=()
           for packager in sapflow ffmpeg ffmpeg sapflow; do
             index=$((index + 1))
+            receipt="artifacts/sapflow-playback/sustained-$index-$packager.json"
+            receipts+=("$receipt")
             if [[ "$packager" == sapflow ]]; then
               args=(--sapflow "$native/sapflow" --rtmp-publish "$native/examples/rtmp-publish")
             else
               args=(--reference-ffmpeg /usr/bin/ffmpeg)
             fi
-            npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" \
-              --receipt "artifacts/sapflow-playback/sustained-$index-$packager.json" || result=$?
+            npm run test:playback:sapflow -- "${common[@]}" "${args[@]}" --receipt "$receipt" || result=$?
           done
-          test "$result" -eq 0
+          node test/sapflow-sustained-packager-report.mjs "${receipts[@]}" > artifacts/sapflow-playback/sustained-report.json || comparison=$?
+          jq '{comparable, strictPlayback, originAttribution, savingsInBothOrders}' artifacts/sapflow-playback/sustained-report.json
+          test "$result" -eq 0 && test "$comparison" -eq 0
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
