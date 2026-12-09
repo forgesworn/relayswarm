@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { createReadStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -78,7 +79,7 @@ export async function bridge(listener, target) {
 }
 
 async function worker(input) {
-  const { path, routes, executablePath, browserArgs, uid } = JSON.parse(input);
+  const { path, routes, executablePath, browserArgs, witnessBrowserBinary, uid } = JSON.parse(input);
   assert.equal(process.getuid(), uid, "Worker must run as the non-root runner user");
   assert.ok(uid > 0);
   const { chromium } = await import("playwright-core");
@@ -94,7 +95,16 @@ async function worker(input) {
     proxies.push(await bridge({ path }, tcp(Number(endpoint.port))));
     // The private WebSocket nonce is exchanged only over the parent pipe.
     const namespaceInode = String((await stat("/proc/self/ns/net", { bigint: true })).ino);
-    process.stdout.write(`${JSON.stringify({ endpointPath: endpoint.pathname, namespaceInode })}\n`);
+    const ready = { endpointPath: endpoint.pathname, namespaceInode };
+    if (witnessBrowserBinary) {
+      const pid = browser.process().pid;
+      assert.ok(Number.isSafeInteger(pid) && pid > 0, "Expected the launched Chrome process");
+      const hash = createHash("sha256");
+      const signal = AbortSignal.timeout(5000);
+      for await (const chunk of createReadStream(`/proc/${pid}/exe`, { signal })) hash.update(chunk);
+      ready.browserSha256 = hash.digest("hex");
+    }
+    process.stdout.write(`${JSON.stringify(ready)}\n`);
     await parentGone;
   } finally {
     parent.close();
@@ -153,10 +163,11 @@ function startSeat(namespace, options) {
     const ready = AbortSignal.any([signal, AbortSignal.timeout(23_000)]);
     const raw = await Promise.race([once(lines, "line", { signal: ready }).then(([line]) => line),
       closed.then(() => { throw new Error(`Browser worker exited during startup${failureHint() ? ` (${failureHint()})` : ""}`); })]);
-    const { endpointPath, namespaceInode } = JSON.parse(raw);
+    const { endpointPath, namespaceInode, browserSha256 } = JSON.parse(raw);
+    if (options.witnessBrowserBinary) assert.match(browserSha256, /^[a-f0-9]{64}$/u);
     assert.match(endpointPath, /^\/[\w-]{16,80}$/u);
     assert.match(namespaceInode, /^[1-9][0-9]*$/u);
-    return { endpointPath, namespaceInode };
+    return { endpointPath, namespaceInode, browserSha256 };
   }
   return { endpoint, closed, failureHint, stop: () => child.stdin.end() };
 }
@@ -176,13 +187,14 @@ function loopbackPort(value) {
   return Number(url.port);
 }
 
-export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal }) {
+export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal, witnessBrowserBinary }) {
   assert.equal(process.platform, "linux", "Linux network namespaces are required.");
   assert.ok(process.getuid() > 0, "Run the owned browser fixture as the normal runner user.");
   const ports = [...new Set(loopbackUrls.map(loopbackPort))];
   const token = randomBytes(5).toString("hex");
   const names = Object.fromEntries(Object.keys(peerAddresses).map(role => [role, `rs-browser-${token}-${role[0]}`]));
   const owned = [], hostProxies = [], controlProxies = [], seats = [], browsers = {}, namespaceInodes = {};
+  const browserSha256 = {};
   const qdisc = fileURLToPath(new URL("./peer_egress_qdisc.py", import.meta.url));
   const startSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   let root, closing, donorInode;
@@ -252,10 +264,11 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     const { chromium } = await import("playwright-core");
     const started = await Promise.allSettled(Object.entries(names).map(async ([role, namespace]) => {
       const path = join(root, `${role}.sock`);
-      const seat = startSeat(namespace, { path, routes, executablePath, browserArgs });
+      const seat = startSeat(namespace, { path, routes, executablePath, browserArgs, witnessBrowserBinary });
       seats.push({ ...seat, role });
-      const { endpointPath, namespaceInode } = await seat.endpoint(startSignal);
+      const { endpointPath, namespaceInode, browserSha256: digest } = await seat.endpoint(startSignal);
       namespaceInodes[role] = namespaceInode;
+      if (witnessBrowserBinary) browserSha256[role] = digest;
       const proxy = await bridge(tcp(0), { path });
       controlProxies.push(proxy);
       try {
@@ -269,7 +282,7 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     assert.equal(namespaceInodes.donor, donorInode, "The donor browser missed its calibrated interface.");
     const browserVersions = Object.fromEntries(Object.entries(browsers).map(([role, browser]) => [role, browser.version()]));
     assert.equal(new Set(Object.values(browserVersions)).size, 1, "The two seats used different Chrome builds.");
-    return { browsers, browserVersions, namespaceInodes, close, packetSnapshot: () => packetSnapshot(names),
+    return { browsers, browserVersions, ...(witnessBrowserBinary && { browserSha256 }), namespaceInodes, close, packetSnapshot: () => packetSnapshot(names),
       snapshot: async () => ({ qdisc: await readQdisc("readback") }) };
   } catch (error) {
     const result = await close();

@@ -94,18 +94,23 @@ const sustained = values["sustained-live-comparison"];
 const liveComparisonWindowMs = sustained ? SUSTAINED_LIVE_WINDOW_MS : 30_000;
 const observationMs = integer("observation-ms", 4000, liveComparisonWindowMs);
 const liveAudienceDelay = values["live-audience-delay"];
-const adaptivePackager = values["adaptive-packager"];
-const adaptiveFixture = values["adaptive-packager-fixture"];
-assert.ok(Boolean(adaptivePackager) === Boolean(adaptiveFixture) && (!adaptivePackager ||
-  (liveAudienceDelay && ["sapflow", "ffmpeg"].includes(adaptivePackager) && values.ffmpeg === undefined && !values["frame-drop-diagnostics"])),
-  "Use --adaptive-packager sapflow or ffmpeg and --adaptive-packager-fixture with --live-audience-delay.");
 const liveAudienceHorizon = values["live-audience-horizon"];
 const liveEngineComparison = values["live-engine-comparison"];
+const adaptivePackager = values["adaptive-packager"];
+const adaptiveFixture = values["adaptive-packager-fixture"];
+const adaptiveDelivery = liveEngineComparison && adaptivePackager !== undefined;
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
 const startupDiagnostics = values["startup-diagnostics"];
+assert.ok((adaptivePackager === undefined && adaptiveFixture === undefined) ||
+  ((liveAudienceDelay || adaptiveDelivery) && Boolean(adaptiveFixture) && ["sapflow", "ffmpeg"].includes(adaptivePackager) &&
+    values.ffmpeg === undefined && !frameDropDiagnostics),
+  "Choose one adaptive packager and its fixture with a live delay or engine comparison.");
+assert.ok(!adaptiveDelivery || (equalPeerEgress && repeats === 2 && !sustained && !startupDiagnostics),
+  "Adaptive packager delivery requires two calibrated 30-second engine pairs.");
 const liveBaselineSeconds = 8;
-const comparisonEngines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
+const engineDelaySeconds = adaptiveDelivery ? 0 : 3;
+const comparisonEngines = sustained || adaptiveDelivery ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
 assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison].filter(Boolean).length <= 1, "Select one live measurement.");
 assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
 assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats <= SUSTAINED_LIVE_MAX_REPEATS && !startupDiagnostics),
@@ -643,9 +648,10 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
     }
     if (comparison?.peerEgress) {
       peerRoom = await comparison.peerEgress.launch({ executablePath: values.chrome, browserArgs, signal,
-        loopbackUrls: tracker ? [server.base, tracker.url] : [server.base] });
+        witnessBrowserBinary: adaptiveDelivery, loopbackUrls: tracker ? [server.base, tracker.url] : [server.base] });
       // Take the initial profile readback before any browser navigation can dial.
-      row.egress = { before: await peerRoom.snapshot(), browserVersions: peerRoom.browserVersions };
+      row.egress = { before: await peerRoom.snapshot(), browserVersions: peerRoom.browserVersions,
+        ...(adaptiveDelivery && { browserSha256: peerRoom.browserSha256 }) };
     }
     const prepare = await Promise.allSettled(viewers.map(viewer =>
       prepareViewer(peerRoom?.browsers[viewer.role] ?? browser, viewer, mode, server.base, false, signal, profile, fixture)));
@@ -765,12 +771,15 @@ const liveRun = liveEngineComparison ? {
         : "fresh publisher and browser contexts per arm with a shared immutable encode and browser",
       accounting: "CDP origin media response bodies through the common cutoff, including unfinished bodies. Engine byte counters are sampled at browser capture and exclude wire overhead and billing.",
       mediaTiming: "Common publication-started wall time with consecutive visible UHD frame callbacks and hls.js live-edge estimates.",
-      playback: "same hls.js release and automatic ABR on a synthetic live HLS ladder with 2-second segments" },
+      playback: adaptiveDelivery ? "Stock hls.js Auto on two-second advancing HLS replay of verified 720p and UHD fMP4"
+        : "same hls.js release and automatic ABR on a synthetic live HLS ladder with 2-second segments" },
     plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs, engines: comparisonEngines,
       ...(sustained && { sustained }),
-      targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + 3 },
+      ...(adaptiveDelivery && { adaptiveDelivery, packagerOrigin: adaptivePackager, audienceForwardBufferSeconds: [6, 6],
+        warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 }),
+      targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + engineDelaySeconds },
       upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 },
-        ...(!sustained && { novage: { version: "4.0.0", donorRate: "uncapped" } }) } },
+        ...(!sustained && !adaptiveDelivery && { novage: { version: "4.0.0", donorRate: "uncapped" } }) } },
     trials: [], failures: [], ...(startupDiagnostics && { startupControls: [], startupAdmissionHoldMs: STARTUP_ADMISSION_HOLD_MS }) },
 } : liveAudienceHorizon ? {
   name: "live-audience-horizon", directory: runDirectory, output: join(runDirectory, "live-audience-horizon.json"),
@@ -861,7 +870,7 @@ try {
       const offset = (trial - 1) % comparisonEngines.length;
       const arms = liveEngineComparison
         ? [...comparisonEngines.slice(offset), ...comparisonEngines.slice(0, offset)]
-          .map(engine => ({ delaySeconds: 3, comparison: { engine, novage, peerEgress } }))
+          .map(engine => ({ delaySeconds: engineDelaySeconds, comparison: { engine, novage, peerEgress } }))
         : liveAudienceHorizon
           ? (trial % 2 ? AUDIENCE_HORIZON_ARMS : AUDIENCE_HORIZON_ARMS.toReversed()).map(horizon =>
             ({ delaySeconds: 3, comparison: { engine: "relayswarm", peerEgress, horizon } }))
@@ -873,6 +882,9 @@ try {
       for (const { delaySeconds, comparison } of arms) {
         abort.signal.throwIfAborted();
         const row = await runLiveAudienceTrial(browser, fixture, trial, delaySeconds, abort.signal, comparison);
+        if (adaptiveDelivery && row.egress?.browserVersions?.audience) {
+          liveRun.receipt.environment.browserVersion ??= row.egress.browserVersions.audience;
+        }
         const deferred = comparison?.deferAdmission === true;
         if (deferred && peerEgress && !row.failures.length && !readPeerEgress(row)) {
           row.failures.push("Incomplete calibrated peer egress or selected path evidence.");
@@ -930,8 +942,8 @@ try {
   }
 }
 for (const { output, receipt } of runs) {
-  const { execution, pairedGates, comparison, sustainedOutcome } = receipt.summary;
-  console.log(JSON.stringify({ receipt: output, execution, pairedGates, sustainedOutcome, ...(liveEngineComparison ? {} : { comparison }) }, null, 2));
+  const { execution, pairedGates, comparison, sustainedOutcome, adaptiveDeliveryOutcome } = receipt.summary;
+  console.log(JSON.stringify({ receipt: output, execution, pairedGates, sustainedOutcome, adaptiveDeliveryOutcome, ...(liveEngineComparison ? {} : { comparison }) }, null, 2));
 }
 const measured = runs.every(({ receipt: { summary } }) => liveEngineComparison || liveAudienceHorizon ? summary.execution.ok : liveAudienceDelay
   ? summary.execution.ok && ["pass", "fail"].includes(summary.comparison.matchedMedia.status)

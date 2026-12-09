@@ -33,7 +33,7 @@
     "test:playback": "node test/hls-playback-browser.mjs",
     "test:playback:sapflow": "node test/sapflow-playback-browser.mjs",
     "test:playback:qualification": "node test/playback-qualification-browser.mjs",
-    "test:playback:qualification:report": "node --test test/playback-qualification-report.test.mjs test/field-cost-report.test.mjs test/live-audience-delay-report.test.mjs test/paced-playback-fixture.test.mjs",
+    "test:playback:qualification:report": "node --test test/playback-qualification-report.test.mjs test/field-cost-report.test.mjs test/live-audience-delay-report.test.mjs test/paced-playback-fixture.test.mjs test/sapflow-adaptive-delay-report.test.mjs",
     "test:playback:runtime": "node test/playback-runtime-qualification.mjs",
     "test:playback:resume": "node test/playback-resume-browser.mjs",
     "demo": "node demo/server.mjs",

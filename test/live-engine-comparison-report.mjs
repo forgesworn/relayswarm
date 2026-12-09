@@ -86,19 +86,28 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
   const issues = [...failures];
   const equalPeerEgress = plan.profile === "equal-peer-egress";
   const sustained = plan.sustained === true;
-  const engines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
+  const adaptiveDelivery = plan.adaptiveDelivery === true;
+  const pairedDelivery = sustained || adaptiveDelivery;
+  const engines = pairedDelivery ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
+  const expectedEnginePlan = Array.isArray(plan.engines) && plan.engines.length === engines.length &&
+    engines.every((engine, index) => plan.engines[index] === engine);
   if (sustained && (!equalPeerEgress || plan.observationMs !== SUSTAINED_LIVE_WINDOW_MS ||
       !Number.isSafeInteger(plan.repeats) || plan.repeats < 1 || plan.repeats > SUSTAINED_LIVE_MAX_REPEATS ||
-      !Array.isArray(plan.engines) || plan.engines.length !== engines.length || engines.some((engine, index) => plan.engines[index] !== engine))) {
+      !expectedEnginePlan)) {
     issues.push("The sustained profile requires one or two calibrated 300-second origin and RelaySwarm pairs.");
+  }
+  if (adaptiveDelivery && (sustained || !equalPeerEgress || plan.observationMs !== 30_000 || plan.repeats !== 2 ||
+      !expectedEnginePlan || ROLES.some(role => plan.targetLatencySeconds?.[role] !== 8))) {
+    issues.push("Adaptive delivery requires two calibrated 30-second origin and RelaySwarm pairs with 8s targets in both seats.");
   }
   const sizes = matchedMediaCatalogue(media);
   const expectedArms = plan.repeats * engines.length;
-  if (sustained && plan.repeats === 2 && trials.length === expectedArms) {
+  const profile = adaptiveDelivery ? "adaptive delivery" : "sustained";
+  if (pairedDelivery && plan.repeats === 2 && trials.length === expectedArms) {
     const order = [...engines, ...engines.toReversed()];
     const serial = trials.every((row, index) => row.trial === 1 + Math.floor(index / engines.length) &&
       row.engine === order[index] && (index === 0 || row.publication?.publicationEpochMs >= trials[index - 1].cutoffEpochMs));
-    if (!serial) issues.push("Two sustained pairs require serial arms in reversed order.");
+    if (!serial) issues.push(`Two ${profile} pairs require serial arms in reversed order.`);
   }
   const chromeBuilds = new Set();
   let completeArms = 0;
@@ -114,11 +123,27 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
       const rows = trials.filter(row => row.trial === trial && row.engine === engine);
       if (rows.length !== 1) { issues.push(`${label}: expected exactly one arm`); return [engine, null]; }
       const [row] = rows;
-      if (row.failures.length) { issues.push(...row.failures.map(message => `${label}: ${message}`)); return [engine, null]; }
-      if (row.delaySeconds !== 3) { issues.push(`${label}: expected the same 8s/11s target profile`); return [engine, null]; }
+      if (row.failures.length) {
+        issues.push(...row.failures.map(message => `${label}: ${message}`));
+        if (!adaptiveDelivery) return [engine, null];
+      }
+      if (row.delaySeconds !== (adaptiveDelivery ? 0 : 3)) {
+        issues.push(`${label}: expected the same ${adaptiveDelivery ? "8s/8s" : "8s/11s"} target profile`);
+        return [engine, null];
+      }
       const before = issues.length;
       const arm = readLivePlaybackArm(row, plan.observationMs, issues, label);
       if (!arm || issues.length !== before) return [engine, null];
+      if (adaptiveDelivery) {
+        const viewers = Object.values(arm.viewers);
+        if (viewers.some(viewer => viewer.quality === "incomplete" || viewer.targetStatus === "incomplete" || viewer.visibleThroughout === null)) {
+          issues.push(`${label}: incomplete rendered playback evidence`);
+        }
+        if ((engine === "origin" && viewers.some(viewer => viewer.verifiedPeerBytes !== 0 || viewer.uploadedBytes !== 0)) ||
+            (engine === "relayswarm" && arm.viewers.audience.uploadedBytes !== 0)) {
+          issues.push(`${label}: peer traffic counters contradict the delivery roles`);
+        }
+      }
       const peer = engine === "novage" ? novageWholePeerMedia(row, sizes) : null;
       if (engine === "novage" && (!peer || !(row.tracker?.forwardedAnswers > 0) || row.viewers.some(({ role, novage }) =>
         novage?.upload !== (role === "donor") || !count(novage?.downloadedBytes) || !count(novage?.queuedUploadBytes) ||
@@ -129,11 +154,12 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
       const egress = equalPeerEgress ? readPeerEgress(row) : null;
       if (equalPeerEgress && !egress) {
         issues.push(`${label}: incomplete calibrated peer egress or selected path evidence`);
-        return [engine, null];
+        if (!adaptiveDelivery) return [engine, null];
       }
-      if (sustained && egress) chromeBuilds.add(egress.chrome);
-      completeArms++;
-      return [engine, { row, arm, peer, egress }];
+      if (pairedDelivery && egress) chromeBuilds.add(egress.chrome);
+      const complete = !row.failures.length && issues.length === before;
+      if (complete) completeArms++;
+      return [engine, { row, arm, peer, egress, complete }];
     }));
     const { origin, relayswarm, novage } = arms;
     const controls = Object.fromEntries(engines.slice(1).map(engine => [engine, compareAgainstOrigin(origin, arms[engine], sizes)]));
@@ -145,25 +171,28 @@ export function summarizeLiveEngineComparison({ media, plan, trials, failures })
       const versions = Object.values(egress).map(result => result?.chrome);
       if (versions.every(Boolean) && new Set(versions).size !== 1) issues.push(`${trial}: the engines used different Chrome builds`);
     }
-    const comparison = { trial, controls, ...(!sustained && { novageWholePeerMedia: novage?.peer ?? null }),
-      ...(sustained && { verifiedAudiencePeerBytes: relayswarm?.arm.viewers.audience.verifiedPeerBytes ?? null }),
+    const comparison = { trial, controls, ...(!pairedDelivery && { novageWholePeerMedia: novage?.peer ?? null }),
+      ...(pairedDelivery && { verifiedAudiencePeerBytes: relayswarm?.arm.viewers.audience.verifiedPeerBytes ?? null }),
       ...(egress && { egress }) };
-    if (sustained) {
-      comparison.sustainedOutcome = controls.relayswarm?.matchedOriginBodies.status === "complete"
-        ? sustainedOutcome(comparison) : "incomplete";
+    if (pairedDelivery) {
+      const outcome = origin?.complete && relayswarm?.complete && controls.relayswarm.matchedOriginBodies.status === "complete"
+        ? deliveryOutcome(comparison) : "incomplete";
+      if (sustained) comparison.sustainedOutcome = outcome;
+      if (adaptiveDelivery) comparison.adaptiveDeliveryOutcome = outcome;
     }
     return comparison;
   });
-  if (sustained && plan.repeats > 1 && chromeBuilds.size > 1) issues.push("The sustained pairs used different Chrome builds across repeats.");
+  if (pairedDelivery && plan.repeats > 1 && chromeBuilds.size > 1) issues.push(`The ${profile} pairs used different Chrome builds across repeats.`);
   const ok = !issues.length && completeArms === expectedArms;
-  const allPairsPassed = comparisons.every(pair => pair.sustainedOutcome === "pass");
+  const aggregateOutcome = field => ok ? (comparisons.every(pair => pair[field] === "pass") ? "pass" : "fail") : "incomplete";
   return { execution: { ok, expectedArms, completeArms, issues },
     lagToleranceMs: LAG_TOLERANCE_MS, uploadLimitsEquivalent: false,
     ...(equalPeerEgress && { peerNetworkCapVerified: ok }),
-    ...(sustained && { sustainedOutcome: ok ? (allPairsPassed ? "pass" : "fail") : "incomplete" }), comparisons };
+    ...(sustained && { sustainedOutcome: aggregateOutcome("sustainedOutcome") }),
+    ...(adaptiveDelivery && { adaptiveDeliveryOutcome: aggregateOutcome("adaptiveDeliveryOutcome") }), comparisons };
 }
 
-function sustainedOutcome({ controls: { relayswarm }, verifiedAudiencePeerBytes }) {
+function deliveryOutcome({ controls: { relayswarm }, verifiedAudiencePeerBytes }) {
   return relayswarm.comparablePublication && relayswarm.comparableLag && relayswarm.playbackQuality &&
     relayswarm.roomOriginBodyDeltaBytes < 0 && relayswarm.matchedOriginBodies.matchedDeltaBytes < 0 &&
     verifiedAudiencePeerBytes > 0 ? "pass" : "fail";

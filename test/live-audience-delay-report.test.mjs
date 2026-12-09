@@ -143,8 +143,8 @@ test("engine comparison checks actual lag and scopes Novage whole-peer bytes to 
   assert.equal(score().execution.ok, false);
 });
 
-function sustainedReceipt(repeats = 1) {
-  const input = receiptWithMatchedMedia(repeats, SUSTAINED_LIVE_WINDOW_MS);
+function sustainedReceipt(repeats = 1, observationMs = SUSTAINED_LIVE_WINDOW_MS) {
+  const input = receiptWithMatchedMedia(repeats, observationMs);
   input.plan = { ...input.plan, sustained: true, profile: "equal-peer-egress", engines: ["origin", "relayswarm"] };
   input.trials = input.trials.filter(row => row.delaySeconds === 3).flatMap(relayswarm => {
     const origin = { ...structuredClone(relayswarm), engine: "origin" };
@@ -157,7 +157,7 @@ function sustainedReceipt(repeats = 1) {
   const first = input.trials[0].publication.publicationEpochMs;
   for (const [index, row] of input.trials.entries()) {
     const peerRoom = row.engine === "relayswarm";
-    const offsetMs = first + index * (SUSTAINED_LIVE_WINDOW_MS + 1000) - row.publication.publicationEpochMs;
+    const offsetMs = first + index * (observationMs + 1000) - row.publication.publicationEpochMs;
     row.publication.publicationEpochMs += offsetMs;
     row.cutoffEpochMs += offsetMs;
     for (const tick of row.publication.timeline) tick.atEpochMs += offsetMs;
@@ -224,6 +224,62 @@ test("two sustained repeats require four serial arms in reversed order on one Ch
   input.trials.splice(2, 2, secondPeer, secondOrigin);
   input.trials[1].cutoffEpochMs = secondPeer.publication.publicationEpochMs + 1;
   assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+});
+
+test("adaptive delivery scores two capped 8s/8s pairs and preserves measured quality failures", () => {
+  const input = sustainedReceipt(2, WINDOW_MS);
+  delete input.plan.sustained;
+  Object.assign(input.plan, { adaptiveDelivery: true, targetLatencySeconds: { donor: 8, audience: 8 } });
+  for (const row of input.trials) {
+    row.delaySeconds = 0;
+    const [donor, audience] = row.viewers;
+    audience.targetLatencyMs = 8000;
+    for (const sample of audience.liveLagSamples) sample.latencyMs -= 3000;
+    donor.uploadedBytes = row.engine === "origin" ? 0 : 4_000_000;
+    audience.verifiedPeerBytes = row.engine === "origin" ? 0 : 4_000_000;
+  }
+  const [firstOrigin, firstPeer, secondPeer, secondOrigin] = input.trials;
+  const score = () => summarizeLiveEngineComparison(input);
+  const passing = score();
+  assert.deepEqual(passing.execution, { ok: true, expectedArms: 4, completeArms: 4, issues: [] });
+  assert.equal(passing.peerNetworkCapVerified, true);
+  assert.equal(passing.adaptiveDeliveryOutcome, "pass");
+  assert.ok(!Object.hasOwn(passing, "sustainedOutcome"));
+  assert.deepEqual(passing.comparisons.map(pair => pair.verifiedAudiencePeerBytes), [4_000_000, 4_000_000]);
+  assert.deepEqual(passing.comparisons.map(pair => pair.controls.relayswarm.matchedOriginBodies.matchedDeltaBytes), [-4_000_000, -4_000_000]);
+
+  secondPeer.viewers[1].droppedFrames = 1;
+  const measuredRed = score();
+  assert.equal(measuredRed.execution.ok, true);
+  assert.equal(measuredRed.adaptiveDeliveryOutcome, "fail");
+  assert.deepEqual(measuredRed.comparisons.map(pair => pair.adaptiveDeliveryOutcome), ["pass", "fail"]);
+  assert.equal(measuredRed.comparisons[1].controls.relayswarm.playbackQuality, false);
+  assert.equal(measuredRed.comparisons[1].controls.relayswarm.roomOriginBodyDeltaBytes, -4_000_000);
+
+  delete secondPeer.egress.paths.audience.terminalRead;
+  const incomplete = score();
+  assert.equal(incomplete.execution.completeArms, 3);
+  assert.match(incomplete.execution.issues.join("\n"), /incomplete calibrated peer egress/u);
+  assert.equal(incomplete.adaptiveDeliveryOutcome, "incomplete");
+  assert.equal(incomplete.comparisons[1].adaptiveDeliveryOutcome, "incomplete");
+  assert.equal(incomplete.comparisons[1].controls.relayswarm.playbackQuality, false);
+  secondPeer.egress.paths.audience.terminalRead = { sampled: true, cutoffEpochMs: secondPeer.cutoffEpochMs };
+
+  secondPeer.failures.push("Non-playback capture failed");
+  const captureFailed = score();
+  assert.match(captureFailed.execution.issues.join("\n"), /Non-playback capture failed/u);
+  assert.equal(captureFailed.adaptiveDeliveryOutcome, "incomplete");
+  assert.equal(captureFailed.comparisons[1].controls.relayswarm.playbackQuality, false);
+  secondPeer.failures.pop();
+
+  firstOrigin.viewers[0].uploadedBytes = 1;
+  assert.match(score().execution.issues.join("\n"), /peer traffic counters contradict/u);
+  firstOrigin.viewers[0].uploadedBytes = 0;
+  input.trials = [firstOrigin, firstPeer, secondOrigin, secondPeer];
+  assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+  input.trials = [firstOrigin, firstPeer, secondPeer, secondOrigin];
+  input.plan.targetLatencySeconds.audience = 11;
+  assert.match(score().execution.issues.join("\n"), /8s targets in both seats/u);
 });
 
 function horizonReceipt() {
