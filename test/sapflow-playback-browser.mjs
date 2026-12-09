@@ -24,7 +24,7 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const epoch = () => performance.timeOrigin + performance.now();
 const { values } = parseArgs({ options: {
   sapflow: { type: "string" }, "rtmp-publish": { type: "string" }, input: { type: "string" },
-  "reference-ffmpeg": { type: "string" },
+  "reference-ffmpeg": { type: "string" }, "packet-probe": { type: "string" },
   chrome: { type: "string", default: process.env.CHROME_PATH },
   receipt: { type: "string", default: `artifacts/sapflow-playback/${Date.now()}-${process.pid}.json` },
   "restart-sender": { type: "boolean" }, "receiver-live-sync": { type: "string" }, "origin-startup-pages": { type: "string" },
@@ -34,6 +34,7 @@ const required = referenceFfmpeg === undefined ? ["sapflow", "rtmp-publish", "in
 for (const flag of required) assert.ok(values[flag], `--${flag} is required`);
 const receiverLiveSync = values["receiver-live-sync"];
 const startupPages = values["origin-startup-pages"];
+const packetProbe = values["packet-probe"];
 assert.ok(receiverLiveSync === undefined || ["8", "11"].includes(receiverLiveSync), "--receiver-live-sync must be 8 or 11");
 assert.ok(receiverLiveSync === undefined || !values["restart-sender"], "Compare audience lag in steady playback");
 assert.ok(startupPages === undefined || ["1", "4"].includes(startupPages), "--origin-startup-pages must be 1 or 4");
@@ -41,6 +42,7 @@ assert.ok(startupPages === undefined || (receiverLiveSync === undefined && !valu
   "Compare origin-only startup separately from receiver lag and sender restart");
 assert.ok(referenceFfmpeg === undefined || (startupPages !== undefined && !values.sapflow && !values["rtmp-publish"]),
   "Use --reference-ffmpeg with --origin-startup-pages and a single packager");
+assert.ok(packetProbe === undefined || (packetProbe && startupPages !== undefined), "Packet probing requires --origin-startup-pages");
 await mkdir(dirname(values.receipt), { recursive: true });
 const receiptFile = await open(values.receipt, "wx", 0o600);
 const interruption = new AbortController();
@@ -124,6 +126,27 @@ function referenceReader(directory) {
     return Buffer.from(playlist.replace(sequenceTag, `#EXT-X-MEDIA-SEQUENCE:${7 - gaps}`)
       .replace(mapTag, tag => tag + "#EXT-X-GAP\n#EXTINF:1.000000,\ngap.mp4\n".repeat(gaps)));
   };
+}
+
+async function bindFirstVideoPackets(receipt, directory, probe) {
+  const initialisations = receipt.media.objects.filter(object => object[1] === null);
+  assert.equal(initialisations.length, 1, "The startup media must have one initialisation");
+  const init = await readFile(join(directory, initialisations[0][4].slice(7)));
+  receipt.packetProbeSha256 = hash(await readFile(probe));
+  const packets = new Map();
+  for (const { firstRenderedFragment: fragment } of receipt.rooms[0].viewers) {
+    if (!fragment?.sha256) continue;
+    if (!packets.has(fragment.path)) {
+      const media = await readFile(join(directory, fragment.path.slice(7)));
+      assert.equal(hash(media), fragment.sha256, "Rendered startup media changed before packet probing");
+      const output = execFileSync(resolve(probe), ["-v", "error", "-select_streams", "v:0", "-show_packets", "-show_data_hash", "sha256",
+        "-show_entries", "packet=flags,data_hash", "-of", "json", "pipe:0"], { input: Buffer.concat([init, media]), encoding: "utf8", timeout: 5000 });
+      const first = JSON.parse(output).packets?.[0];
+      assert.ok(first?.flags?.includes("K") && /^SHA256:[0-9a-f]{64}$/iu.test(first.data_hash), "Expected a keyed first video packet");
+      packets.set(fragment.path, first.data_hash.slice(7).toLowerCase());
+    }
+    fragment.firstVideoPacketSha256 = packets.get(fragment.path);
+  }
 }
 
 function mirror(readPublication, directory, checkProcesses) {
@@ -512,6 +535,7 @@ try {
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
     viewers: await Promise.all(room.viewers.map(entry => entry.sample())) })));
   receipt.media = { columns: ["level", "sequence", "bytes", "sha256", "path", "discontinuity"], objects: publication.media.objects.slice() };
+  if (packetProbe) await bindFirstVideoPackets(receipt, directory, packetProbe);
   if (!receipt.startup) {
     const [peerRoom, originRoom] = receipt.rooms;
     receipt.matchedMedia = compareMatchedMedia(originRoom, peerRoom, ["donor", "receiver"], receipt.media.objects.map(object => object[2]));
