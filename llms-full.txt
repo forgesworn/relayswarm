@@ -3786,12 +3786,42 @@ traces, with zero stalls and fatal errors.
 Counts are total dropped frames across both viewers in each trial. Every
 Sapflow audience window had zero drops. In the five trials with donor
 drops, the first native drop came 0.58–1.30 s after the donor's Start.
-The donor had 3.91–9.53 s of playable media at its first drop bracket, and
-the drops began before the audience renderer started playback. Chrome
-reported drops in both process configurations, so separation alone did
-not clear the gate. The native traces did not include decoder output
-events. This remains a hosted Chrome loopback comparison.
+The donor had 3.91–9.53 s of playable media at its first drop bracket.
+Each first drop fell during the audience's first paced HTTP media GET,
+before the audience accepted its first fragment or started playback.
+Chrome reported drops in both process configurations, so separation
+alone did not clear the gate. The native traces did not include decoder
+output events. This remains a hosted Chrome loopback comparison.
 [Hosted UHD process comparison](https://github.com/forgesworn/relayswarm/actions/runs/48326783681/artifacts/16297811832)
+
+### Frozen UHD playback in Chrome
+
+At `1bc4b19`, Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1
+packaged the same encoded UHD input. The frozen clip opened on the same
+source key packet as the earlier live donor. Chrome 159.0.8154.58 on
+Ubuntu x64 appended and primed the exact packaged fragments directly in
+Media Source Extensions before the timer started. Each packager ran
+two one-player and two two-player trials for 20 seconds in reversed order.
+Chrome selected its software FFmpeg decoder in every active player. Media
+HTTP traffic was zero during all eight playback windows.
+
+Sapflow had zero drops, waits and media errors across its six active
+viewer windows. Stock FFmpeg had five clean viewer windows and one
+two-player viewer with 174 drops. The first stock drop was 0.64 s after
+Start with 23.42 s still buffered. Chrome's native trace counted all
+174 drops inside the window while its compositor continued ticking about
+every 33 ms. The other stock two-player trial played cleanly. Native
+decoder-output events remain unavailable, leaving the cause of the render
+misses open.
+
+The hosted report originally rejected the affected viewer's exposure
+because it presented fewer than 450 frames. Replaying the full receipts
+with that threshold in the playback-quality gate verified exposure in
+all eight trials and still failed strict playback. This control demonstrates
+that Chrome can exhibit the drop pattern with prebuffered media and zero
+concurrent media requests. The cause of the earlier live donor drops and
+physical-device playback remain open.
+[Hosted frozen UHD receipts](https://github.com/forgesworn/relayswarm/actions/runs/48331038578/artifacts/16300426256)
 
 ### Adaptive startup and quality selection
 
@@ -3839,6 +3869,10 @@ pair. These short origin-only tests exercise 360p and 720p startup and manual
 switching. Sustained playback, peer delivery, adaptive 4K and physical devices
 require separate qualification.
 [Hosted visible-playback comparison](https://github.com/forgesworn/relayswarm/actions/runs/48324342964/artifacts/16295891672)
+
+The workflow at `1bc4b19` also reran all twelve adaptive cases after
+adding the frozen UHD fixture. Both packagers again passed every case.
+[Adaptive regression receipts](https://github.com/forgesworn/relayswarm/actions/runs/48331038578/artifacts/16300426256)
 
 ## Capped UHD delivery (9 December 2026)
 

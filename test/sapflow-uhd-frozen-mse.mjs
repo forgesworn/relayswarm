@@ -172,12 +172,12 @@ function inspectWindow(sample, nativeTrace, role) {
   const renderCalls = traced.filter(([name]) => name === "VideoRendererImpl::Render").length;
   const exposure = witness.trusted && setup.paused && setup.readyState >= 2 && setup.end - setup.from >= windowMs / 1000 + 2 &&
     witness.first?.time >= setup.from - frameSeconds && witness.first?.time <= setup.from + 2 * frameSeconds &&
-    witness.first.width === 3840 && witness.first.height === 2160 && counters.frames >= 450 &&
+    witness.first.width === 3840 && witness.first.height === 2160 &&
     witness.last?.time - witness.first.time >= windowMs / 1000 - 1.5 && audioBytes > setup.audioBytes &&
     sampledAt >= witness.cutoff && sampledAt - witness.cutoff <= 750 && renderCalls >= 450 && !sample.paused &&
     !counters.hidden && sample.visible;
   const nativeDrops = nativeDropRows.reduce((count, [, , , , data]) => count + data.count, 0);
-  return { exposure, rendererPid, renderCalls, nativeDrops, strict: exposure && !witness.playError &&
+  return { exposure, rendererPid, renderCalls, nativeDrops, strict: exposure && !witness.playError && counters.frames >= 450 &&
     droppedVideoFrames === 0 && nativeDrops === 0 && counters.waiting === 0 && counters.errors === 0 && counters.maxGapMs < 500 };
 }
 
