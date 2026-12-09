@@ -3678,6 +3678,27 @@ zero fatal errors. The strict playback and probe benefit gates failed. The
 feature remains opt-in.
 [Hosted UHD source, playback and trace receipts](https://github.com/forgesworn/relayswarm/actions/runs/48305447959/artifacts/16285647316)
 
+### UHD startup at the playable segment boundary
+
+On Ubuntu x64, four 30-second Chrome 159.0.8154.58 trials at `5dd85b8`
+compared the default startup with starting at the first playable frame of the
+same two-second segment. Sapflow `4518a19` and stock FFmpeg 6.1.1 packaged the
+same 3840×2160 H.264/AAC input. The audience kept its eleven-second live
+target and 3,700,000 B/s HTTP pacing rule. The first key packet, first
+segment digest and first-origin pacing matched within each pair.
+
+| Packager | Playable buffer at first frame | Time to first frame | Opening stall | Change in median audience lag |
+|---|---:|---:|---:|---:|
+| Sapflow | 0.99 → 2.01 s | 2.04 → 1.92 s | 725 → 0 ms | +0.19 s |
+| Stock FFmpeg | 1.00 → 2.00 s | 2.10 → 1.91 s | 751 → 0 ms | +0.26 s |
+
+Both Sapflow viewers passed the strict playback gate with the boundary
+setting on. The stock FFmpeg audience dropped 18 frames with it on, so the
+paired strict gate failed even though both opening stalls cleared. All four
+trials had zero fatal playback errors. The boundary setting is exercised by
+the qualification harness.
+[Hosted UHD startup receipts](https://github.com/forgesworn/relayswarm/actions/runs/48308585236/artifacts/16286722849)
+
 ## Capped UHD delivery (9 December 2026)
 
 The integrated source `e478451` completed two matched 300-second pairs per
