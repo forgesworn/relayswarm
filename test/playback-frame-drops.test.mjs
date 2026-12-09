@@ -13,7 +13,7 @@ function setup(cutoffEpochMs, baseline = 0) {
   return {
     observe(now, count, height = 2160) {
       drops = count;
-      witness.observe(now, { mediaTime: now / 1000, width: height === 2160 ? 3840 : 640, height, presentedFrames: now,
+      return witness.observe(now, { mediaTime: now / 1000, width: height === 2160 ? 3840 : 640, height, presentedFrames: now,
         presentationTime: now - 1, expectedDisplayTime: now + 2, processingDuration: 0.004 });
     },
     snapshot: terminal => structuredClone(witness.snapshot(terminal)),
@@ -23,8 +23,10 @@ function setup(cutoffEpochMs, baseline = 0) {
 
 test("brackets counter changes using adjacent frames, and keeps post-cutoff counts unbracketed", () => {
   const probe = setup(1100);
-  probe.observe(28, 0, 360);
-  probe.observe(60, 1);
+  assert.equal(probe.observe(28, 0, 360), undefined);
+  const bracket = probe.observe(60, 1);
+  assert.equal(bracket.before.presentedFrames, 28);
+  assert.equal(bracket.after.presentedFrames, 60);
   probe.observe(92, 1);
   probe.observe(125, 2);
   assert.deepEqual(probe.snapshot(2), {

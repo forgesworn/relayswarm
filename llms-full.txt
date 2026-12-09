@@ -5377,10 +5377,13 @@ npm run test:playback:sapflow -- \
 
 Each run writes a new receipt under `artifacts/sapflow-playback/`. Pass
 `--receipt` to select a new path. The receipt includes input and executable
-digests, the RelaySwarm commit and the Chrome version. The test closes its
-processes and removes its mirror when it completes. The prepared FLV can be
-reused. This single-rendition synthetic test complements the separate adaptive,
-installed-device and public-network cases.
+digests, the RelaySwarm commit and the Chrome version. Frame-drop diagnostics
+retain adjacent frame timings, decoder processing time, buffered media, video
+visibility and page long tasks. Irregular callbacks and observed counter
+increases include the HLS sequence and published object digest when available.
+The test closes its processes and removes its mirror when it completes. The
+prepared FLV can be reused. This single-rendition synthetic test complements
+the separate adaptive, installed-device and public-network cases.
 
 The **Live HLS comparison reports** workflow can run both cases on Ubuntu with
 `sapflow=true`. It builds the same pinned sources and retains the Chrome

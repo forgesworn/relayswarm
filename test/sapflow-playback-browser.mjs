@@ -12,6 +12,7 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import { startDemoServer } from "../demo/server.mjs";
 import { parseHlsMaster, parseHlsMedia } from "../src/hls-media-catalogue.mjs";
+import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 
 const fixtureSha = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const observationMs = 30_000;
@@ -86,7 +87,7 @@ async function readOrigin(origin, name, maxBytes, { optional = false } = {}) {
 
 function mirror(origin, directory, checkProcesses) {
   const init = /^[a-f0-9]{12}_init[0-9]*\.mp4$/u, segment = /^[a-f0-9]{12}_seg[0-9]+\.mp4$/u;
-  const objects = new Set();
+  const objects = new Map();
   let lastSequence = -1, discontinuity = 0, lastAsset, segments = 0, playlistPolls = 0, totalBytes = 0, masterBytes, failure, stopped = false;
   async function publish(name, bytes) {
     await writeFile(join(directory, `${name}.tmp`), bytes);
@@ -117,14 +118,16 @@ function mirror(origin, directory, checkProcesses) {
             totalBytes += bytes.length;
             assert.ok(objects.size < 100 && totalBytes <= 64 * 1024 * 1024, "Sapflow test media exceeded its bounds");
             await publish(name, bytes);
-            objects.add(name);
+            objects.set(name, hash(bytes));
           }
           await publish("stream.m3u8", media);
           if (!masterBytes?.equals(master)) await publish("index.m3u8", master);
           masterBytes = master;
           lastSequence = nextSequence;
           discontinuity = last.discontinuity;
-          lastAsset = { path: last.path, init: last.map?.path ?? null };
+          const initPath = last.map?.path ?? null;
+          lastAsset = { path: last.path, sha256: objects.get(last.path.slice(7)), init: initPath,
+            initSha256: initPath && objects.get(initPath.slice(7)) };
           segments = completed.length;
         }
       }
@@ -133,6 +136,7 @@ function mirror(origin, directory, checkProcesses) {
   })().catch(error => { failure = error; });
   return {
     state() { assert.ifError(failure); return { lastSequence, discontinuity, lastAsset, segments, playlistPolls }; },
+    digest(path) { return objects.get(path.slice(7)) ?? null; },
     async close() { stopped = true; await settled; },
   };
 }
@@ -157,27 +161,61 @@ function probeFrames() {
       const { audio, video, audiovideo } = frag.elementaryStreams;
       const start = audiovideo?.startPTS ?? Math.max(audio?.startPTS ?? Infinity, video?.startPTS ?? Infinity);
       const end = audiovideo?.endPTS ?? Math.min(audio?.endPTS ?? -Infinity, video?.endPTS ?? -Infinity);
-      activeFragment = start < end ? { cc: frag.cc, sequence: frag.sn, start, end } : undefined;
+      activeFragment = start < end ? { cc: frag.cc, sequence: frag.sn, path: new URL(frag.url).pathname, start, end } : undefined;
     });
   };
   window.addEventListener("click", event => {
     if (!event.target.closest("#start")) return;
     const video = document.querySelector("video"), start = performance.now();
     const probe = { start: performance.timeOrigin + start, firstFrameMs: null, firstMediaTime: null, lastFrameAt: null, lastMediaTime: null,
-      presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {}, dropObservations: [] };
-    window.sapflowFrameProbe = probe;
-    let lastDropCount = 0;
-    function frame(now, metadata) {
-      const fragment = activeFragment;
-      const { droppedVideoFrames } = video.getVideoPlaybackQuality();
-      if (droppedVideoFrames > lastDropCount && probe.dropObservations.length < 32) {
-        probe.dropObservations.push({ epochMs: performance.timeOrigin + now, mediaTime: metadata.mediaTime,
-          precedingMediaTime: probe.lastMediaTime, droppedVideoFrames, sequence: fragment?.sequence, discontinuity: fragment?.cc });
+      presented: 0, maxFrameGapMs: 0, resolutions: [], discontinuities: {}, irregularFrames: [], omittedIrregularFrames: 0 };
+    const dropWitness = window.createPlaybackFrameDrops(video, probe.start);
+    const longTasks = [], supportsLongTasks = PerformanceObserver.supportedEntryTypes.includes("longtask");
+    let omittedLongTasks = 0, previousFragment = null;
+    function addLongTasks(entries) {
+      for (const entry of entries) {
+        if (longTasks.length < 32) longTasks.push({ startEpochMs: performance.timeOrigin + entry.startTime, durationMs: entry.duration });
+        else omittedLongTasks++;
       }
-      lastDropCount = droppedVideoFrames;
-      probe.firstFrameMs ??= now - start;
-      probe.firstMediaTime ??= metadata.mediaTime;
-      if (probe.lastFrameAt !== null) probe.maxFrameGapMs = Math.max(probe.maxFrameGapMs, now - probe.lastFrameAt);
+    }
+    const observer = supportsLongTasks && new PerformanceObserver(list => addLongTasks(list.getEntries()));
+    if (observer) observer.observe({ type: "longtask" });
+    function videoVisibility() {
+      const rect = video.getBoundingClientRect();
+      const width = Math.max(0, Math.min(rect.right, document.documentElement.clientWidth) - Math.max(0, rect.left));
+      const height = Math.max(0, Math.min(rect.bottom, document.documentElement.clientHeight) - Math.max(0, rect.top));
+      return { state: document.visibilityState, focused: document.hasFocus(), intersection: rect.width && rect.height
+        ? width * height / (rect.width * rect.height) : 0 };
+    }
+    window.sapflowFrameProbe = probe;
+    window.sapflowFrameDiagnostics = terminalDrops => {
+      if (observer) { addLongTasks(observer.takeRecords()); observer.disconnect(); }
+      return { frameDrops: dropWitness.snapshot(terminalDrops), longTasks: { supported: supportsLongTasks, entries: longTasks, omitted: omittedLongTasks },
+        terminalVisibility: videoVisibility() };
+    };
+    function frame(now, metadata) {
+      const fragment = activeFragment ?? null;
+      const bracket = dropWitness.observe(now, metadata);
+      if (bracket) {
+        bracket.before.fragment = previousFragment;
+        bracket.after.fragment = fragment;
+      }
+      if (probe.lastFrameAt !== null) {
+        const wallGapMs = now - probe.lastFrameAt, mediaGapMs = (metadata.mediaTime - probe.lastMediaTime) * 1000;
+        const presentedDelta = metadata.presentedFrames - probe.presented;
+        probe.maxFrameGapMs = Math.max(probe.maxFrameGapMs, wallGapMs);
+        if (wallGapMs >= 75 || mediaGapMs >= 75 || presentedDelta > 1) {
+          if (probe.irregularFrames.length < 32) probe.irregularFrames.push({ atEpochMs: performance.timeOrigin + now,
+            mediaTime: metadata.mediaTime, wallGapMs, mediaGapMs, presentedDelta, fragment });
+          else probe.omittedIrregularFrames++;
+        }
+      }
+      previousFragment = fragment;
+      if (probe.firstFrameMs === null) {
+        probe.firstFrameMs = now - start;
+        probe.firstMediaTime = metadata.mediaTime;
+        probe.firstFrameVisibility = videoVisibility();
+      }
       probe.lastFrameAt = now;
       probe.lastMediaTime = metadata.mediaTime;
       probe.presented = metadata.presentedFrames;
@@ -201,8 +239,9 @@ function probeFrames() {
 
 async function viewer(browser, demo, mode, role) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1440 }, permissions: ["microphone"] });
-  await context.addInitScript(probeFrames);
   const page = await context.newPage();
+  await page.addInitScript(installPlaybackFrameDrops);
+  await page.addInitScript(probeFrames);
   const url = new URL(demo.base), responses = {}, errors = [];
   url.searchParams.set("qualificationLiveSync", "8");
   url.searchParams.set("qualificationWarmAhead", "0");
@@ -233,7 +272,7 @@ async function viewer(browser, demo, mode, role) {
       const { player, current, totals } = window.relaySwarmDemo.report();
       const video = document.querySelector("video"), { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
       const probe = window.sapflowFrameProbe;
-      return { ...probe, lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
+      return { ...probe, ...window.sapflowFrameDiagnostics?.(droppedVideoFrames), lastFrameAgeMs: probe?.lastFrameAt == null ? null : performance.now() - probe.lastFrameAt,
         totalVideoFrames, droppedVideoFrames, decodedAudioBytes: video.webkitAudioDecodedByteCount, nativeError: video.error?.code ?? null,
         stallEvents: player.stalls, stallMs: player.stallMs + player.activeStallMs, fatalErrors: player.fatalErrors,
         isLive: player.isLive, paused: player.paused, visible: document.visibilityState === "visible",
@@ -245,7 +284,7 @@ async function viewer(browser, demo, mode, role) {
   } };
 }
 
-const receipt = { version: 1, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs,
+const receipt = { version: 2, kind: "relayswarm-sapflow-playback", network: "loopback", observationMs,
   scenario: values["restart-sender"] ? "sender-reconnect" : "steady", ok: false };
 const cleanup = [];
 try {
@@ -331,15 +370,21 @@ try {
     assert.equal(afterReconnect.discontinuity, beforeReconnect.discontinuity + 1);
     assert.equal(afterReconnect.lastSequence, beforeReconnect.lastSequence + 1);
     assert.notEqual(afterReconnect.lastAsset.path, beforeReconnect.lastAsset.path);
+    assert.ok(afterReconnect.lastAsset.initSha256);
     assert.equal(afterReconnect.lastAsset.init, beforeReconnect.lastAsset.init);
+    assert.equal(afterReconnect.lastAsset.initSha256, beforeReconnect.lastAsset.initSha256);
   }
   await pause(Math.max(0, start + observationMs - epoch()));
   receipt.liveSequenceEnd = publication.state().lastSequence;
   receipt.rooms = await Promise.all(rooms.map(async room => ({ mode: room.mode, publisher: room.demo.publisher.getMetrics(),
     viewers: await Promise.all(room.viewers.map(entry => entry.sample())) })));
+  const observations = receipt.rooms.flatMap(room => room.viewers.map(result => ({ ...result, expectedMode: room.mode })));
+  for (const { frameDrops, irregularFrames } of observations) {
+    const frames = [...(irregularFrames ?? []), ...(frameDrops?.brackets ?? []).flatMap(bracket => [bracket.before, bracket.after])];
+    for (const { fragment } of frames) if (fragment) fragment.sha256 = publication.digest(fragment.path);
+  }
   const minimumAdvance = receipt.restart ? 23 : 28;
   assert.ok(receipt.liveSequenceEnd - receipt.liveSequenceStart >= minimumAdvance, "Sapflow live publication stalled");
-  const observations = receipt.rooms.flatMap(room => room.viewers.map(result => ({ ...result, expectedMode: room.mode })));
   const starts = observations.map(item => item.start);
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 250, "Chrome viewer starts were too far apart");
   for (const result of observations) {

@@ -26,19 +26,22 @@ export function installPlaybackFrameDrops() {
         const at = epochMs(now);
         if (cutoffEpochMs !== undefined && at > cutoffEpochMs) return;
         const { droppedVideoFrames } = video.getVideoPlaybackQuality();
+        let bracket;
         samples++;
         if (droppedVideoFrames < lastDrops) counterResets++;
         if (droppedVideoFrames > lastDrops) {
           if (brackets.length < 16) {
             // The bounds show when the browser counter changed between reads.
             // Decoder and display times describe the adjacent presented frames.
-            brackets.push({ before: point(lastAt, lastMetadata, lastDrops), after: point(at, metadata, droppedVideoFrames),
-              readyState: video.readyState, bufferedAheadSeconds: bufferedAheadSeconds(), visibility: document.visibilityState });
+            bracket = { before: point(lastAt, lastMetadata, lastDrops), after: point(at, metadata, droppedVideoFrames),
+              readyState: video.readyState, bufferedAheadSeconds: bufferedAheadSeconds(), visibility: document.visibilityState };
+            brackets.push(bracket);
           } else omittedBrackets++;
         }
         lastAt = at;
         lastMetadata = metadata;
         lastDrops = droppedVideoFrames;
+        return bracket;
       },
       snapshot(terminalDrops) {
         return { samples, baselineDrops, counterResets, omittedBrackets, brackets,
