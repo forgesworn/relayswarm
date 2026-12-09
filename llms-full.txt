@@ -9307,6 +9307,28 @@ other. Each receiver closed at the end of the cancellation drain with
 teardown. The interrupted run did not complete the comparison.
 [Initial hosted attempt](https://github.com/forgesworn/relayswarm/actions/runs/48207510312)
 
+The completed repeat at `be08132` measured 576 requests across 96 sessions
+on two Ubuntu runners. Both used Chrome 159.0.8154.58 and kernel
+7.0.0-1018-aws. The delayed profiles measured UDP RTTs of 24.11–24.65 ms.
+There were zero qdisc drops during the measured sessions. Both runners
+removed their two owned namespaces.
+
+| Object at about 24 ms RTT | WebRTC requests 2–6 on time / p95 | WebTransport requests 2–6 on time / p95 |
+| --- | ---: | ---: |
+| 200,000 B | 40/40 · 103.6 ms | 40/40 · 25.7 ms |
+| 670,000 B | 40/40 · 380.1 ms | 40/40 · 78.1 ms |
+| 6 MiB | 39/40 · 2,929.5 ms | 40/40 · 118.0 ms |
+
+The table pools both runners and uses nearest-rank p95 among on-time
+verified requests. For 6 MiB as the first object on an open session, both
+arms met all eight deadlines. Their p95s were 2,463.0 ms for WebRTC and
+206.9 ms for WebTransport. Every zero-delay request met its deadline.
+The only miss in the completed repeat received 5,799,936 B of a 6 MiB
+WebRTC object in position five. The cancellation drained in 78.6 ms and the
+following 200,000 B object verified on the same channel. No positions were
+blocked in the completed repeat.
+[Completed hosted repeat and receipts](https://github.com/forgesworn/relayswarm/actions/runs/48208473614)
+
 ### Chrome low-buffer threshold comparison
 
 Run `node scripts/bench-loopback-object.mjs --compare-chrome-drain --samples 30`
