@@ -214,7 +214,8 @@ scripts/qualify-live-ffmpeg-builds.sh --audience-delay \
 The launcher checks that the in-house digest matches the build record and
 differs from the stock digest before starting playback. Each encoder gets all
 arms of the same profile in its own `stock/` or `in-house/` directory. Read
-both receipts. They include the exact executable and encoded media digests.
+both receipts. They include the exact executable digests. The playback
+comparison receipts also include encoded media digests.
 Pull-request checks cover the report code, Linux routing and a short stock
 4K playback smoke. Use `--4k-smoke` to run that smoke with both builds.
 
@@ -223,6 +224,15 @@ directory to qualify the five loopback fMP4 MSE recovery journeys. Find the
 receipts at `stock/media-recovery.json` and `in-house/media-recovery.json`.
 Both builds must pass all five journeys with the same Chrome version. The
 launcher runs the second build even if the first fails.
+
+Use `--broadcast-parent-recovery` with the same binary arguments and a fresh
+results directory to qualify live restart with both builds. Install the pinned
+MediaMTX using `npm run broadcast:install` and make `ffprobe` available on PATH.
+The fixture uses the selected FFmpeg for the synthetic RTMP source and both
+broadcaster processes. It audits the running executables through Linux `/proc`,
+kills the initial broadcaster parent and requires both original Chrome viewers
+at 360p and 720p to decode fresh video and audio after restart. Find the receipts
+at `stock/broadcast-parent-recovery.json` and `in-house/broadcast-parent-recovery.json`.
 
 ### Live audience-delay comparison
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { createServer, createConnection } from "node:net";
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +14,7 @@ import { chromium } from "playwright-core";
 
 const { values } = parseArgs({ options: {
   chrome: { type: "string", default: process.env.CHROME_PATH || "/opt/google/chrome/chrome" },
+  ffmpeg: { type: "string" },
   resultsDir: { type: "string", default: "artifacts/broadcast-parent-recovery" },
   mediamtx: { type: "string", default: process.env.MEDIAMTX_PATH || process.env.MEDIAMTX_BINARY || "artifacts/tools/mediamtx-v1.21.2/mediamtx" },
 } });
@@ -25,7 +28,7 @@ const receipt = { v: 1, kind: "relayswarm-broadcast-parent-recovery", at: new Da
   viewers: [], teardown: {} };
 const children = [];
 const signal = new AbortController();
-let root, media, dirtyMarker, oldCli, newCli, router, producer, browser, base;
+let root, media, dirtyMarker, oldCli, newCli, router, producer, browser, base, ffmpeg;
 const log = (message) => console.error(`[broadcast-parent-recovery] ${message}`);
 const ms = (since) => Math.round(performance.now() - since);
 function fail(stage, error) {
@@ -81,15 +84,23 @@ async function processIdentity(pid) {
 const sameProcess = (a, b) => Boolean(a && b && a.pid === b.pid && a.startTicks === b.startTicks);
 const live = (row) => row && row.state !== "Z" && row.state !== "X";
 
+async function encoderDigest() {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(ffmpeg)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 async function encoderWriters(generation = null) {
-  // Check every accessible FFmpeg executable on this host, including a detached
-  // guardian's orphan. Exact fixture output arguments establish ownership.
+  // Include both the selected binary and any stock FFmpeg writer to these paths.
+  // Exact fixture output arguments establish ownership of detached processes.
   const ids = (await readdir("/proc")).filter((name) => /^\d+$/u.test(name));
   const found = await Promise.all(ids.map(async (pid) => {
     let executable;
     try { executable = await ifPresent(() => readlink(`/proc/${pid}/exe`)); }
     catch (error) { if (["EACCES", "EPERM"].includes(error.code)) return null; throw error; }
-    if (executable === null || basename(executable) !== "ffmpeg") return null;
+    if (executable === null) return null;
+    const executablePath = executable.replace(/ \(deleted\)$/u, "");
+    if (executablePath !== ffmpeg && basename(executablePath) !== "ffmpeg") return null;
     const first = await processIdentity(Number(pid));
     const command = await ifPresent(() => readFile(`/proc/${pid}/cmdline`, "utf8"));
     if (!live(first) || !command) return null;
@@ -98,7 +109,7 @@ async function encoderWriters(generation = null) {
     const run = low?.slice(media.length + 1, -"/low/index.m3u8".length);
     if (!run || (generation && run !== generation) || !args.includes(join(media, run, "high/index.m3u8"))) return null;
     const current = await processIdentity(Number(pid));
-    return sameProcess(first, current) && live(current) ? { ...current, run } : null;
+    return sameProcess(first, current) && live(current) ? { ...current, run, selectedEncoder: executable === ffmpeg } : null;
   }));
   return found.filter(Boolean);
 }
@@ -110,8 +121,9 @@ async function workerUnder(cli, run, deadline) {
     const group = await processIdentity(worker.parent);
     const guardian = group && await processIdentity(group.parent);
     const parent = guardian && await processIdentity(guardian.parent);
-    return live(group) && live(guardian) && group.group === group.pid && worker.group === group.group && sameProcess(parent, cli.identity)
-      ? { worker, group, guardian } : false;
+    if (!live(group) || !live(guardian) || group.group !== group.pid || worker.group !== group.group || !sameProcess(parent, cli.identity)) return false;
+    assert.ok(worker.selectedEncoder, `${cli.name} did not start the selected FFmpeg executable`);
+    return { worker, group, guardian };
   });
 }
 
@@ -230,6 +242,9 @@ async function sourceTracks(input) {
 async function retainedProcesses() {
   const current = await Promise.all([router, producer].map((record) => processIdentity(record.identity.pid)));
   assert.ok([router, producer].every((record, index) => !record.exit && live(current[index]) && sameProcess(record.identity, current[index])), "Router and source must remain the same processes throughout");
+  assert.equal(await readlink(`/proc/${producer.identity.pid}/exe`), ffmpeg, "Source did not start the selected FFmpeg executable");
+  assert.ok(sameProcess(producer.identity, await processIdentity(producer.identity.pid)), "Source changed during the executable check");
+  receipt.encoder.producerVerified = true;
   return current;
 }
 
@@ -323,6 +338,15 @@ async function run() {
     git(["status", "--porcelain", "--untracked-files=no"]),
   ]);
   receipt.source = { commit, tree, trackedDirty: Boolean(changes) };
+  const encoderOptions = { timeout: 5000, killSignal: "SIGKILL", signal: signal.signal };
+  const encoderPath = values.ffmpeg ?? (await exec("sh", ["-c", "command -v ffmpeg"], encoderOptions)).stdout.trimEnd();
+  assert.ok(encoderPath, "FFmpeg must name an executable");
+  ffmpeg = await realpath(resolve(encoderPath));
+  const binarySha256 = await encoderDigest();
+  const { stdout } = await exec(ffmpeg, ["-version"], encoderOptions);
+  const [version] = stdout.split(/\r?\n/u, 1);
+  assert.ok(version, "FFmpeg must report its version");
+  receipt.encoder = { version, binarySha256, producerVerified: false };
   const binary = resolve(values.mediamtx);
   const verified = await exec(process.execPath, [fileURLToPath(new URL("./broadcast-browser.mjs", import.meta.url)), "--verify-mediamtx-only", "--mediamtx", binary], { timeout: 10_000, signal: signal.signal });
   Object.assign(receipt.scope, JSON.parse(verified.stdout));
@@ -333,12 +357,12 @@ async function run() {
   const [rtmpPort, rtspPort, playerPort] = await reservePorts();
   base = `http://127.0.0.1:${playerPort}`;
   const input = `rtsp://127.0.0.1:${rtspPort}/browser-live`;
-  const args = [fileURLToPath(new URL("../scripts/broadcast.mjs", import.meta.url)), "--input", input, "--state-dir", state, "--host", "127.0.0.1", "--port", String(playerPort)];
+  const args = [fileURLToPath(new URL("../scripts/broadcast.mjs", import.meta.url)), "--input", input, "--ffmpeg", ffmpeg, "--state-dir", state, "--host", "127.0.0.1", "--port", String(playerPort)];
   const config = join(root, "mediamtx.yml");
   await writeFile(config, `logLevel: warn\nrtsp: yes\nrtspAddress: 127.0.0.1:${rtspPort}\nrtspTransports: [tcp]\nrtmp: yes\nrtmpAddress: 127.0.0.1:${rtmpPort}\nhls: no\nwebrtc: no\nsrt: no\nmoq: no\nauthInternalUsers:\n- user: any\n  ips: [127.0.0.1, '::1']\n  permissions:\n  - action: publish\n    path: browser-live\n  - action: read\n    path: browser-live\npaths:\n  browser-live:\n    source: publisher\n    overridePublisher: false\n`, { mode: 0o600 });
   router = await rememberProcess(start("router", binary, [config]));
   await until("loopback MediaMTX", performance.now() + 10_000, async () => !router.exit && await listening(rtmpPort) && await listening(rtspPort));
-  producer = await rememberProcess(start("producer", "ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-b:v", "2000k", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-f", "flv", `rtmp://127.0.0.1:${rtmpPort}/browser-live`]));
+  producer = await rememberProcess(start("producer", ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-b:v", "2000k", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-f", "flv", `rtmp://127.0.0.1:${rtmpPort}/browser-live`]));
   receipt.sourceStreams = await sourceTracks(input);
   receipt.sourceBefore = await retainedProcesses();
   receipt.stage = "initial-cli";
@@ -417,6 +441,7 @@ async function run() {
   assert.deepEqual(await generationFiles(frozen.run), oldFiles, "Retired generation file metadata changed after retirement");
   receipt.after.retiredGenerationUnchanged = { lowFiles: oldFiles.low.length, highFiles: oldFiles.high.length };
   assert.ok(viewers.every(({ record }) => record.navigations === 1 && record.pageErrors.length === 0), "Viewer navigation or uncaught page error during recovery");
+  assert.equal(await encoderDigest(), binarySha256, "FFmpeg executable changed during recovery");
   receipt.stage = "finished";
   log(`recovered both original viewers in ${receipt.after.killToBothDecodedMs} ms`);
 }
