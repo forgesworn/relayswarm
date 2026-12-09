@@ -164,7 +164,10 @@ function browserFixture(createHlsSwarm, loadCore, probe) {
               recoveryStart + probeEvidence.recoveryMs < entry.ms + entry.mixedRemainingMs &&
               recoveryStart + 200 < entry.ms + entry.firstByteRemainingMs) {
             probeEvidence.selected = initialPieces;
-            return originalStart.call(this, at, { ...estimates, fixtureProbe: { pieces: initialPieces, keepOriginTail: true } });
+            if (initialPieces === 2) {
+              probeEvidence.overrideApplied = true;
+              return originalStart.call(this, at, { ...estimates, fixtureProbe: { pieces: 2, keepOriginTail: true } });
+            }
           }
           return originalStart.call(this, at, estimates);
         };
@@ -255,7 +258,7 @@ function browserFixture(createHlsSwarm, loadCore, probe) {
       if (records.length !== 3 || live.length !== 3 || JSON.stringify(records) !== JSON.stringify(live)) throw new Error('Calibration changed before target');
       const rate = Math.min(1250, .75 * Math.min(...records.map(row => row.receivedBytes / Math.max(1, row.elapsedMs - row.firstByteMs))));
       probeEvidence = { wholeMs, fitRateBytesPerMs: rate, fitMs: Math.max(...records.map(row => row.firstByteMs)) + 2 * pieceSize / rate + 25,
-        recoveryMs: 200 + wholeMs * (6 * pieceSize / size), selected: null };
+        recoveryMs: 200 + wholeMs * (6 * pieceSize / size), selected: null, overrideApplied: false };
     },
     async nativeProbe() {
       const live = connections.filter(pc => pc.connectionState === 'connected');

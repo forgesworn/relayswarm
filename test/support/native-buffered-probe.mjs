@@ -39,7 +39,8 @@ const assertNative = native => {
 
 export async function runNativeBufferedProbe({ browser, base, descriptors, probePairs, requests, saveReceipt, wasmSha256, bundleSha256, openRoom }) {
   const receipt = { version: 1, ok: false, complete: false, browserVersion: browser.version(), wasmSha256, bundleSha256,
-    profile: { probePairs, initialPieces: [1, 2], stockTailPieces: 4, receiverOriginChunkBytes: 65_536, receiverOriginChunkIntervalMs: 94,
+    profile: { probePairs, initialPieces: [1, 2], stockTailPieces: 4, controlUsesOriginalEstimates: true,
+      receiverOriginChunkBytes: 65_536, receiverOriginChunkIntervalMs: 94,
       uploaderTokenRateBytesPerSecond: 1_250_000, uploaderTokenBurstBytes: 2_500_000, nativeLinkShaped: false,
       firstSourceSetupMs: 25, receiverFirstByteMs: 3300, receiverPeerCapMs: 2500, receiverParentMs: 10000,
       syntheticBufferSeconds: 10, dataChannel: 'native direct UDP host candidates', media: 'opaque synthetic signed objects' },
@@ -119,7 +120,8 @@ export async function runNativeBufferedProbe({ browser, base, descriptors, probe
           assertObject(target, object);
           assert.equal(target.model.decision, 'useful-unknown');
           assert.equal(target.model.rateBytesPerSecond, null);
-          assert.equal(target.probeEvidence.selected, count, 'the guarded probe variant actually entered Core');
+          assert.equal(target.probeEvidence.selected, count, 'the exact useful-unknown fit guard must pass in both modes');
+          assert.equal(target.probeEvidence.overrideApplied, count === 2, 'only the two-piece candidate supplies a fixture override');
           assert.equal(target.traceDropped, 0);
           const entry = target.trace.find(row => row.k === 'mixedScope' && row.reason === 'entry');
           const start = target.trace.find(row => row.k === 'xfer' && row.op === 'start');
