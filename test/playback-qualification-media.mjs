@@ -78,7 +78,6 @@ function viewerMedia(viewer, sizes, originOnly) {
 }
 
 function publicationCohorts(common, control, candidate, sizes, { media, phase, observationMs }) {
-  if (!phase) return null;
   const intervalMs = 60_000;
   const [firstSequence, lastPrimedSequence] = phase.sequenceWindows[0];
   const [, lastPublishedSequence] = phase.sequenceWindows.at(-1);
@@ -112,8 +111,10 @@ export function compareMatchedMedia(reference, candidate, roles, sizes, { refere
       ...(origin.reason && { originReason: origin.reason }), ...(peer.reason && { candidateReason: peer.reason }) };
     const common = [...origin.accepted.keys()].filter(id => peer.accepted.has(id));
     if (!common.length) return { role, status: "incomplete", reason: "no-common-accepted-objects" };
-    if (nominalPublication !== undefined) {
-      cohortsByRole.push({ role, cohorts: publicationCohorts(common, origin, peer, sizes, nominalPublication) });
+    if (nominalPublication?.phase) {
+      const cohorts = publicationCohorts(common, origin, peer, sizes, nominalPublication);
+      if (!cohorts) return { role, status: "incomplete", reason: "outside-publication-window" };
+      cohortsByRole.push({ role, cohorts });
     }
     const originOnlyMatchedBytes = sum(common.map(id => origin.http.get(id) ?? 0));
     const candidateMatchedBytes = sum(common.map(id => peer.http.get(id) ?? 0));
@@ -128,7 +129,7 @@ export function compareMatchedMedia(reference, candidate, roles, sizes, { refere
   if (!Object.values(sums).every(Number.isSafeInteger)) return { status: "incomplete", reason: "invalid-room-totals" };
   const result = { status: "complete", viewers, ...sums };
   if (nominalPublication !== undefined) {
-    result.publicationCohorts = cohortsByRole.every(viewer => viewer.cohorts)
+    result.publicationCohorts = nominalPublication.phase
       ? { timeBasis: "nominal-publication", viewers: cohortsByRole } : null;
   }
   return result;

@@ -209,6 +209,31 @@ test("sustained engine comparison requires the complete capped pair and scores p
   assert.equal(score().sustainedOutcome, "incomplete");
 });
 
+test("sustained engine comparison distinguishes invalid matched media from a different publication phase", () => {
+  const input = sustainedReceipt();
+  const [origin, relayswarm] = input.trials;
+  const score = () => summarizeLiveEngineComparison(input);
+  const audienceObject = input.media.objects[1];
+  const sequence = audienceObject[1];
+  audienceObject[1] = origin.publication.timeline.at(-1).lastSequence + 1;
+  const incomplete = score();
+  assert.equal(incomplete.execution.ok, false);
+  assert.equal(incomplete.sustainedOutcome, "incomplete");
+  assert.deepEqual(incomplete.comparisons[0].controls.relayswarm.matchedOriginBodies.viewers.find(viewer => viewer.role === "audience"),
+    { role: "audience", status: "incomplete", reason: "outside-publication-window" });
+
+  audienceObject[1] = sequence;
+  for (const tick of relayswarm.publication.timeline) {
+    tick.firstSequence++;
+    tick.lastSequence++;
+  }
+  const different = score();
+  assert.equal(different.execution.ok, true);
+  assert.equal(different.sustainedOutcome, "fail");
+  assert.equal(different.comparisons[0].controls.relayswarm.comparablePublication, false);
+  assert.equal(different.comparisons[0].controls.relayswarm.matchedOriginBodies.publicationCohorts, null);
+});
+
 test("two sustained repeats require four serial arms in reversed order on one Chrome build", () => {
   const input = sustainedReceipt(2);
   const [, , secondPeer, secondOrigin] = input.trials;
@@ -432,8 +457,10 @@ test("sustained publication cohorts distinguish opening-only and later savings o
   // A common ID outside the witnessed playlist cannot be assigned a cohort.
   input.media.objects[secondLaterId][1] = 159;
   const unwitnessed = score();
-  assert.equal(unwitnessed.sustainedOutcome, "pass");
-  assert.equal(cohorts(unwitnessed), null);
+  assert.equal(unwitnessed.execution.ok, false);
+  assert.equal(unwitnessed.sustainedOutcome, "incomplete");
+  assert.deepEqual(unwitnessed.comparisons[0].controls["size-scoped"].matchedOriginBodies.viewers, ["donor", "audience"]
+    .map(role => ({ role, status: "incomplete", reason: "outside-publication-window" })));
 });
 
 function horizonReceipt(sustained = false) {
@@ -571,6 +598,14 @@ test("sustained audience horizon verifies reversed serial arms, one Chrome and r
   const { publicationCohorts } = score().comparison.pairs[0].matched;
   assert.equal(publicationCohorts.timeBasis, "nominal-publication");
   assert.equal(publicationCohorts.viewers.find(viewer => viewer.role === "audience").cohorts[0].deltaBytes, -1_000_000);
+  const audienceObject = input.media.objects[1];
+  const sequence = audienceObject[1];
+  audienceObject[1] = input.trials[0].publication.timeline.at(-1).lastSequence + 1;
+  const incomplete = score();
+  assert.equal(incomplete.comparison.status, "incomplete");
+  assert.deepEqual(incomplete.comparison.pairs[0].matched.viewers.find(viewer => viewer.role === "audience"),
+    { role: "audience", status: "incomplete", reason: "outside-publication-window" });
+  audienceObject[1] = sequence;
   probe.dropped = 1;
   assert.equal(score().execution.ok, false);
   probe.dropped = 0;
