@@ -4279,6 +4279,29 @@ not attribute the size difference to individual tracks or container fields.
 [First fixture ledger](https://github.com/forgesworn/relayswarm/actions/runs/48421888321/artifacts/16351200088) ·
 [Second fixture ledger](https://github.com/forgesworn/relayswarm/actions/runs/48440438625/artifacts/16357822268)
 
+#### Native trace of a sustained UHD drop burst
+
+At `a16b148`, four five-minute Ubuntu x64 loopback rooms replayed the two
+packaged versions of the same encoded ladder at an eight-second target. Each
+room used two visible headless Chrome viewers with peer delivery disabled and
+traced one renderer. All eight windows had zero stalls or fatal errors.
+One stock FFmpeg viewer met the trace trigger with eight UHD drops in 700 ms.
+The other three traced viewers recorded 0, 0 and 17 drops over their full
+windows without reaching the trigger. The room with the captured burst
+recorded 189 and 32 drops over five minutes.
+
+The ten-second native trace retained all projected events with two same-process
+clock marks. It recorded 300 decode completions, 300 compositor pulls
+and 212 distinct frames selected by the renderer and passed to the compositor.
+Every selected frame reached a compositor submission attempt. The renderer
+logged 87 drops inside the trace window. In the 700 ms bracket its pulls
+stayed near 30 Hz. Every third pull reselected the previous timestamp, and
+the following pull skipped a timestamp. For seven skipped timestamps, the
+decode request completed 119–124 ms before the corresponding repeated pull.
+The trace shows where selection diverged and leaves the skipped frames'
+queue admission times and the inputs to the renderer's selection unknown.
+[Hosted native burst trace and fixture ledgers](https://github.com/forgesworn/relayswarm/actions/runs/48469197509/artifacts/16367445432)
+
 #### Playlist refresh and bandwidth sampling
 
 At `9b08304`, RelaySwarm began tracking peer delivery on the exact load
