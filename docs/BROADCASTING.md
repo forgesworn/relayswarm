@@ -125,6 +125,16 @@ address. `/stream.json` serves that signed update, and retained playlists stay
 available at the origin. A relay or viewer that misses the update can still hold
 the earlier event until its existing five-minute expiry.
 
+The broadcaster saves the latest signed advertisement in the private
+`publisher-advertisement.json` file before sending it to relays or serving it
+over HTTP. Keep it with `publisher.json` and `operator.json` across restarts.
+The saved event lets a new `ended` or `live` update supersede the previous one
+even after an immediate restart. Invalid saved state prevents startup.
+`/stream.json` returns HTTP 503 when the live advertisement is known to be
+stale or the saved event has expired. If a later write fails,
+`/stream.json` stays unavailable and new relay updates stop until restart.
+Playlists and media remain available at the origin.
+
 Use a dedicated canonical state directory owned by the launching user, preferably mode **0700**, with no symlink components or group/world writes. New directories use 0700. The launcher keeps `publisher.json` and `operator-token` as owner-only **0600**, regular, single-link files. The publisher file contains a private signing key and its signed redistribution authorisation; neither secret is delivered in browser sessions or operator status. Existing malformed/mismatched publisher state is rejected rather than replaced. Restarting with the same state retains publisher identity, swarm ID and authorisation; starting with another state directory creates another identity.
 
 Only one pipeline may use a media directory. `/state/media/.broadcast-lock` in the container, or `STATE_DIR/media/.broadcast-lock` natively, is acquired exclusively. Orderly close removes it. An unclean exit may leave it and the next start fails closed. Stop all possible users of that volume/directory and establish exclusive ownership before manual stale-lock removal; never infer safety from a PID in a different namespace or delete locks automatically. See [operations](OPERATIONS.md#restart-and-recovery).

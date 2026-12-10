@@ -3,6 +3,8 @@ import { once } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile, rename, rm, realpath, chmod } from "node:fs/promises";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import WebSocket from "ws";
@@ -12,7 +14,8 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { PublisherError } from "../src/hls-publisher.mjs";
-import { verifyPublisherAdvertisement } from "../src/publisher-advertisement.mjs";
+import { createPublisherAdvertisement, verifyPublisherAdvertisement } from "../src/publisher-advertisement.mjs";
+import { loadPublisherState } from "../src/publisher-state.mjs";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { discoverTrustedStreams, resolveTrustedStream } from "../src/browser/stream-discovery.mjs";
 import { startDemoServer, acceptedCoding, etagMatches } from "../demo/server.mjs";
@@ -366,8 +369,7 @@ test("a supervised broadcast withdraws stale discovery while serving retained me
   assert.deepEqual((await discoverTrustedStreams({ ...policy, query: () => [initial, ended, resumed] })).map(({ liveEvent }) => liveEvent.id), [resumed.id]);
 });
 
-test("a reconnecting relay receives the current ended advertisement without waiting for renewal", { timeout: 7000 }, async (t) => {
-  t.mock.timers.enable({ apis: ["setInterval"] });
+function fixtureAdvertisementRelays(t) {
   const opens = new Map();
   const nextOpen = (url) => new Promise((resolve) => { opens.set(url, resolve); });
   class FixtureRelaySocket extends EventTarget {
@@ -377,18 +379,28 @@ test("a reconnecting relay receives the current ended advertisement without wait
       this.url = String(url);
       queueMicrotask(() => { this.dispatchEvent(new Event("open")); opens.get(this.url)(this); });
     }
-    send(body) { this.frames.push(JSON.parse(body)); }
+    send(body) {
+      const frame = JSON.parse(body);
+      this.frames.push(frame);
+      this.dispatchEvent(new CustomEvent("frame", { detail: frame }));
+    }
     close() { this.dispatchEvent(new Event("close")); }
   }
   t.mock.method(globalThis, "WebSocket", function (url) { return new FixtureRelaySocket(url); });
-  let fresh = true;
   const relays = ["wss://localhost/fixture", "wss://localhost/observer"];
+  const ids = (socket) => socket.frames.map(([, update]) => update.id);
+  return { nextOpen, relays, ids };
+}
+
+test("a reconnecting relay receives the current ended advertisement without waiting for renewal", { timeout: 7000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { relays, nextOpen, ids } = fixtureAdvertisementRelays(t);
+  let fresh = true;
   const original = relays.map(nextOpen);
   const demo = await start(t, { relays, hasFreshPublication: () => fresh });
   const [first, observer] = await Promise.all(original);
   const initial = demo.advertisement();
   const authorisation = demo.publisher.streamEvent.id;
-  const ids = (socket) => socket.frames.map(([, update]) => update.id);
   assert.deepEqual(ids(first), [authorisation, initial.id]);
   assert.deepEqual(ids(observer), [authorisation, initial.id]);
 
@@ -408,6 +420,176 @@ test("a reconnecting relay receives the current ended advertisement without wait
   t.mock.timers.tick(1000);
   assert.deepEqual(ids(reopened), [authorisation, ended.id]);
   assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+});
+
+async function durableAdvertisementFixture(t) {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-advertisement-"));
+  const options = { persistPublisherAdvertisement: true, publisherState: join(directory, "publisher.json"), operatorState: join(directory, "operator.json") };
+  let close;
+  t.after(async () => {
+    try { await close?.(); } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  return {
+    sidecar: join(directory, "publisher-advertisement.json"),
+    options,
+    async open(overrides) {
+      const demo = await start(t, { ...options, ...overrides });
+      close = demo.close;
+      return demo;
+    },
+  };
+}
+
+test("a durable broadcaster supersedes the previous live advertisement on a same-second held restart", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+  const { sidecar, options, open } = await durableAdvertisementFixture(t);
+  const previousAt = Date.now();
+  t.mock.method(Date, "now", () => previousAt);
+  const state = await loadPublisherState(options.publisherState, { manifest: "index.m3u8" });
+  const previousOrigin = "https://example.invalid";
+  const relays = ["wss://relay.example.invalid"];
+  const sign = (previousEvent) => createPublisherAdvertisement({ ...state, manifestUrl: `${previousOrigin}/media/index.m3u8`, relays, previousEvent });
+  const live = sign(sign());
+  await writeFile(sidecar, JSON.stringify({ v: 1, event: live }), { mode: 0o600 });
+  // The previous public endpoint need not be identical to the restarted one.
+  t.mock.method(globalThis, "WebSocket", function () {
+    return Object.assign(new EventTarget(), { close() {} });
+  });
+  const demo = await open({ relays, hasFreshPublication: () => false });
+  const ended = await fetch(`${demo.base}/stream.json`).then((response) => response.json());
+  assert.equal(ended.created_at, live.created_at + 1);
+  assert.equal(verifyPublisherAdvertisement(ended, { streamEvent: state.streamEvent, swarmId: state.swarmId, manifestUrl: `${demo.base}/media/index.m3u8`, relays, allowLoopback: true })?.id, ended.id);
+  const policy = { trustedAuthors: [state.streamEvent.pubkey], allowedMediaOrigins: [previousOrigin, demo.base], swarmId: state.swarmId,
+    relays, streamAuthorisations: [state.streamEvent], allowLoopback: true };
+  assert.deepEqual((await discoverTrustedStreams({ ...policy, query: () => [live] })).map(({ liveEvent }) => liveEvent.id), [live.id]);
+  assert.deepEqual(await discoverTrustedStreams({ ...policy, query: () => [live, ended] }), []);
+  assert.deepEqual(JSON.parse(await readFile(sidecar, "utf8")), { v: 1, event: ended });
+  const range = await fetch(`${demo.base}/media/shared.ts`, { headers: { range: "bytes=4-7" } });
+  assert.equal(range.status, 206);
+  assert.equal(await range.text(), "efgh");
+});
+
+test("a durable broadcaster waits for the sidecar before exposing or replaying a new advertisement", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { sidecar, open } = await durableAdvertisementFixture(t);
+  const { relays, nextOpen, ids } = fixtureAdvertisementRelays(t);
+  let fresh = true;
+  const original = relays.map(nextOpen);
+  const demo = await open({ relays, hasFreshPublication: () => fresh });
+  const [first, observer] = await Promise.all(original);
+  const initial = demo.advertisement(), authorisation = demo.publisher.streamEvent.id;
+  const { promise: entered, resolve: startWrite } = Promise.withResolvers();
+  const { promise: blocked, resolve: releaseWrite } = Promise.withResolvers();
+  const originalRename = rename;
+  const renameMock = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (to === sidecar) { startWrite(); await blocked; }
+    return originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const retry = nextOpen(relays[0]);
+    fresh = false;
+    first.close();
+    const reopened = await retry;
+    await entered;
+    t.mock.timers.tick(3000);
+    assert.equal(renameMock.mock.calls.filter(({ arguments: [, to] }) => to === sidecar).length, 1);
+    assert.deepEqual(ids(reopened), [authorisation], "no stale live replay while the withdrawal is pending");
+    assert.deepEqual(ids(observer), [authorisation, initial.id]);
+    assert.equal((await fetch(`${demo.base}/stream.json`)).status, 503, "HTTP cannot advertise a known stale live event");
+    assert.equal(JSON.parse(await readFile(sidecar, "utf8")).event.id, initial.id);
+    const next = once(reopened, "frame", { signal: AbortSignal.timeout(3000) });
+    releaseWrite();
+    const [{ detail: [, ended] }] = await next;
+    assert.equal(ended.tags.find(([key]) => key === "status")[1], "ended");
+    assert.deepEqual(JSON.parse(await readFile(sidecar, "utf8")), { v: 1, event: ended });
+    assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+    assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+    assert.equal((await fetch(`${demo.base}/stream.json`).then((response) => response.json())).id, ended.id);
+    t.mock.method(Date, "now", () => Number(ended.tags.find(([key]) => key === "expiration")[1]) * 1000);
+    assert.equal((await fetch(`${demo.base}/stream.json`)).status, 503, "HTTP cannot serve an expired signed event");
+    await demo.close();
+    const stopped = JSON.parse(await readFile(sidecar, "utf8")).event;
+    assert.ok(stopped.created_at > ended.created_at);
+    assert.deepEqual(ids(reopened), [authorisation, ended.id, stopped.id]);
+  } finally {
+    releaseWrite();
+    renameMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a durable broadcaster rejects a foreign predecessor and a failed first write without resetting state", { timeout: 9000, skip: process.platform === "win32" }, async (t) => {
+  const { sidecar, options, open } = await durableAdvertisementFixture(t);
+  const state = await loadPublisherState(options.publisherState, { manifest: "index.m3u8" });
+  const saved = JSON.stringify({ v: 1, event: createPublisherAdvertisement({ ...state, swarmId: "different-swarm", manifestUrl: "https://example.invalid/index.m3u8", relays: ["wss://relay.example.invalid"] }) });
+  await writeFile(sidecar, saved, { mode: 0o600 });
+  await assert.rejects(open({}), /Invalid previous advertisement/u);
+  assert.equal(await readFile(sidecar, "utf8"), saved);
+  await rm(sidecar);
+
+  const originalRename = rename;
+  const renameMock = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (to === sidecar) throw Object.assign(new Error("fixture write error"), { code: "EIO" });
+    return originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(open({}), /Could not persist the broadcaster advertisement/u);
+    await assert.rejects(readFile(sidecar), { code: "ENOENT" });
+  } finally {
+    renameMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const demo = await open({});
+  assert.equal(JSON.parse(await readFile(sidecar, "utf8")).event.id, demo.advertisement().id);
+  assert.equal(demo.publisher.streamEvent.id, state.streamEvent.id);
+});
+
+test("a durable broadcaster keeps serving HTTP media after a refresh write fails", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { sidecar, options } = await durableAdvertisementFixture(t);
+  let fresh = true, close;
+  const demo = await start(t, { ...options, hasFreshPublication: () => fresh }, async (settings) => {
+    const server = await startDemoServer(settings);
+    close = server.close;
+    return { ...server, close: () => close().catch(() => {}) };
+  });
+  const initial = await readFile(sidecar, "utf8");
+  const { promise: failedWrite, resolve: reportWriteFailure } = Promise.withResolvers();
+  const originalRename = rename;
+  const renameMock = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (to === sidecar) {
+      reportWriteFailure();
+      throw Object.assign(new Error("fixture refresh error"), { code: "EIO" });
+    }
+    return originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    fresh = false;
+    t.mock.timers.tick(1000);
+    await failedWrite;
+    fresh = true;
+    const signal = AbortSignal.timeout(2500);
+    let status;
+    do {
+      const response = await fetch(`${demo.base}/stream.json`, { signal });
+      status = response.status;
+      await response.arrayBuffer();
+    } while (status === 200);
+    assert.equal(status, 503);
+    t.mock.timers.tick(3000);
+    assert.equal(renameMock.mock.calls.filter(({ arguments: [, to] }) => to === sidecar).length, 1);
+    assert.equal(await readFile(sidecar, "utf8"), initial);
+    const range = await fetch(`${demo.base}/media/shared.ts`, { headers: { range: "bytes=4-7" }, signal });
+    assert.equal(range.status, 206);
+    assert.equal(await range.text(), "efgh");
+    await assert.rejects(close(), /Could not persist the broadcaster advertisement/u);
+  } finally {
+    await close().catch(() => {});
+    renameMock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 const operatorToken = "operator-test-token-with-at-least-32-characters";

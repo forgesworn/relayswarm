@@ -133,7 +133,8 @@ async function main() {
     await pipeline.ready({ timeoutMs: 0, allowHeldPublication: requireExistingPublisherState });
     if (stopping) return;
     const playerPort = waiting.port;
-    server = await startDemoServer({ mediaDir: pipeline.mediaDir, manifest: pipeline.manifest, publisherState, requireExistingPublisherState, operatorTokenFile: tokenFile, operatorState: join(state, "operator.json"),
+    server = await startDemoServer({ mediaDir: pipeline.mediaDir, manifest: pipeline.manifest, publisherState, requireExistingPublisherState, persistPublisherAdvertisement: true,
+      operatorTokenFile: tokenFile, operatorState: join(state, "operator.json"),
       admissionOptions: { perAddressTickets: admissionPerAddressTickets, perAddressRequests: admissionPerAddressRequests }, iceTransportPolicy: values["ice-transport-policy"],
       host: values.host, port: playerPort, publicUrl: values["public-url"], tlsKey: values["tls-key"], tlsCert: values["tls-cert"], relays: values.relay, telemetry: values.telemetry,
       ...(values["account-budget"] ? { accountBudget: { statePath: join(state, "account-budget.json") } } : {}),
