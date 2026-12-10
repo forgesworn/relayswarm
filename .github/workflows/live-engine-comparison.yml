@@ -106,7 +106,7 @@ on:
         type: boolean
         default: false
       sapflow_adaptive_peer_window:
-        description: Compare bounded mixed peer completion against stock adaptive delivery with both packagers
+        description: Compare ordinary, bounded and measured peer windows with both packagers
         type: boolean
         default: false
       sapflow_adaptive_frame_drops:
@@ -458,6 +458,7 @@ jobs:
           RUN_ADAPTIVE_DELIVERY: ${{ inputs.sapflow_adaptive_delivery && steps.adaptive-peer-egress.outcome == 'success' }}
           RUN_ADAPTIVE_PROBE: ${{ inputs.sapflow_adaptive_probe && steps.adaptive-peer-egress.outcome == 'success' }}
           RUN_ADAPTIVE_PEER_WINDOW: ${{ (inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops) && steps.adaptive-peer-egress.outcome == 'success' }}
+          RUN_ADAPTIVE_MEASURED_WINDOW: ${{ inputs.sapflow_adaptive_peer_window && steps.adaptive-peer-egress.outcome == 'success' }}
           RUN_ADAPTIVE_FRAME_DROPS: ${{ inputs.sapflow_adaptive_frame_drops }}
           RUN_DECODER_THREADS: ${{ inputs.sapflow_decoder_threads && steps.adaptive-peer-egress.outcome == 'success' }}
           RUN_PEER_REPAIR: ${{ inputs.sapflow_adaptive_peer_repair && steps.adaptive-peer-egress.outcome == 'success' }}
@@ -505,6 +506,7 @@ jobs:
           probe_variants=()
           if [[ "$RUN_ADAPTIVE_PROBE" == true ]]; then probe_variants+=(on); fi
           if [[ "$RUN_ADAPTIVE_PEER_WINDOW" == true ]]; then probe_variants+=(bounded); fi
+          if [[ "$RUN_ADAPTIVE_MEASURED_WINDOW" == true ]]; then probe_variants+=(measured); fi
           if (( ${#probe_variants[@]} )); then
             probe_options=(--live-engine-comparison --equal-peer-egress)
             if [[ "$RUN_ADAPTIVE_FRAME_DROPS" == true ]]; then probe_options+=(--frame-drop-diagnostics); fi
@@ -530,15 +532,20 @@ jobs:
             done
             for probe in "${probe_variants[@]}"; do
               report="$output/adaptive-probe-report.json"
+              baseline=off
               score_options=()
               if [[ "$probe" == bounded ]]; then
                 report="$output/adaptive-probe-bounded-report.json"
                 score_options+=(--bounded)
+              elif [[ "$probe" == measured ]]; then
+                report="$output/adaptive-probe-measured-report.json"
+                baseline=bounded
+                score_options+=(--measured)
               fi
               node test/sapflow-adaptive-probe-report.mjs "${score_options[@]}" "$fixture" \
-                "$output/adaptive-probe-sapflow-off.json" "$output/adaptive-probe-sapflow-$probe.json" \
-                "$output/adaptive-probe-ffmpeg-off.json" "$output/adaptive-probe-ffmpeg-$probe.json" > "$report" || failed=1
-              jq '{comparable, strictPlayback, verifiedOriginImprovement}' "$report"
+                "$output/adaptive-probe-sapflow-$baseline.json" "$output/adaptive-probe-sapflow-$probe.json" \
+                "$output/adaptive-probe-ffmpeg-$baseline.json" "$output/adaptive-probe-ffmpeg-$probe.json" > "$report" || failed=1
+              jq '{comparable, strictPlayback, verifiedOriginImprovement} + (if has("policyExposure") then {policyExposure} else {} end)' "$report"
             done
           fi
           if [[ "$RUN_PEER_REPAIR" == true ]]; then

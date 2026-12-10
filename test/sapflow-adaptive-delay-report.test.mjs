@@ -204,17 +204,17 @@ test("short and sustained adaptive acquisition witnesses retain their separate t
   }
 });
 
-function boundedCampaign(source) {
-  const off = receipts(source, { sustained: true }), on = receipts(source, { sustained: true, epoch: 5_000_000 });
-  for (const [setting, packagers] of [["off", off], ["bounded", on]]) {
+function boundedCampaign(source, { sustained = true, measured = false } = {}) {
+  const off = receipts(source, { sustained }), on = receipts(source, { sustained, epoch: 5_000_000 });
+  for (const [setting, packagers] of [[measured ? "bounded" : "off", off], [measured ? "measured" : "bounded", on]]) {
     for (const receipt of Object.values(packagers)) {
       receipt.plan.measuredAdaptiveProbe = setting;
       for (const row of receipt.trials) {
         const peer = row.engine === "relayswarm";
         for (const viewer of row.viewers) {
-          const active = setting === "bounded" && peer && viewer.role === "audience";
+          const active = setting !== "off" && peer && viewer.role === "audience";
           viewer.adaptiveProbeConfigured = active;
-          viewer.adaptivePeerWindowConfigured = active;
+          viewer.adaptivePeerWindowConfigured = active && (setting === "measured" ? "measured" : true);
           if (peer) viewer.swarmTrace = { v: 1, capacity: 8192, dropped: 0, epochAtBaseMs: row.publication.publicationEpochMs, rows: [] };
           if (!active) continue;
           viewer.verifiedPeerBytes += 1000;
@@ -224,15 +224,30 @@ function boundedCampaign(source) {
           viewer.swarmTrace.rows = [
             { k: "load", load: 1, at: 1000, sn: 8, level: 1, cc: 0, budgetGeometry: { durationMs: 2000 }, limitMs: 1500 },
             { k: "xfer", op: "start", load: 1, at: 1001, deadline: 1800, size: 8000, pieceSize: 1000, pieces: 8,
-              qualificationAdaptivePeerWindowMs: 800, out: { finished: false,
+              holders: [[1, 1]], qualificationAdaptivePeerWindowMs: 800, out: { finished: false,
                 c: [{ t: "request", peer: 1, p: [0, 1] }, { t: "origin", p: [1, 8] }] } },
             { k: "xfer", op: "delivered", load: 1, at: 1300, source: 1, p: [0, 1], bytes: 1000, out: { c: [] } },
           ];
+          if (setting === "measured") {
+            const [, start, delivered] = viewer.swarmTrace.rows;
+            start.deadline = 2500;
+            start.qualificationAdaptivePeerWindowMs = 1500;
+            start.qualificationAdaptivePeerWindowDecision = { policy: "measured", shortMs: 800, normalMs: 1500,
+              sampleAgeMs: 500, shortPieces: 2, normalPieces: 4 };
+            delivered.at = 1900;
+          }
+          if (measured) {
+            const delivered = viewer.swarmTrace.rows.at(-1).at;
+            viewer.swarmTrace.rows.splice(2, 0, { k: "request", load: 1, at: delivered - 1, holder: 1, range: [0, 1],
+              outcome: "payload", expectedBytes: 1000, receivedBytes: 1000 });
+            viewer.swarmTrace.rows.push({ k: "xferFinish", load: 1, at: delivered + 1, delivered: true,
+              verifiedBytes: 8000, originBytes: 7000 });
+          }
         }
       }
     }
   }
-  return { off, on };
+  return measured ? { bounded: off, measured: on } : { off, on };
 }
 
 test("bounded sustained adaptive comparison requires all sixteen five-minute windows", () => {
@@ -247,4 +262,77 @@ test("bounded sustained adaptive comparison requires all sixteen five-minute win
   const incomplete = summarizeSapflowAdaptiveProbe(source, campaign, { bounded: true });
   assert.equal(incomplete.execution.separateWindows, false);
   assert.equal(incomplete.ok, false);
+});
+
+test("measured adaptive comparison qualifies exposure independently of origin savings", () => {
+  for (const sustained of [false, true]) {
+    const source = fixture({ sustained }), campaign = boundedCampaign(source, { sustained, measured: true });
+    const summary = summarizeSapflowAdaptiveProbe(source, campaign, { measured: true });
+    assert.equal(summary.ok, true, JSON.stringify(summary.execution));
+    assert.equal(summary.strictPlayback, true);
+    assert.equal(summary.policyExposure, true);
+    assert.equal(summary.verifiedOriginImprovement, false);
+    assert.deepEqual(summary.exposureByPackager, { sapflow: true, ffmpeg: true });
+    assert.deepEqual(summary.packagers.ffmpeg[0].originHttp.matchedBytes,
+      { off: 18_000, on: 18_000, delta: 0 });
+    assert.equal(summary.packagers.ffmpeg[0].measuredExposure.extensions[0].deliveredAfterShortDeadline, 1);
+    assert.equal(summary.sustained, sustained || undefined);
+  }
+});
+
+test("measured policy requires real extended deadlines on matched media in each packager", () => {
+  const source = fixture(), campaign = boundedCampaign(source, { sustained: false, measured: true });
+  const audienceTraces = campaign.measured.ffmpeg.trials.filter(row => row.engine === "relayswarm")
+    .map(row => row.viewers.find(viewer => viewer.role === "audience").swarmTrace.rows);
+  for (const [, start] of audienceTraces) start.deadline = 1800;
+  const unapplied = summarizeSapflowAdaptiveProbe(source, campaign, { measured: true });
+  assert.equal(unapplied.ok, false);
+  assert.equal(unapplied.policyExposure, false);
+  assert.equal(unapplied.packagers.ffmpeg[0].originHttp.matchedBytes.delta, 0);
+
+  for (const [load, start] of audienceTraces) {
+    start.deadline = 2500;
+    load.sn = 9;
+  }
+  const otherObject = summarizeSapflowAdaptiveProbe(source, campaign, { measured: true });
+  assert.equal(otherObject.comparable, true);
+  assert.equal(otherObject.policyExposure, false);
+  assert.deepEqual(otherObject.exposureByPackager, { sapflow: true, ffmpeg: false });
+});
+
+test("measured policy refuses missing payload and invalid prior sample geometry", () => {
+  for (const alter of [
+    rows => { rows[1].qualificationAdaptivePeerWindowDecision.sampleAgeMs = 30_001; },
+    rows => { rows[1].qualificationAdaptivePeerWindowDecision.shortPieces = 1; },
+    rows => { rows[1].qualificationAdaptivePeerWindowDecision.normalPieces = 8; },
+    rows => { rows[2].outcome = "abort"; },
+    rows => { rows.at(-1).originBytes = 8000; },
+  ]) {
+    const source = fixture(), campaign = boundedCampaign(source, { sustained: false, measured: true });
+    for (const row of campaign.measured.ffmpeg.trials.filter(row => row.engine === "relayswarm")) {
+      alter(row.viewers.find(viewer => viewer.role === "audience").swarmTrace.rows);
+    }
+    const summary = summarizeSapflowAdaptiveProbe(source, campaign, { measured: true });
+    assert.equal(summary.policyExposure, false, alter.toString());
+    assert.equal(summary.packagers.ffmpeg[0].originHttp.matchedBytes.delta, 0);
+  }
+});
+
+test("measured policy preserves both strict playback and signed traffic when quality is red", () => {
+  const source = fixture(), campaign = boundedCampaign(source, { sustained: false, measured: true });
+  const arm = campaign.measured.ffmpeg.trials[1];
+  const [donor] = arm.viewers;
+  donor.droppedFrames = 1;
+  donor.observationQuality.lastDroppedFrames = 1;
+  donor.observationQuality.terminalDroppedFrames = 1;
+  const http = arm.roomHttp.viewers.find(viewer => viewer.role === "audience");
+  http.matchedMedia.http.at(-1)[1] += 500;
+  http.originBodyBytes += 500;
+  const summary = summarizeSapflowAdaptiveProbe(source, campaign, { measured: true });
+  assert.equal(summary.ok, false);
+  assert.equal(summary.comparable, true);
+  assert.equal(summary.strictPlayback, false);
+  assert.equal(summary.policyExposure, true);
+  assert.equal(summary.packagers.ffmpeg[0].originHttp.wholeBytes.delta, 500);
+  assert.equal(summary.packagers.ffmpeg[0].originHttp.matchedBytes.delta, 500);
 });

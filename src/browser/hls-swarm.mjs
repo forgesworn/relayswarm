@@ -33,7 +33,7 @@ import { PeerSelection } from "./peer-selection.mjs";
 import { VerifiedPieceFlow } from "./verified-piece-flow.mjs";
 import { NeighbourDiscovery } from "./neighbour-discovery.mjs";
 import { boundedOperation } from "./bounded-operation.mjs";
-import { commitmentPieceSize, validStreamAuthorisation, verifySegmentCommitment, segmentMediaContext } from "./segment-commitment.mjs";
+import { commitmentPieceSize, validStreamAuthorisation, verifyCommitmentDelegation, verifySegmentCommitment, segmentMediaContext } from "./segment-commitment.mjs";
 import { loadCore } from "./core-wasm.mjs";
 import { createCoreTransferWorker } from "./core-transfer-worker.mjs";
 import { fetchOriginRange, loadOriginRange } from "./origin-range.mjs";
@@ -55,6 +55,8 @@ const LINK_REFRESH_MS = 10_000;
 const MIN_LINK_FLOW_MS = 300;
 const MIN_LINK_FLOW_BYTES = 32 * 1024;
 const MIN_MEASURED_PROBE_OBJECT_BYTES = 1_572_864;
+// The commitment verifiers allow created_at to be at most 120 seconds old.
+const PROBE_COMMITMENT_MAX_AGE_SECONDS = 120;
 // steadyPeerWindow: the shortest funded window worth opening, the grace for a
 // HAVE overtaken by its owner's lease withdrawal, and the window-end reason.
 const STEADY_MIN_WINDOW_MS = 500;
@@ -1200,7 +1202,8 @@ class HlsSwarm {
         measuredBufferedProbe: this.options.measuredBufferedProbe,
         ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
           { qualificationAdaptiveProbe: this.options.qualificationAdaptiveProbe === true,
-            qualificationAdaptivePeerWindow: this.options.qualificationAdaptivePeerWindow === true }),
+            qualificationAdaptivePeerWindow: this.options.qualificationAdaptivePeerWindow === 'measured'
+              ? 'measured' : this.options.qualificationAdaptivePeerWindow === true }),
         lateHaveRace: this.options.lateHaveRace,
         lateWindowMs: this.options.lateWindowMs,
         maxPeers: this.options.maxPeers,
@@ -1444,7 +1447,8 @@ class HlsSwarm {
         const origin = { Loader: BaseLoader, config: this.hlsConfig, loaderConfig: config };
         const plan = { deadline: t0 + budgetMs, limit: t0 + limitMs,
           ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
-            swarm.options.qualificationAdaptivePeerWindow === true && { loadStartedAt: t0 }),
+            (swarm.options.qualificationAdaptivePeerWindow === true ||
+              swarm.options.qualificationAdaptivePeerWindow === 'measured') && { loadStartedAt: t0 }),
           originReserveMs: budgetGeometry.originReserveMs ?? swarm.options.originReserveMs,
           expired: false, onDeadline: null, origin, extend: (to) => {
           const target = Math.min(plan.limit, to);
@@ -2272,6 +2276,10 @@ class HlsSwarm {
             samples.push(sample);
             if (samples.length > PROBE_SAMPLE_LIMIT) samples.shift();
           }
+          if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION) {
+            const flow = result.qualificationAdaptiveFlow;
+            if (flow && this.#qualificationFlowCurrent(flow, now())) this.#linkTimingState(flow.link).qualificationAdaptiveFlow = flow;
+          }
         }
         if (this.discovery.verified(result.discoveryContext) && this.discovery.window?.context === result.discoveryContext) this.#endDiscovery();
         if (this.firstPeerSegmentAtMs === null) this.firstPeerSegmentAtMs = Date.now() - this.startedAt;
@@ -2793,6 +2801,18 @@ class HlsSwarm {
       (!this.options.admit || ticket !== undefined && this.admitted.get(link.pubkey)?.ticket === ticket);
   }
 
+  #qualificationFlowCurrent(flow, at) {
+    const second = Math.floor(Date.now() / 1000);
+    if (at < flow.at || at - flow.at > LINK_TIMING_TTL_MS || second >= flow.expiresAt ||
+        second - flow.createdAt > PROBE_COMMITMENT_MAX_AGE_SECONDS ||
+        !this.#probeLinkCurrent(flow) || flow.channel.readyState !== 'open' || !flow.ownTicket || this.#ownTicket() !== flow.ownTicket ||
+        this.options.streamEvent?.id !== flow.streamEventId) return false;
+    if (!flow.delegationId) return true;
+    const { delegation, streamEvent, swarmId, revokedDelegationIds, delegationRevocations } = this.options;
+    return delegation?.id === flow.delegationId &&
+      Boolean(verifyCommitmentDelegation(delegation, { streamEvent, swarmId, revokedDelegationIds, delegationRevocations }));
+  }
+
   #bufferedRangeFlowAvailable(link) {
     const state = this.linkTimings.get(link), at = now();
     const known = Boolean(state?.firstBytes.some(row => at - row.at <= LINK_TIMING_TTL_MS && Number.isFinite(row.value)) &&
@@ -2806,6 +2826,11 @@ class HlsSwarm {
 
   #observeLinkTiming(link, result, preserveUseful = false) {
     if (this.stopped || link.closed) return;
+    if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
+        this.options.qualificationAdaptivePeerWindow === 'measured' && result.outcome !== 'payload') {
+      const state = this.linkTimings.get(link);
+      if (state) delete state.qualificationAdaptiveFlow;
+    }
     if (["abort", "timeout", "abandoned", "none", "send-error"].includes(result.outcome)) {
       const prior = this.linkTimings.get(link);
       if (prior) {
@@ -3117,7 +3142,7 @@ class HlsSwarm {
     if (!this.renditionSizes.has(rendition) && this.renditionSizes.size >= 16) this.renditionSizes.delete(this.renditionSizes.keys().next().value);
     this.renditionSizes.set(rendition, commitment.size);
     if (commitment.v === 3 && this.options.multiHolder) {
-      const multi = await this.#multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad, budgetMs);
+      const multi = await this.#multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad, budgetMs, authorityEvent);
       if (multi !== undefined) {
         if (multi && coordinated) this.counters.coordinatedPeerLoads += 1;
         return multi ? { ...multi, holderContext } : multi;
@@ -3277,7 +3302,7 @@ class HlsSwarm {
   // Schema 3 across framing 2 holders, with origin for a late tail, run by
   // the core's Transfer (CORE-SPEC section 6). Undefined when it does not
   // apply, so the single-holder path runs; null sends the load to origin.
-  async #multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad, budgetMs) {
+  async #multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad, budgetMs, authorityEvent) {
     const traceStarted = this.options.traceRequests ? now() : null;
     const traceFinish = (reason, delivered = false, verifiedBytes = 0, originBytes = 0) => {
       plan.finishReason = reason;
@@ -3361,9 +3386,12 @@ class HlsSwarm {
     const probeScope = (this.options.measuredBufferedProbe || adaptiveProbe) && !context[WARM_AHEAD] && commitment.mediaType === 'main' &&
       commitment.part === null && commitment.encryption === null && commitment.size >= MIN_MEASURED_PROBE_OBJECT_BYTES
       ? JSON.stringify([commitment.streamEventId, commitment.playlist, commitment.rendition, commitment.discontinuity]) : null;
-    let deadline = Math.floor(plan.limit), boundedAdaptiveWindow = false;
+    const normalDeadline = Math.floor(plan.limit);
+    const measuredAdaptiveWindow = adaptiveProbe && probeScope && this.options.qualificationAdaptivePeerWindow === 'measured';
+    let deadline = normalDeadline, boundedAdaptiveWindow = false;
     if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
-        adaptiveProbe && probeScope && this.options.qualificationAdaptivePeerWindow === true && Number.isFinite(plan.loadStartedAt)) {
+        adaptiveProbe && probeScope && (this.options.qualificationAdaptivePeerWindow === true || measuredAdaptiveWindow) &&
+        Number.isFinite(plan.loadStartedAt)) {
       const durationMs = peerBudget.durationMsOf(context.frag.duration);
       if (durationMs !== null) {
         // Leave time for HTTP to recover uncovered pieces before half a media
@@ -3373,6 +3401,24 @@ class HlsSwarm {
         deadline = Math.min(deadline, Math.floor(plan.loadStartedAt + durationMs / 2 - recoveryMs));
         if (now() >= deadline) { traceFinish('adaptive-window-expired'); return null; }
         boundedAdaptiveWindow = true;
+      }
+    }
+    const shortDeadline = deadline;
+    let adaptiveExtension = null;
+    if (measuredAdaptiveWindow && boundedAdaptiveWindow && normalDeadline > shortDeadline) {
+      const model = models.get(holders[0]), flow = model.state.qualificationAdaptiveFlow, at = now();
+      if (flow && this.#qualificationFlowCurrent(flow, at) && flow.scope === probeScope && flow.key !== key &&
+          Number.isFinite(model.rate) && model.rate > 0 && Number.isFinite(model.firstByteMs) && at < shortDeadline) {
+        const firstByteMs = Math.max(model.firstByteMs, flow.firstByteMs), rate = Math.min(model.rate, flow.rate);
+        const capacity = until => Math.max(0, until - Math.floor(at) - firstByteMs) * rate;
+        const normalBytes = capacity(normalDeadline), pieceSize = commitment.pieceSize;
+        const shortPieces = Math.floor(capacity(shortDeadline) / pieceSize), normalPieces = Math.floor(normalBytes / pieceSize);
+        // The Core prefers a whole-peer assignment when it fits. Leave a
+        // canonical piece for the mandatory origin lane under its same model.
+        if (shortPieces >= 2 && normalPieces > shortPieces && normalBytes <= commitment.size - pieceSize) {
+          adaptiveExtension = { flow, firstByteMs, rate, sampleAgeMs: at - flow.at, shortPieces, normalPieces };
+          deadline = normalDeadline;
+        }
       }
     }
     const measuredProbePieces = () => {
@@ -3422,7 +3468,8 @@ class HlsSwarm {
     let transfer;
     try { transfer = worker ? await this.transferWorker.transfer(config, { signal }) : this.core.transfer(config); }
     catch { traceFinish('allocation-error'); return null; }
-    if (this.stopped || signal.aborted || (worker && now() >= deadline) || plan.currentValid && !plan.currentValid() ||
+    if (this.stopped || signal.aborted || (worker && now() >= deadline) || (adaptiveExtension && now() >= shortDeadline) ||
+        plan.currentValid && !plan.currentValid() ||
         typeof plan.revalidateAuthority === 'function' && !plan.revalidateAuthority() ||
         holders.some(link => !eligible(link) || link.busy || this.peerLeases.get(link) !== lease)) { transfer?.free(); traceFinish('allocation-state-deadline-authority-holder'); return null; }
     if (!transfer) { traceFinish('allocation-empty'); return worker || plan.peerOnly ? null : undefined; }
@@ -3446,7 +3493,9 @@ class HlsSwarm {
     const bytesOf = ({ start, end }) => [start * pieceSize, Math.min(end * pieceSize, commitment.size)];
     // Treat the single holder as a probe only for this Core transfer. Keep
     // the measured rate and refresh bookkeeping for subsequent demands.
-    const peers = [...ids].map(([id, link]) => [id, models.get(link).firstByteMs, recoveringProbe ? null : models.get(link).rate]);
+    const peers = [...ids].map(([id, link]) => [id,
+      adaptiveExtension?.firstByteMs ?? models.get(link).firstByteMs,
+      recoveringProbe ? null : adaptiveExtension?.rate ?? models.get(link).rate]);
     const originMs = plan.peerOnly ? null : percentile(this.#originSamples(context), 0.5);
     // This is a whole HTTP service rate, already including HTTP startup.
     // A null first-byte value would borrow the unrelated peer median again.
@@ -3454,6 +3503,23 @@ class HlsSwarm {
     return await new Promise((resolve) => {
       const requests = new Map(), originRequests = new Set(), abandoned = new WeakSet(), contributions = new Map(), shortRefreshes = new Map();
       const probeSamples = probeScope ? new Map() : null;
+      const canTrainAdaptiveWindow = measuredAdaptiveWindow && boundedAdaptiveWindow;
+      const probeOwnTicket = canTrainAdaptiveWindow ? this.#ownTicket() : undefined;
+      // The verifier checked this exact event tag. Capture it from the proof,
+      // in case the host changes its delegation before the load commits.
+      const probeDelegationId = canTrainAdaptiveWindow && authorityEvent.pubkey !== this.options.streamEvent?.pubkey
+        ? authorityEvent.tags.find(([name]) => name === 'delegation')?.[1] : undefined;
+      let verifiedFlow = null, failedAdaptiveFlow = false;
+      const discardAdaptiveFlow = link => {
+        if (!canTrainAdaptiveWindow) return;
+        failedAdaptiveFlow = true;
+        verifiedFlow = null;
+        const timing = this.linkTimings.get(link);
+        if (timing) delete timing.qualificationAdaptiveFlow;
+      };
+      const extensionCurrent = (link, at) => eligible(link) && this.peerLeases.get(link) === lease &&
+        models.get(link).state.qualificationAdaptiveFlow === adaptiveExtension.flow &&
+        this.#qualificationFlowCurrent(adaptiveExtension.flow, at);
       let finished = false, tickTimer = null, backstop = null, releaseOrigin = null, originShare = 0, verified = 0;
       const flowGeneration = this.latePeerGeneration, flowStream = this.options.streamEvent?.id;
       const flowHls = this.hls, flowMedia = this.hls?.media, flowWorker = this.transferWorker;
@@ -3625,6 +3691,12 @@ class HlsSwarm {
           const probeLink = probeSamples && { link, connection: link.pc, channel: link.channel, ticket: this.admitted.get(link.pubkey)?.ticket };
           // Recheck at dispatch: validating a holder can cross the deadline.
           if ((plan.bufferedMixed || boundedAdaptiveWindow) && startedAt >= deadline) { submit("tick", {}, at => transfer.tick(at)); return; }
+          if (adaptiveExtension && (!extensionCurrent(link, startedAt) || now() >= (requestCount === 0 ? shortDeadline : deadline))) {
+            // The mandatory origin range is already invoked. Repair the peer's
+            // unissued assignment without restarting that origin range.
+            queueMicrotask(() => submit("failed", { source: command.peer }, at => transfer.failed(at, command.peer)));
+            return;
+          }
           const controller = new AbortController();
           requests.set(command.peer, controller);
           const remainingMs = Math.max(1, deadline - startedAt);
@@ -3645,7 +3717,9 @@ class HlsSwarm {
           };
           link.request(key, remainingMs, { signal: controller.signal, expectedSize: to - from, onProgress,
             range: { start: command.range.start, end: command.range.end, objectSize: commitment.size },
-            onResult: (result) => { report = result; if (result.outcome !== 'payload') { recordCutFlow(link); discardShortFlow(link); freshAt.delete(link); }
+            onResult: (result) => { report = result; if (result.outcome !== 'payload') {
+              recordCutFlow(link); discardShortFlow(link); discardAdaptiveFlow(link); freshAt.delete(link);
+            }
               this.#peerRequestResult(context, link, remainingMs, result, command.range, traceLoad,
                 result.outcome === 'abort' && protectedAborts.has(controller) ||
                 ['abort', 'timeout', 'abandoned'].includes(result.outcome) && windowCut()); } }).then((bytes) => {
@@ -3664,6 +3738,10 @@ class HlsSwarm {
                 plan.bufferedMixed && !plan.peerCurrentValid())) {
               this.multiHolder.unusedBytes += bytes.byteLength;
               submit("tick", {}, at => transfer.tick(at)); return;
+            }
+            if (bytes && adaptiveExtension && !extensionCurrent(link, peerCompletedAt)) {
+              this.multiHolder.unusedBytes += bytes.byteLength;
+              return submit("failed", { source: command.peer }, at => transfer.failed(at, command.peer));
             }
             if (report?.firstByteMs !== null && report?.elapsedMs !== null && report?.receivedBytes) {
               if (report.elapsedMs - report.firstByteMs >= MIN_LINK_FLOW_MS && report.receivedBytes >= MIN_LINK_FLOW_BYTES) discardShortFlow(link);
@@ -3692,16 +3770,27 @@ class HlsSwarm {
               // Valid pieces may coexist with a corrupt piece in this response.
               // Fence measurement before apply handles its rejection commands.
               if (state.commands.some(next => next.t === 'fail' ||
-                  ['ban', 'cancel', 'abandon'].includes(next.t) && next.peer === command.peer)) { discardShortFlow(link); freshAt.delete(link); }
+                  ['ban', 'cancel', 'abandon'].includes(next.t) && next.peer === command.peer)) {
+                discardShortFlow(link); discardAdaptiveFlow(link); freshAt.delete(link);
+              }
               else {
                 observeVerifiedShortFlow(link, controller, startedAt, report, fresh);
                 const firstByteMs = report?.firstByteMs, elapsedMs = report?.elapsedMs;
-                if (probeLink && !probeSamples.has(link) && eligible(link) && this.#probeLinkCurrent(probeLink) &&
+                if (probeLink && eligible(link) && this.#probeLinkCurrent(probeLink) &&
                     !signal.aborted && !controller.signal.aborted && peerCompletedAt < deadline &&
                     report?.outcome === 'payload' && fresh === bytes.byteLength && fresh === report.receivedBytes &&
                     fresh >= MIN_LINK_FLOW_BYTES && Number.isFinite(firstByteMs) && firstByteMs >= 0 &&
-                    Number.isFinite(elapsedMs) && elapsedMs > firstByteMs && elapsedMs - firstByteMs < MIN_LINK_FLOW_MS) {
-                  probeSamples.set(link, { ...probeLink, scope: probeScope, key, at: peerCompletedAt, bytes: fresh, firstByteMs, elapsedMs });
+                    Number.isFinite(elapsedMs) && elapsedMs > firstByteMs) {
+                  const flowMs = elapsedMs - firstByteMs;
+                  if (flowMs < MIN_LINK_FLOW_MS && !probeSamples.has(link)) {
+                    probeSamples.set(link, { ...probeLink, scope: probeScope, key, at: peerCompletedAt, bytes: fresh, firstByteMs, elapsedMs });
+                  } else if (flowMs >= MIN_LINK_FLOW_MS && canTrainAdaptiveWindow && !failedAdaptiveFlow && now() < deadline &&
+                      (authorityEvent.pubkey === this.options.streamEvent?.pubkey || probeDelegationId)) {
+                    verifiedFlow = { ...probeLink, ownTicket: probeOwnTicket, scope: probeScope, key, at: peerCompletedAt,
+                      streamEventId: commitment.streamEventId, delegationId: probeDelegationId,
+                      expiresAt: commitment.expiresAt, createdAt: authorityEvent.created_at,
+                      firstByteMs, rate: Math.min(1_000_000, fresh / flowMs) };
+                  }
                 }
               }
               this.multiHolder.peerBytes += fresh;
@@ -3714,11 +3803,14 @@ class HlsSwarm {
               apply(state);
               });
             } else {
-              discardShortFlow(link); freshAt.delete(link);
+              discardShortFlow(link); discardAdaptiveFlow(link); freshAt.delete(link);
               if (!controller.signal.aborted || abandoned.has(controller)) this.#recordSelection(link, now() - startedAt);
               submit("failed", { source: command.peer }, (at) => transfer.failed(at, command.peer));
             }
-          }, () => { discardShortFlow(link); freshAt.delete(link); if (!finished) submit("failed", { source: command.peer }, (at) => transfer.failed(at, command.peer)); });
+          }, () => {
+            discardShortFlow(link); discardAdaptiveFlow(link); freshAt.delete(link);
+            if (!finished) submit("failed", { source: command.peer }, (at) => transfer.failed(at, command.peer));
+          });
         } else if (command.t === "origin") {
           // The explicit mode must never emit an origin command. Fail closed
           // if an incompatible module violates it; never ignore fake work.
@@ -3758,7 +3850,8 @@ class HlsSwarm {
             });
           });
         } else if (command.t === "cancel" || command.t === "abandon") {
-          recordCutFlow(ids.get(command.peer)); discardShortFlow(ids.get(command.peer)); freshAt.delete(ids.get(command.peer));
+          const link = ids.get(command.peer);
+          recordCutFlow(link); discardShortFlow(link); discardAdaptiveFlow(link); freshAt.delete(link);
           const controller = requests.get(command.peer);
           if (command.t === "abandon") {
             this.multiHolder.abandoned += 1;
@@ -3767,7 +3860,7 @@ class HlsSwarm {
           controller?.abort(command.t === "abandon" ? PeerLink.ABANDON_REASON : undefined);
         } else if (command.t === "ban") {
           const link = ids.get(command.peer);
-          discardShortFlow(link); freshAt.delete(link);
+          discardShortFlow(link); discardAdaptiveFlow(link); freshAt.delete(link);
           this.multiHolder.bans += 1;
           this.counters.peerCorrupt += 1;
           this.banned.add(link.pubkey);
@@ -3784,6 +3877,7 @@ class HlsSwarm {
             contributions: [...contributions].map(([connection, bytes]) => ({ connection, bytes })),
             shortRefreshes: [...shortRefreshes].map(([connection, at]) => ({ connection, at })),
             ...(probeSamples?.size ? { probeSamples: [...probeSamples.values()] } : {}),
+            ...(verifiedFlow && { qualificationAdaptiveFlow: verifiedFlow }),
           }, expired ? 'commitment-expired' : 'delivered');
         } else if (command.t === "fail") {
           this.multiHolder.failed += 1;
@@ -3820,6 +3914,12 @@ class HlsSwarm {
         maxHolders: this.options.maxHoldersPerObject, originReserveMs: 0, ...(plan.peerOnly ? { peerOnly: true } : {}),
         ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}),
         ...(boundedAdaptiveWindow && { qualificationAdaptivePeerWindowMs: Math.floor(deadline - plan.loadStartedAt) }),
+        ...(canTrainAdaptiveWindow && { qualificationAdaptivePeerWindowDecision: {
+          policy: adaptiveExtension ? 'measured' : 'bounded',
+          shortMs: Math.floor(shortDeadline - plan.loadStartedAt), normalMs: Math.floor(normalDeadline - plan.loadStartedAt),
+          ...(adaptiveExtension && { sampleAgeMs: adaptiveExtension.sampleAgeMs,
+            shortPieces: adaptiveExtension.shortPieces, normalPieces: adaptiveExtension.normalPieces }),
+        } }),
         ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&
           initialAdaptiveProbePieces !== undefined && { qualificationAdaptiveProbe: true }),
         ...(typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== 'undefined' && RELAYSWARM_PLAYBACK_QUALIFICATION &&

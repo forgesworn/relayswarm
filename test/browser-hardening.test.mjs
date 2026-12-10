@@ -11505,6 +11505,103 @@ test('qualification bounded adaptive probe needs three fresh short objects to re
     }
   });
 
+test('qualification measured peer window needs a fresh accepted long flow from a different demand in the same scope',
+  { timeout: 20_000 }, async t => {
+    enablePlaybackQualification(t);
+    const size = 1_572_864, peerWindowMs = 5000;
+    const selectSegmentKey = synchronousFixtureSegmentKey(t), clock = warmFunctionalClock(t, () => false);
+    const wants = [];
+    let f;
+    class MeasuredWindowPeer extends PhasedFlowChannel {
+      send(data) {
+        const frame = typeof data === 'string' ? JSON.parse(data) : null;
+        if (frame?.t === 'want') {
+          this.flowMs = this.flowMsPerPiece * (frame.p[1] - frame.p[0]);
+          wants.push({ key: frame.k, at: performance.now(), ranges: f.ranges.length });
+        }
+        super.send(data);
+      }
+    }
+    const context = (pathname, sn, cc = 0) => {
+      const url = new URL(pathname, multiContext.url).href;
+      return { ...multiContext, url, frag: { ...multiContext.frag, url, sn, cc, start: 10 + (sn - 1) * 2, duration: 2 } };
+    };
+    try {
+      f = await clock.settle(multiFixture(t, { size, originFallbackMs: peerWindowMs, wholeOriginDelayMs: 30, originDelayMs: 50,
+        traceRequests: 4096, holders: [{ Channel: MeasuredWindowPeer, firstByteMs: 35 }],
+        extraObjects: Array.from({ length: 6 }, (_, i) => ({ pathname: `/media/seg-${i + 2}.ts`, sequence: i + 2,
+          discontinuity: i === 2 ? 1 : 0 })),
+        rangeMetadata: ({ rangeStart, rangeEnd }) => ({ status: 206,
+          headers: new Headers({ 'content-range': `bytes ${rangeStart}-${rangeEnd - 1}/${size}` }) }),
+        swarmOptions: { bufferedMixedRanges: true, maxPeerWaitMs: peerWindowMs, qualificationAdaptiveProbe: true,
+          qualificationAdaptivePeerWindow: 'measured', ticket: 'fixture-owner', admit: (_, ticket) => ticket === 'fixture-ticket' } }));
+      const [holder] = f.channels, [pc] = f.connections;
+      holder.receive(JSON.stringify({ t: 'have', keys: [] }));
+      f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1, buffered: { length: 0 } };
+      selectSegmentKey('/media/seg.ts');
+      sameBytes(await clock.settle(f.load(context('/media/seg.ts', 1))), f.bytes);
+      assert.equal(f.wholeLoads.length, 1);
+      assert.deepEqual(wants, []);
+      assert.equal(f.swarm.metrics().config.qualificationAdaptivePeerWindow, 'measured');
+      pc.connectionState = 'connected';
+      const demand = async (number, flowMs, expectedPolicy) => {
+        const { sequence, pathname, key } = f.objects[number - 2];
+        const target = context(pathname, sequence, sequence === 4 ? 1 : 0);
+        holder.flowMsPerPiece = flowMs;
+        f.hls.media.currentTime = target.frag.start;
+        f.hls.media.buffered = { length: 1, start: () => 0, end: () => target.frag.start + 10 };
+        holder.receive(JSON.stringify({ t: 'have', keys: [key] }));
+        selectSegmentKey(pathname);
+        const wantedBefore = wants.length, creditedBefore = f.swarm.metrics().bytes.peerFirst;
+        const rangeBefore = f.ranges.length, at = performance.now(), traceBefore = f.swarm.trace().rows.length;
+        const pending = beginCountedMultiLoad(f, target);
+        sameBytes(await clock.settle(pending.response), f.bytes);
+        assert.deepEqual([pending.calls.success.length, pending.calls.error.length, pending.calls.abort.length], [1, 0, 0]);
+        const trace = f.swarm.trace();
+        assert.equal(trace.dropped, 0);
+        const load = trace.rows.slice(traceBefore).find(row => row.k === 'load' && row.sn === sequence);
+        const rows = trace.rows.filter(row => row.load === load?.load);
+        const start = rows.find(row => row.k === 'xfer' && row.op === 'start');
+        const decision = start?.qualificationAdaptivePeerWindowDecision;
+        const reply = rows.find(row => row.k === 'request');
+        const firstWant = wants[wantedBefore];
+        const origin = rows.filter(row => row.k === 'origin');
+        const completedOrigin = origin.filter(row => row.outcome === 'payload');
+        const credit = f.swarm.metrics().bytes.peerFirst - creditedBefore;
+        const evidence = JSON.stringify({ number, start, reply, firstWant, origin, credit });
+        assert.equal(decision?.policy, expectedPolicy, evidence);
+        assert.equal(decision.normalMs, peerWindowMs, evidence);
+        assert.equal(start.deadline - load.at, expectedPolicy === 'measured' ? decision.normalMs : decision.shortMs, evidence);
+        assert.equal(start.qualificationAdaptivePeerWindowMs, start.deadline - load.at, evidence);
+        assert.equal(firstWant?.key, key, evidence);
+        assert(firstWant.at < at + decision.shortMs && firstWant.ranges > rangeBefore, evidence);
+        assert(origin[0]?.at - load.at <= 25, evidence);
+        assert(origin.every(row => row.outcome === 'payload' ? row.httpStatus === 206 : row.outcome === 'abort' && !row.bytes), evidence);
+        assert.equal(reply.outcome, 'payload', evidence);
+        assert(reply.at < start.deadline && credit >= f.pieceSize, evidence);
+        assert.equal(reply.elapsedMs - reply.firstByteMs >= 300, flowMs * (reply.range[1] - reply.range[0]) >= 300, evidence);
+        assert.equal(completedOrigin.reduce((sum, row) => sum + row.bytes, credit), size, evidence);
+        assert.equal(f.wholeLoads.length, 1, evidence);
+        if (expectedPolicy === 'measured') {
+          assert(decision.shortPieces >= 2 && decision.normalPieces > decision.shortPieces, evidence);
+          assert(decision.sampleAgeMs >= 0 && decision.sampleAgeMs < 30_000, evidence);
+          assert(reply.at > load.at + decision.shortMs && credit >= reply.receivedBytes, evidence);
+        }
+      };
+      await demand(2, 330, 'bounded'); // One accepted long payload qualifies the link.
+      await demand(2, 120, 'bounded'); // Reloading that object cannot use its own evidence.
+      await demand(3, 330, 'measured');
+      await demand(4, 120, 'bounded'); // Another signed discontinuity cannot borrow the sample.
+      await demand(5, 330, 'bounded'); // A successful new bounded flow establishes current evidence.
+      assert.equal(f.swarm.updateTicket('new-fixture-owner'), true);
+      await demand(6, 330, 'bounded'); // Even the same peer no longer matches the captured authority.
+      await clock.advance(30_010);
+      await demand(7, 120, 'bounded');
+    } finally {
+      try { if (f) await clock.settle(f.close()); } finally { clock.restore(); }
+    }
+  });
+
 test('functional clock: an idle ten-second logical advance does not depend on native timer granularity', async t => {
   let awaiting = false;
   const realNow = performance.now.bind(performance); // captured before the clock mocks it

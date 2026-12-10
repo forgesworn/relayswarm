@@ -138,10 +138,10 @@ assert.ok(!peerRepairTrial || (["control", "refuse"].includes(peerRepair) && ada
   "An adaptive peer repair trial requires one calibrated bounded RelaySwarm room and control or refuse.");
 assert.ok(!adaptiveDelivery || (equalPeerEgress && (singleAdaptiveOriginTrial || peerRepairTrial || repeats === 2) && !startupDiagnostics),
   "Adaptive packager delivery requires two calibrated engine pairs outside single-room trials.");
-assert.ok(!sustainedAdaptive || (repeats === 2 && frameDropDiagnostics && ["off", "bounded"].includes(measuredAdaptiveProbe)),
-  "Sustained adaptive delivery requires two engine pairs with frame-drop diagnostics and the off or bounded setting.");
-assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on", "bounded"].includes(measuredAdaptiveProbe),
-  "An adaptive measured probe setting requires the calibrated adaptive delivery comparison.");
+assert.ok(!sustainedAdaptive || (repeats === 2 && frameDropDiagnostics && ["off", "bounded", "measured"].includes(measuredAdaptiveProbe)),
+  "Sustained adaptive delivery requires two engine pairs with frame-drop diagnostics and the off, bounded or measured setting.");
+assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on", "bounded", "measured"].includes(measuredAdaptiveProbe),
+  "An adaptive measured probe setting requires off, on, bounded or measured in the calibrated adaptive delivery comparison.");
 const liveBaselineSeconds = 8;
 const engineDelaySeconds = adaptiveDelivery ? 0 : 3;
 const comparisonEngines = singleAdaptiveOriginTrial ? ["origin"] : peerRepairTrial ? ["relayswarm"] :
@@ -490,6 +490,10 @@ async function observeSoftwareDecoderThreads(browser, expected) {
   }
 }
 
+function adaptiveProbeForViewer(role, mode) {
+  return role === "audience" && mode !== "origin-only" ? measuredAdaptiveProbe : "off";
+}
+
 async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, { warmAhead, originMediaPacing, comparison }, fixture) {
   const { role, live } = viewer;
   viewer.context = await browser.newContext({ viewport: VIEWPORT });
@@ -582,7 +586,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
   if (live) url.searchParams.set("qualificationLiveSync", String(live.targetSeconds));
   if (measuredAdaptiveProbe !== undefined) {
-    url.searchParams.set("qualificationAdaptiveProbe", role === "audience" && mode !== "origin-only" ? measuredAdaptiveProbe : "off");
+    url.searchParams.set("qualificationAdaptiveProbe", adaptiveProbeForViewer(role, mode));
     url.searchParams.set("trace", "8192");
   }
   await page.goto(url.href);
@@ -633,8 +637,8 @@ async function captureViewer(viewer) {
       heldBytes: metrics?.bytes.held ?? null, steadyPeerWindow: current?.steadyPeerWindow === true,
       steadyCounters: metrics?.steadyPeerWindow ?? null, core: metrics?.core.state ?? null,
       eligibilityCounters: metrics?.peerEligibilityDiagnostics.counters ?? null,
-      ...(traceAdaptiveProbe && { adaptiveProbeConfigured: metrics?.config.qualificationAdaptiveProbe ?? null,
-        adaptivePeerWindowConfigured: metrics?.config.qualificationAdaptivePeerWindow ?? null,
+      ...(traceAdaptiveProbe && { adaptiveProbeConfigured: metrics?.config?.qualificationAdaptiveProbe ?? null,
+        adaptivePeerWindowConfigured: metrics?.config?.qualificationAdaptivePeerWindow ?? null,
         ...(metrics?.mode === "peer-first" && { swarmTrace: current?.trace ?? null }) }),
       ...(window.playbackQualificationRepairWitness && { peerRepairWitness: window.playbackQualificationRepairWitness() }),
       peerTimeline: metrics?.mode === "peer-first" ? {
@@ -695,6 +699,12 @@ function validateViewer(result, mode, warmAhead, live, engine) {
   if (values.headed) assert.ok(hasUsableVideoVisibility(result.visibility), result.role + " did not keep the video fully in the viewport at both visibility samples");
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
+  if (measuredAdaptiveProbe !== undefined) {
+    const probe = adaptiveProbeForViewer(result.role, mode);
+    assert.equal(result.adaptiveProbeConfigured, probe !== "off", result.role + " adaptive probe setting did not match");
+    assert.equal(result.adaptivePeerWindowConfigured, probe === "measured" ? "measured" : probe === "bounded",
+      result.role + " adaptive peer window did not match");
+  }
   assert.equal(result.warmAheadEnabled, peer && warmAhead, result.role + " warm-ahead mode did not match");
   assert.equal(result.steadyPeerWindow, mode === "peer-first-steady-on", result.role + " steady mode did not match");
   if (!peer) {
