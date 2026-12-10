@@ -177,6 +177,51 @@ test("a refused durable write keeps the last accepted report visible and on disk
   assert.deepEqual(controls.summary().totals, updated.values);
 });
 
+test("a refused durable policy write keeps the last accepted policy visible and on disk", { skip: process.platform === "win32" }, async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "relayswarm-policy-write-failure-")));
+  const statePath = join(directory, "operator.json");
+  const options = { statePath, token: "durable-test-operator-token-32-characters" };
+  let controls = createOperatorControls(options);
+  t.after(async () => {
+    try { await controls.close().catch(() => {}); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  async function send(method, path, input) {
+    const request = Readable.from(input ? [Buffer.from(JSON.stringify(input))] : []);
+    const base = "https://demo.example";
+    const headers = path.startsWith("/operator/") ? { authorization: `Bearer ${options.token}` } : {};
+    if (input) Object.assign(headers, { origin: base, "content-type": "application/json" });
+    Object.assign(request, { method, headers });
+    let status, body;
+    await controls.handle(request, { writeHead(code) { status = code; return this; }, end(bytes) { body = JSON.parse(bytes); } }, path, base, {});
+    return { status, body };
+  }
+  const accepted = await send("POST", "/operator/policy", { mode: "off" });
+  assert.deepEqual(accepted, { status: 200, body: { v: 1, mode: "off", revision: 1, telemetry: false } });
+  const committed = await readFile(statePath, "utf8"), next = { mode: "peer-first" };
+  const refused = { status: 500, body: { error: "Operator unavailable." } };
+  await chmod(statePath, 0o400);
+  try {
+    assert.deepEqual(await send("POST", "/operator/policy", next), refused);
+    assert.equal(await readFile(statePath, "utf8"), committed);
+    assert.deepEqual(await send("GET", "/delivery-policy.json"), accepted);
+    const status = await send("GET", "/operator/status");
+    assert.equal(status.status, 200);
+    assert.deepEqual(status.body.policy, accepted.body);
+  } finally {
+    await chmod(statePath, 0o600);
+  }
+
+  assert.deepEqual(await send("POST", "/operator/policy", next), refused);
+  assert.equal(await readFile(statePath, "utf8"), committed);
+  await assert.rejects(controls.close(), /Unsafe durable state file/u);
+  controls = createOperatorControls(options);
+  assert.deepEqual(await send("GET", "/delivery-policy.json"), accepted);
+  const updated = { ...accepted.body, ...next, revision: accepted.body.revision + 1 };
+  assert.deepEqual(await send("POST", "/operator/policy", next), { status: 200, body: updated });
+  assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), { ...JSON.parse(committed), ...updated });
+});
+
 test("durable policy revisions include startup reporting changes and same-config restarts are stable", { skip: process.platform === "win32" }, async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "relayswarm-policy-revision-"))), statePath = join(directory, "operator.json");
   let controls;

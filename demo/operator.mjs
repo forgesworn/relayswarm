@@ -76,20 +76,22 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
     reports = saved.reports.filter((entry) => restoredAt - entry.at < reportTtlMs);
     // Only a reporting setting change alters the public policy revision.
     const telemetryChanged = saved.telemetry !== Boolean(telemetry);
-    if (telemetryChanged) advanceRevision();
+    if (telemetryChanged) revision = nextRevision(revision);
     // Remove reports that expired while the collector was stopped before
     // publishing readiness, without relying on background writes.
     if (telemetryChanged || reports.length < saved.reports.length) await persist();
   })();
   readyPromise.catch(() => { clearInterval(retentionTimer); lease?.close(); });
-  async function persist(nextReports = reports) { if (store) await store.write({ v: 1, mode, revision, telemetry: Boolean(telemetry), origin, reports: nextReports }); }
+  async function persist(draft = { mode, revision, reports }) {
+    if (store) await store.write({ v: 1, mode: draft.mode, revision: draft.revision, telemetry: Boolean(telemetry), origin, reports: draft.reports });
+  }
   function pruneReports(draft) {
     const at = now();
     draft.reports = draft.reports.filter((entry) => at - entry.at < reportTtlMs);
   }
-  function advanceRevision() {
-    if (revision === Number.MAX_SAFE_INTEGER) throw fail("Policy revision exhausted.", 503);
-    revision++;
+  function nextRevision(current) {
+    if (current === Number.MAX_SAFE_INTEGER) throw fail("Policy revision exhausted.", 503);
+    return current + 1;
   }
   function mutate(operation, { shutdown = false } = {}) {
     if (stopping && !shutdown) return Promise.reject(fail("Operator controls are closing.", 503));
@@ -99,18 +101,18 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
       try {
         await readyPromise;
         if (persistenceFailure) throw persistenceFailure;
-        const draft = { reports };
+        const draft = { mode, revision, reports };
         const result = operation(draft);
-        try { await persist(draft.reports); }
+        try { await persist(draft); }
         catch (error) { persistenceFailure = error; throw error; }
-        // Readers see the accepted report snapshot while the write is pending.
-        reports = draft.reports;
+        // Readers see the last accepted snapshot while the write is pending.
+        ({ mode, revision, reports } = draft);
         return result;
       } finally { pendingMutations--; }
     });
     mutations = pending.catch(() => {}); return pending;
   }
-  function policy() { return { v: 1, mode, revision, telemetry: Boolean(telemetry) }; }
+  function policy(state = { mode, revision }) { return { v: 1, mode: state.mode, revision: state.revision, telemetry: Boolean(telemetry) }; }
   function authenticate(request, base) {
     if (!credential) throw fail("Operator controls are not configured.", 503);
     if (request.headers["sec-fetch-site"] && !["same-origin", "none"].includes(request.headers["sec-fetch-site"])) throw fail("Cross-site request refused.", 403);
@@ -150,7 +152,11 @@ export function createOperatorControls({ token, telemetry = false, reportCapacit
       if (path === "/operator/policy") {
         const input = await json(request);
         if (Object.keys(input).length !== 1 || !Object.hasOwn(input, "mode") || ![null, "off", "shadow", "peer-first"].includes(input.mode)) throw fail("Supply only mode: null, off, shadow or peer-first.", 400);
-        result = await mutate(() => { advanceRevision(); mode = input.mode; return policy(); });
+        result = await mutate((draft) => {
+          draft.revision = nextRevision(draft.revision);
+          draft.mode = input.mode;
+          return policy(draft);
+        });
       }
       if (path === "/operator/admission") {
         if (!admission) throw fail("Admission is unavailable.", 503);
