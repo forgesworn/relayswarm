@@ -19,9 +19,11 @@ async function fixture(t) {
 
 test("private state retains author, authorisation and swarm across restarts", posixState, async (t) => {
   const options = await fixture(t);
+  await assert.rejects(loadPublisherState(options.path, { ...options, requireExisting: true }), /Cannot safely load publisher state/u);
+  await assert.rejects(stat(options.path), { code: "ENOENT" });
   const state = await loadPublisherState(options.path, options);
   assert.equal((await stat(options.path)).mode & 0o777, 0o600);
-  const restored = await loadPublisherState(options.path, { ...options, now: () => Date.now() + 86400000 });
+  const restored = await loadPublisherState(options.path, { ...options, requireExisting: true, now: () => Date.now() + 86400000 });
   assert.deepEqual(restored.secretKey, state.secretKey);
   assert.equal(restored.streamEvent.id, state.streamEvent.id);
   assert.equal(restored.swarmId, state.swarmId);

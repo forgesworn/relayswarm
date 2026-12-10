@@ -120,6 +120,35 @@ Use a dedicated canonical state directory owned by the launching user, preferabl
 
 Only one pipeline may use a media directory. `/state/media/.broadcast-lock` in the container, or `STATE_DIR/media/.broadcast-lock` natively, is acquired exclusively. Orderly close removes it. An unclean exit may leave it and the next start fails closed. Stop all possible users of that volume/directory and establish exclusive ownership before manual stale-lock removal; never infer safety from a PID in a different namespace or delete locks automatically. See [operations](OPERATIONS.md#restart-and-recovery).
 
+## Native Sapflow source
+
+This experimental option is available from the source checkout. For one
+already-encoded H.264/AAC rendition, run Sapflow with
+`SAPFLOW_HLS_MODE=whole` and bind its HTTP listener to loopback. Publish the
+event through Sapflow’s authenticated RTMP or SRT input. Start RelaySwarm
+with the corresponding event URL and dedicated state directory.
+
+```sh
+npm run broadcast -- \
+  --sapflow-origin http://127.0.0.1:8888/live/event-pilot/ \
+  --state-dir artifacts/broadcast-sapflow
+```
+
+RelaySwarm copies complete fMP4 objects before it publishes the playlist.
+Its ordinary publisher handles range requests and signs media commitments
+against the local playlist. The last complete publication stays available
+during an upstream outage. After a restart with the same event and verified
+publisher state, the broadcaster can reopen that snapshot with the same
+publisher identity and media sequence. The signed stream advertisement stays
+`ended` until a new complete segment is published. It returns to `ended`
+after six target durations without an advance, at the next one-second check.
+Operator status shows the source state, last publication time and cache use.
+
+The Sapflow event URL requires an explicit HTTP port on `127.0.0.1` or
+`[::1]`. RelaySwarm caps a source snapshot at 512 MiB and its cache at
+1 GiB and 1,024 files. Use the FFmpeg workflow for local rendition encoding
+or RTMPS forwarding.
+
 ## Optional RTMPS forwarding
 
 Create a private, owner-controlled directory outside the checkout. In it, use a private editor to write one line containing the complete RTMPS ingest URL to a regular, single-link file owned by the launching user, mode **0600**. Keep the parent mode **0700** and use its canonical path. Start with:

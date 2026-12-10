@@ -92,7 +92,7 @@ export function httpRange(header, size) {
 }
 
 export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host = "127.0.0.1", port = 0, publicUrl, tlsKey, tlsCert, relays = [], iceServers, iceTransportPolicy = "all",
-  publisherState, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen, hasFreshPublication,
+  publisherState, requireExistingPublisherState = false, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen, hasFreshPublication,
   admissionOptions, accountBudget, turnCredentials, policySessionSnapshot = true, blockingPlaylistReload = true, mediaCapabilities = { parts: false }, allowEncryptedMedia = false, pieceCommitments = false, commitmentSecretKey, delegation, revokedDelegationIds = [], delegationRevocations = [], playbackQualification = false, qualificationTrackerOrigin } = {}) {
   if (!["all", "relay"].includes(iceTransportPolicy)) throw new Error("Invalid ICE transport policy; use all or relay.");
   // Programmatic compatibility option; there is no viewer control or CLI flag.
@@ -105,6 +105,7 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   }
   if (beforeListen !== undefined && typeof beforeListen !== "function") throw new Error("beforeListen must be a function.");
   if (hasFreshPublication !== undefined && typeof hasFreshPublication !== "function") throw new Error("hasFreshPublication must be a function.");
+  if (typeof requireExistingPublisherState !== "boolean") throw new Error("Invalid publisher state recovery policy.");
   if (qualificationTrackerOrigin !== undefined && (playbackQualification !== true || host !== "127.0.0.1" || publicUrl || tlsKey ||
       typeof qualificationTrackerOrigin !== "string" || !/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(qualificationTrackerOrigin))) {
     throw new Error("Qualification tracker must be a loopback WebSocket origin on the HTTP playback fixture.");
@@ -117,7 +118,8 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   if (relays.length > 8 || relays.some((value) => { try { const url = new URL(value); return url.protocol !== "wss:" || Boolean(url.username || url.password); } catch { return true; } })) throw new Error("External relays must be 1-8 credential-free wss URLs.");
   if (operatorToken && operatorTokenFile) throw new Error("Supply only one operator token source.");
   const token = operatorTokenFile ? await readOperatorTokenFile(operatorTokenFile) : operatorToken;
-  const state = publisherState ? await loadPublisherState(publisherState, { manifest }) : {};
+  const state = publisherState || requireExistingPublisherState
+    ? await loadPublisherState(publisherState, { manifest, requireExisting: requireExistingPublisherState }) : {};
   const publisher = await createHlsPublisher({ mediaDir, manifest, ...state, allowEncryptedMedia, pieceCommitments, commitmentSecretKey, delegation, revokedDelegationIds, delegationRevocations, retainLiveMedia: true });
   const playlistReload = createBlockingPlaylistReload({ publisher, enabled: blockingPlaylistReload });
   const hlsWorkerUrl = new URL(import.meta.resolve("hls.js/dist/hls.worker.js"));

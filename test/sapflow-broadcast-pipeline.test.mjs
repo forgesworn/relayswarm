@@ -1,0 +1,290 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { verifyEvent } from "nostr-tools/pure";
+import { createBroadcastRetainedFiles } from "../src/broadcast-retained-files.mjs";
+import { startSapflowBroadcastPipeline } from "../src/sapflow-broadcast-pipeline.mjs";
+import { validateSapflowOrigin, parseSapflowMedia } from "../src/sapflow-hls.mjs";
+
+const firstPrefix = "aaaaaaaaaaaa", secondPrefix = "bbbbbbbbbbbb";
+const sourcePath = "/live/event-pilot/";
+const master = '#EXTM3U\n#EXT-X-VERSION:10\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH=2600000,CODECS="avc1.4d401f,mp4a.40.2",RESOLUTION=1280x720\nstream.m3u8\n';
+const media = (prefix, sequence, extra, { firstDiscontinuity = false } = {}) =>
+  `#EXTM3U\n#EXT-X-VERSION:10\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${sequence}\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n` +
+  `#EXT-X-MAP:URI="${prefix}_init.mp4"\n` + (firstDiscontinuity ? "#EXT-X-DISCONTINUITY\n" : "") +
+  `#EXTINF:2.00000,\n${prefix}_seg${sequence}.mp4\n` + (extra ? `#EXTINF:2.00000,\n${prefix}_seg${sequence + 1}.mp4\n` : "");
+
+async function until(predicate, message) {
+  const deadline = performance.now() + 3000;
+  while (performance.now() < deadline) {
+    const result = await predicate();
+    if (result) return result;
+    await pause(20);
+  }
+  assert.fail(message);
+}
+
+test("Sapflow publication holds a complete snapshot across a partial refresh and rebases a new presentation after restarting", { timeout: 15_000 }, async (t) => {
+  const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-source-"));
+  const requests = new Map();
+  let source, missing = null, pipeline;
+  const origin = createServer((req, res) => {
+    assert.ok(req.url.startsWith(sourcePath));
+    const name = req.url.slice(sourcePath.length);
+    requests.set(name, (requests.get(name) ?? 0) + 1);
+    if (!source || name === missing) { res.writeHead(404).end(); return; }
+    if (name === "index.m3u8") res.end(master);
+    else if (name === "stream.m3u8") res.end(source);
+    else { assert.match(name, /^(?:a{12}|b{12})_(?:init|seg\d+)\.mp4$/u); res.end(name); }
+  });
+  t.after(async () => {
+    try { await pipeline?.close(); }
+    finally {
+      origin.closeAllConnections();
+      if (origin.listening) await new Promise(done => origin.close(done));
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+  origin.listen(0, "127.0.0.1");
+  await once(origin, "listening");
+  let publicationTime = 1000;
+  const options = { origin: `http://127.0.0.1:${origin.address().port}${sourcePath}`, mediaDir,
+    publicationIntervalMs: 30, publicationNow: () => publicationTime };
+  const localMedia = () => readFile(join(mediaDir, "stream.m3u8"), "utf8");
+  pipeline = await startSapflowBroadcastPipeline(options);
+  assert.equal(pipeline.hasFreshPublication(), false);
+  await assert.rejects(pipeline.ready({ timeoutMs: 70 }), /startup deadline/u);
+  await assert.rejects(startSapflowBroadcastPipeline(options), /exclusive lease/u);
+
+  source = media(firstPrefix, 7, false).replace("#EXT-X-MEDIA-SEQUENCE:7", "#EXT-X-MEDIA-SEQUENCE:6")
+    .replace("#EXTINF:2.00000,", "#EXT-X-GAP\n#EXTINF:2.00000,\ngap.mp4\n#EXTINF:2.00000,");
+  await pipeline.ready({ timeoutMs: 2000 });
+  assert.equal(pipeline.hasFreshPublication(), true);
+  const original = await localMedia();
+  assert.match(original, /#EXT-X-MEDIA-SEQUENCE:7\b/u);
+  assert.doesNotMatch(original, /gap\.mp4/u);
+  assert.equal(requests.has("gap.mp4"), false);
+  assert.equal(await readFile(join(mediaDir, `${firstPrefix}_seg7.mp4`), "utf8"), `${firstPrefix}_seg7.mp4`);
+  publicationTime += 11_999;
+  assert.equal(pipeline.hasFreshPublication(), true);
+  publicationTime++;
+  assert.equal(pipeline.hasFreshPublication(), false);
+
+  source = media(firstPrefix, 7, true).replace("seg7.mp4", "seg42.mp4");
+  await until(() => pipeline.metrics().hls.state === "publication-error", "did not reject the changed segment context");
+  assert.equal(await localMedia(), original);
+  assert.equal(requests.has(`${firstPrefix}_seg42.mp4`), false);
+
+  missing = `${firstPrefix}_seg8.mp4`;
+  source = media(firstPrefix, 7, true);
+  await until(() => pipeline.metrics().hls.state === "upstream-unavailable", "did not observe the incomplete candidate");
+  assert.equal(await localMedia(), original);
+  missing = null;
+  const advanced = await until(async () => {
+    const text = await localMedia();
+    return pipeline.hasFreshPublication() && text.includes(`${firstPrefix}_seg8.mp4`) && text;
+  }, "did not publish the completed candidate");
+  assert.equal(requests.get(`${firstPrefix}_seg7.mp4`), 1);
+  await pipeline.close();
+  assert.equal(pipeline.hasFreshPublication(), false);
+
+  source = null;
+  pipeline = await startSapflowBroadcastPipeline(options);
+  await assert.rejects(pipeline.ready({ timeoutMs: 70 }), /startup deadline/u);
+  assert.equal(await localMedia(), advanced);
+  source = media(secondPrefix, 7, true, { firstDiscontinuity: true });
+  await pipeline.ready({ timeoutMs: 2000 });
+  assert.equal(pipeline.hasFreshPublication(), true);
+  const recovered = await localMedia();
+  const publicMedia = parseSapflowMedia(recovered.replace(/^# relayswarm-sapflow:[^\n]+\n/mu, ""));
+  assert.deepEqual([publicMedia.firstSequence, publicMedia.lastSequence, publicMedia.lastDiscontinuity], [9, 10, 1]);
+  assert.equal(await readFile(join(mediaDir, `${firstPrefix}_seg8.mp4`), "utf8"), `${firstPrefix}_seg8.mp4`);
+  await pipeline.close();
+  pipeline = await startSapflowBroadcastPipeline(options);
+  await pipeline.ready({ timeoutMs: 2000, allowHeldPublication: true });
+  await assert.rejects(pipeline.ready({ timeoutMs: 70 }), /startup deadline/u);
+  assert.equal(pipeline.hasFreshPublication(), false);
+  assert.equal(await localMedia(), recovered);
+  assert.equal(pipeline.metrics().publications, 0);
+  assert.equal(requests.get(`${secondPrefix}_seg7.mp4`), 1);
+});
+
+test("Sapflow origin validation rejects alternate endpoints and credentials", () => {
+  assert.equal(validateSapflowOrigin("http://[::1]:8888/live/event-pilot").pathname, sourcePath);
+  for (const origin of ["http://127.1:8888/live/event-pilot", "http://127.0.0.1/live/event-pilot",
+    "http://name:secret@127.0.0.1:8888/live/event-pilot", "http://127.0.0.1:8888/live/event-pilot/?a=b",
+    "http://127.0.0.1:8888/live/event-pilot/../event-other", "https://127.0.0.1:8888/live/event-pilot"]) {
+    assert.throws(() => validateSapflowOrigin(origin), /loopback/u);
+  }
+});
+
+test("broadcaster reopens the last complete Sapflow presentation while its source is down", { timeout: 20_000 }, async (t) => {
+  const state = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-cli-recovery-"));
+  const cli = fileURLToPath(new URL("../scripts/broadcast.mjs", import.meta.url));
+  const previousFile = `${firstPrefix}_seg7.mp4`;
+  let source = media(firstPrefix, 7, false), current;
+  const origin = createServer((req, res) => {
+    if (!source || !req.url.startsWith(sourcePath)) { res.writeHead(404).end(); return; }
+    const name = req.url.slice(sourcePath.length);
+    res.end(name === "index.m3u8" ? master : name === "stream.m3u8" ? source : name);
+  });
+  t.after(async () => {
+    try { await current?.close(); }
+    finally {
+      origin.closeAllConnections();
+      if (origin.listening) await new Promise(done => origin.close(done));
+      await rm(state, { recursive: true, force: true });
+    }
+  });
+  origin.listen(0, "127.0.0.1");
+  await once(origin, "listening");
+
+  async function start(port = "0") {
+    const child = spawn(process.execPath, [cli, "--state-dir", state, "--port", port, "--sapflow-origin",
+      `http://127.0.0.1:${origin.address().port}${sourcePath}`], { stdio: ["ignore", "pipe", "inherit"] });
+    const exit = once(child, "exit");
+    let output = "";
+    child.stdout.on("data", bytes => { output += bytes; });
+    current = { async close() { child.kill("SIGTERM"); assert.deepEqual(await exit, [0, null]); } };
+    return until(() => {
+      assert.equal(child.exitCode, null, "Sapflow broadcaster quit before opening the player");
+      return output.match(/RelaySwarm broadcaster player: (\S+)/u)?.[1];
+    }, "the Sapflow broadcaster did not open the player");
+  }
+
+  const initial = await start();
+  const token = (await readFile(join(state, "operator-token"), "utf8")).trim();
+  const signedStatus = async base => {
+    const event = await (await fetch(`${base}/stream.json`)).json();
+    const { streamEvent } = await (await fetch(`${base}/session.json`)).json();
+    assert.equal(event.pubkey, streamEvent.pubkey);
+    assert.equal(verifyEvent(event), true);
+    return event.tags.find(([name]) => name === "status")?.[1];
+  };
+  const playback = async base => {
+    const session = await (await fetch(`${base}/session.json`)).json();
+    const playlist = await (await fetch(`${base}/media/stream.m3u8`)).text();
+    const response = await fetch(`${base}/media/${previousFile}`, { headers: { range: "bytes=0-3" } });
+    assert.equal(response.status, 206);
+    return { swarmId: session.swarmId, streamId: session.streamEvent.id, playlist, bytes: await response.text() };
+  };
+  const before = await playback(initial);
+  assert.equal(before.bytes, "aaaa");
+  assert.equal(await signedStatus(initial), "live");
+  await current.close();
+  current = null;
+  source = null;
+
+  const reopened = await start(new URL(initial).port);
+  assert.equal(reopened, initial);
+  assert.deepEqual(await playback(reopened), before);
+  assert.equal(await signedStatus(reopened), "ended");
+  const status = await until(async () => {
+    const value = await (await fetch(`${reopened}/operator/status`, { headers: { authorization: `Bearer ${token}` } })).json();
+    return value.broadcast.hls.state === "upstream-unavailable" && value;
+  }, "the reopened Sapflow player did not observe the unavailable source");
+  assert.equal(status.broadcast.publications, 0);
+  assert.ok(Number.isFinite(Date.parse(status.broadcast.lastPublishedAt)));
+  source = media(firstPrefix, 7, false);
+  await until(async () => {
+    const value = await (await fetch(`${reopened}/operator/status`, { headers: { authorization: `Bearer ${token}` } })).json();
+    return value.broadcast.hls.state === "holding-publication";
+  }, "the reopened Sapflow player did not observe the unchanged source");
+  assert.equal(await signedStatus(reopened), "ended");
+  source = media(secondPrefix, 7, false);
+  await until(async () => (await (await fetch(`${reopened}/media/stream.m3u8`)).text()).includes(`${secondPrefix}_seg7.mp4`),
+    "the reopened Sapflow player did not publish the returning source");
+  await until(async () => await signedStatus(reopened) === "live", "the advancing Sapflow publication did not advertise live");
+});
+
+test("Sapflow retains a slid segment and init map across restart and cache pressure", { timeout: 15_000 }, async (t) => {
+  const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-retention-"));
+  const localMedia = () => readFile(join(mediaDir, "stream.m3u8"), "utf8");
+  const checkpointPath = join(mediaDir, ".sapflow-retained-files.json");
+  const checkpoint = () => readFile(checkpointPath, "utf8");
+  const prefix = firstPrefix;
+  const oldSegment = `${prefix}_seg7.mp4`, oldMap = `${prefix}_init.mp4`, newMap = `${prefix}_init2.mp4`;
+  const object = seq => `#EXTINF:2.00000,\n${prefix}_seg${seq}.mp4\n`;
+  const rolled = media(prefix, 8, true).replace(oldMap, newMap).replace("DISCONTINUITY-SEQUENCE:0", "DISCONTINUITY-SEQUENCE:1");
+  let source = media(prefix, 7, false) + `#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="${newMap}"\n` + object(8);
+  const origin = createServer((req, res) => {
+    const name = req.url.slice(sourcePath.length);
+    if (name === "index.m3u8") res.end(master);
+    else if (name === "stream.m3u8") res.end(source);
+    else res.end(name);
+  });
+  let pipeline;
+  t.after(async () => {
+    try { await pipeline?.close(); }
+    finally {
+      origin.closeAllConnections();
+      if (origin.listening) await new Promise(done => origin.close(done));
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+  origin.listen(0, "127.0.0.1");
+  await once(origin, "listening");
+  const options = { origin: `http://127.0.0.1:${origin.address().port}${sourcePath}`, mediaDir, publicationIntervalMs: 30 };
+  const monotonicNow = performance.now.bind(performance);
+  let elapsedMs = 0;
+  t.mock.method(performance, "now", () => monotonicNow() + elapsedMs);
+  pipeline = await startSapflowBroadcastPipeline(options);
+  await pipeline.ready({ timeoutMs: 2000 });
+  source = rolled;
+  const stable = await until(async () => {
+    const text = await localMedia();
+    return text.includes("#EXT-X-MEDIA-SEQUENCE:8\n") && text;
+  }, "did not rotate the cached playlist");
+  await pipeline.close();
+
+  const actual = new Map(JSON.parse(await checkpoint()).files);
+  assert.equal(actual.get(oldSegment), 6000);
+  assert.equal(actual.get(oldMap), 6000);
+  assert.equal(actual.get(newMap), 6000);
+  for (const name of [oldSegment, oldMap]) {
+    assert.equal(await readFile(join(mediaDir, name), "utf8"), name);
+    await utimes(join(mediaDir, name), 10, 10);
+  }
+
+  // Model earlier unexpired publications with tiny named assets. Fill the real
+  // file-count cap without allocating the byte cap or changing runtime limits.
+  const maxEntries = 1024;
+  const full = await createBroadcastRetainedFiles({
+    load: checkpoint,
+    save: value => writeFile(checkpointPath, value),
+    isAssetName: name => /^(?:[a-f0-9]{12})_(?:init\d*|seg\d+)\.mp4$/u.test(name),
+    maxEntries,
+  });
+  const filler = new Map();
+  for (let i = 0; i < maxEntries - actual.size; i++) filler.set(`${prefix}_seg${1000 + i}.mp4`, 6000);
+  const names = [...filler.keys()];
+  for (let i = 0; i < names.length; i += 16) {
+    await Promise.all(names.slice(i, i + 16).map(name => writeFile(join(mediaDir, name), "x", { mode: 0o600 })));
+  }
+  await full.beforePublish(filler);
+
+  elapsedMs += 10_000;
+  pipeline = await startSapflowBroadcastPipeline(options);
+  await pipeline.ready({ timeoutMs: 2000, allowHeldPublication: true });
+  assert.equal(pipeline.metrics().cachedAssets, maxEntries);
+  source = rolled + object(10) + object(11);
+  await until(() => pipeline.metrics().hls.state === "publication-error", "did not hold publication at the file cap");
+  assert.equal(await localMedia(), stable);
+  assert.equal(pipeline.metrics().publications, 0);
+  for (const name of [oldSegment, oldMap]) assert.equal(await readFile(join(mediaDir, name), "utf8"), name);
+
+  elapsedMs += 7000;
+  await until(() => pipeline.metrics().publications === 1, "did not resume publication after grace");
+  assert.ok((await localMedia()).includes(`${prefix}_seg11.mp4`));
+  for (const name of [oldSegment, oldMap]) await assert.rejects(readFile(join(mediaDir, name)), { code: "ENOENT" });
+  for (const name of [newMap, `${prefix}_seg8.mp4`, `${prefix}_seg11.mp4`]) {
+    assert.equal(await readFile(join(mediaDir, name), "utf8"), name);
+  }
+});

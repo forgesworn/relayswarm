@@ -76,8 +76,9 @@ function decodeState(text, manifestPath, requestedSwarmId) {
 /** Opt-in private publisher identity. The parent directory must already exist,
  * belong to the current user and disallow writes by other users. Secrets are
  * never included in errors; malformed existing state is never overwritten.
+ * Set requireExisting for recovery that must preserve a prior identity.
  * Requires POSIX file permissions; Windows ACL support is not implemented. */
-export async function loadPublisherState(path, { manifest = "master.m3u8", swarmId, now = Date.now } = {}) {
+export async function loadPublisherState(path, { manifest = "master.m3u8", swarmId, now = Date.now, requireExisting = false } = {}) {
   if (process.platform === "win32") throw Object.assign(new Error("Persistent publisher state requires POSIX file permissions; Windows ACL support is not implemented."), { code: "ERR_PUBLISHER_STATE_UNSUPPORTED_PLATFORM" });
   if (typeof path !== "string" || !path) throw new Error("A publisher state path is required.");
   const manifestPath = publisherManifestPath(manifest);
@@ -119,7 +120,7 @@ export async function loadPublisherState(path, { manifest = "master.m3u8", swarm
     }
   }
   try { return await read(); } catch (error) {
-    if (error.code !== "ENOENT") throw new Error("Cannot safely load publisher state.", { cause: error });
+    if (requireExisting || error.code !== "ENOENT") throw new Error("Cannot safely load publisher state.", { cause: error });
   }
   const secretKey = generateSecretKey();
   const streamEvent = publisherStreamEvent(secretKey, manifestPath, now);

@@ -7,6 +7,8 @@ import { mkdir, open, realpath, lstat } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBroadcastPipeline } from "../src/broadcast-pipeline.mjs";
+import { startSapflowBroadcastPipeline } from "../src/sapflow-broadcast-pipeline.mjs";
+import { validateSapflowOrigin } from "../src/sapflow-hls.mjs";
 import { startDemoServer } from "../demo/server.mjs";
 import { startBroadcastWaitingServer } from "../demo/broadcast-waiting.mjs";
 import { readIceConfigFile } from "../src/ice-config.mjs";
@@ -37,16 +39,32 @@ async function privateFile(path, create) {
 
 async function main() {
   const { values } = parseArgs({ options: {
-    input: { type: "string", default: "rtsp://127.0.0.1:8554/live" }, "state-dir": { type: "string", default: "artifacts/broadcast" }, ffmpeg: { type: "string", default: "ffmpeg" },
-    mediamtx: { type: "string" }, "router-config": { type: "string", default: fileURLToPath(new URL("../broadcast/mediamtx.yml", import.meta.url)) },
+    input: { type: "string" }, "state-dir": { type: "string", default: "artifacts/broadcast" }, ffmpeg: { type: "string" },
+    mediamtx: { type: "string" }, "router-config": { type: "string" }, "sapflow-origin": { type: "string" },
     "youtube-url-file": { type: "string" }, "public-url": { type: "string" }, host: { type: "string", default: "127.0.0.1" }, port: { type: "string", default: "8787" },
     "admission-per-address-tickets": { type: "string", default: "12" },
     "admission-per-address-requests": { type: "string", default: "600" },
     "tls-key": { type: "string" }, "tls-cert": { type: "string" }, relay: { type: "string", multiple: true }, stun: { type: "string", multiple: true }, "ice-config": { type: "string" }, "ice-transport-policy": { type: "string", default: "all" }, "turn-credentials-url": { type: "string" }, "turn-url-projection": { type: "string", default: "issued" }, "account-budget": { type: "boolean", default: false }, telemetry: { type: "boolean", default: false }, help: { type: "boolean" },
   } });
   if (values.help) {
-    console.log("npm run broadcast -- [--mediamtx PATH] [--input rtsp://127.0.0.1:8554/live] [--state-dir DIR] [--youtube-url-file FILE] [--public-url https://trial.example] [--host 127.0.0.1] [--port 8787] [--tls-key FILE --tls-cert FILE] [--relay wss://relay.example] [--stun stun:stun.example:3478 | --ice-config FILE | --turn-credentials-url https://issuer.example/turn] [--ice-transport-policy all|relay] [--turn-url-projection issued|tls-tcp] [--account-budget] [--admission-per-address-tickets 12] [--admission-per-address-requests 600] [--telemetry]\nSource must supply video and audio. Publisher identity and operator credentials remain in the private state directory. --account-budget enables an optional Nostr-linked allowance in the private account-budget.json ledger; connecting it never enables uploading. Website account authentication is supplied through startDemoServer's host callback. ICE configuration must be a private POSIX file; browser TURN credentials are disclosed to viewers. See docs/BROADCASTING.md.");
+    console.log("npm run broadcast -- [--mediamtx PATH] [--input rtsp://127.0.0.1:8554/live] [--sapflow-origin http://127.0.0.1:8888/live/event-name/] [--state-dir DIR] [--youtube-url-file FILE] [--public-url https://trial.example] [--host 127.0.0.1] [--port 8787] [--tls-key FILE --tls-cert FILE] [--relay wss://relay.example] [--stun stun:stun.example:3478 | --ice-config FILE | --turn-credentials-url https://issuer.example/turn] [--ice-transport-policy all|relay] [--turn-url-projection issued|tls-tcp] [--account-budget] [--admission-per-address-tickets 12] [--admission-per-address-requests 600] [--telemetry]\nSource must supply video and audio. Publisher identity and operator credentials remain in the private state directory. --account-budget enables an optional Nostr-linked allowance in the private account-budget.json ledger; connecting it never enables uploading. Website account authentication is supplied through startDemoServer's host callback. ICE configuration must be a private POSIX file; browser TURN credentials are disclosed to viewers. See docs/BROADCASTING.md.");
+    console.log("For --sapflow-origin, run Sapflow separately on loopback in whole-segment HLS mode. Supply one already-encoded H.264/AAC presentation and a dedicated --state-dir. This option is incompatible with --input, --ffmpeg, --mediamtx, --router-config and --youtube-url-file.");
     return;
+  }
+  const sapflowOrigin = values["sapflow-origin"];
+  if (sapflowOrigin !== undefined) {
+    const conflict = ["input", "ffmpeg", "mediamtx", "router-config", "youtube-url-file"].find((option) => values[option] !== undefined);
+    if (conflict) {
+      console.error(`--sapflow-origin cannot be combined with --${conflict}.`);
+      process.exitCode = 1;
+      return;
+    }
+    try { validateSapflowOrigin(sapflowOrigin); }
+    catch {
+      console.error("Use a loopback Sapflow event URL of the form http://127.0.0.1:8888/live/event-name/.");
+      process.exitCode = 1;
+      return;
+    }
   }
   if (!["all", "relay"].includes(values["ice-transport-policy"])) throw new Error("Invalid ICE transport policy; use all or relay.");
   validateTurnUrlProjection(values["turn-url-projection"]);
@@ -63,6 +81,12 @@ async function main() {
   await mkdir(resolve(values["state-dir"]), { recursive: true, mode: 0o700 });
   const state = resolve(values["state-dir"]), stateStat = await lstat(state);
   if (!stateStat.isDirectory() || await realpath(state) !== state || (stateStat.mode & 0o022) || (typeof process.getuid === "function" && stateStat.uid !== process.getuid())) throw new Error("Broadcaster state directory must be owner-controlled without symlinks.");
+  const publisherState = join(state, "publisher.json");
+  // A held publication must keep the already-established publisher identity.
+  const requireExistingPublisherState = await lstat(publisherState).then(() => true, error => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
   const tokenFile = join(state, "operator-token");
   await privateFile(tokenFile, true);
   const forwardUrl = values["youtube-url-file"] ? await privateFile(resolve(values["youtube-url-file"]), false) : undefined;
@@ -89,7 +113,8 @@ async function main() {
   process.once("SIGINT", onSignal); process.once("SIGTERM", onSignal);
   try {
     if (values.mediamtx) {
-      router = spawn(values.mediamtx, [resolve(values["router-config"])], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+      const config = values["router-config"] ?? fileURLToPath(new URL("../broadcast/mediamtx.yml", import.meta.url));
+      router = spawn(values.mediamtx, [resolve(config)], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
       router.stderr.on("data", () => {});
       router.once("error", () => { process.exitCode = 1; onSignal(); });
       router.once("close", () => { if (!stopping) { console.error("The ingest router stopped; stopping broadcaster."); process.exitCode = 1; onSignal(); } });
@@ -97,13 +122,18 @@ async function main() {
     waiting = await startBroadcastWaitingServer({ host: values.host, port, publicUrl: values["public-url"], tlsKey: values["tls-key"], tlsCert: values["tls-cert"] });
     if (stopping) { await waiting.close(); return; }
     console.log("Broadcaster waiting page: " + waiting.base);
-    pipeline = await startBroadcastPipeline({ input: values.input, mediaDir: join(state, "media"), ffmpeg: values.ffmpeg, forwardUrl });
+    const mediaDir = join(state, "media");
+    pipeline = sapflowOrigin === undefined
+      ? await startBroadcastPipeline({ input: values.input ?? "rtsp://127.0.0.1:8554/live", mediaDir, ffmpeg: values.ffmpeg ?? "ffmpeg", forwardUrl })
+      : await startSapflowBroadcastPipeline({ origin: sapflowOrigin, mediaDir });
     if (stopping) { await pipeline.close(); return; }
-    console.log("Waiting for a broadcast with video and audio. For the bundled local router, set OBS Custom server to rtmp://127.0.0.1:1935/live and leave stream key empty.");
-    await pipeline.ready({ timeoutMs: 0 });
+    console.log(sapflowOrigin === undefined
+      ? "Waiting for a broadcast with video and audio. For the bundled local router, set OBS Custom server to rtmp://127.0.0.1:1935/live and leave stream key empty."
+      : "Waiting for a whole-segment HLS presentation from the configured Sapflow event with H.264 video and AAC audio.");
+    await pipeline.ready({ timeoutMs: 0, allowHeldPublication: requireExistingPublisherState });
     if (stopping) return;
     const playerPort = waiting.port;
-    server = await startDemoServer({ mediaDir: pipeline.mediaDir, manifest: pipeline.manifest, publisherState: join(state, "publisher.json"), operatorTokenFile: tokenFile, operatorState: join(state, "operator.json"),
+    server = await startDemoServer({ mediaDir: pipeline.mediaDir, manifest: pipeline.manifest, publisherState, requireExistingPublisherState, operatorTokenFile: tokenFile, operatorState: join(state, "operator.json"),
       admissionOptions: { perAddressTickets: admissionPerAddressTickets, perAddressRequests: admissionPerAddressRequests }, iceTransportPolicy: values["ice-transport-policy"],
       host: values.host, port: playerPort, publicUrl: values["public-url"], tlsKey: values["tls-key"], tlsCert: values["tls-cert"], relays: values.relay, telemetry: values.telemetry,
       ...(values["account-budget"] ? { accountBudget: { statePath: join(state, "account-budget.json") } } : {}),
