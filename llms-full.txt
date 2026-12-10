@@ -3532,7 +3532,12 @@ retain the complete source and binary identities.
   duration. The first two fresh audio fragments mapped to source packet
   indices 1–46 and 47–93 in Sapflow, and 0–47 and 48–94 in stock FFmpeg,
   with zero-based indexing. The test used a 3.9 s sender exit-to-relaunch
-  interval and raw loopback output. The matching Chrome replay remains open.
+  interval and raw loopback output.
+- **Matched 1080p Chrome replay.** Sapflow rendered without drops during the
+  initial and 20 s sustained playback windows, but its sustained playback
+  and reserve checkpoint finished 4.219 s after the sender's fixed EOF.
+  Stock FFmpeg's initial playback check counted three dropped frames. The
+  replay collected no matched Chrome recovery result. Both arms cleaned up.
 - **2160p30 adaptive playback.** In 30 s Linux arm64 origin-only rooms on
   `27c1e2f`, both packagers played 720p and 2160p with software decoding. All
   four Chrome seats missed the zero-drop gate. The first counter increases
@@ -3548,6 +3553,8 @@ retain the complete source and binary identities.
   and TBF. In both masks iproute2 failed while changing root mount
   propagation inside the chroot. The guest was reaped, and the +3-second
   run stopped at the headroom gate before opening Chrome.
+  A subsequent attempt ended during staging with `unexpected EOF` before
+  the guest booted. The host verified cleanup for both attempts.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
