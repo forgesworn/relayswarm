@@ -3647,6 +3647,18 @@ retain the complete source and binary identities.
   `d1d631792d0268a81f9719b1715dee43d3c02829bccf120a7a3b6310b1544f91`.
   The local retry is queued behind the existing qualification lane. The
   CPU comparison and the separate sustained 0/+3-second test remain open.
+- **P03 wider HLS with stock FFmpeg fixtures.** Chrome 158 on macOS arm64
+  loopback passed on exact candidate `74e1340`. Eight signed-context tests
+  passed. The 240p/360p fMP4 receiver accepted verified peer fragments at
+  both levels, and the native hls.js ABR baseline downshifted and upshifted
+  under Chrome bandwidth control. Alternate audio, explicit AES-128 opt-in,
+  and mixed HEVC/AVC also passed. The low-latency actor accepted a real
+  one-second 50,667-byte peer part and continued through a warm delta
+  playlist. The host verified process and scratch cleanup. The terminal
+  seal is
+  `07476c5e3a40a5ae0afeef7985424c4ec20b25f2103ee8a6b93fbf2a159f307c`.
+  The matched native Sapflow and stock FFmpeg plain fMP4 trial is running
+  separately. Physical-device and other browser coverage remain open.
 - **Paired fMP4 fixture admission.** The candidate's unpaced whole-object
   uploader admits up to 2,500,000 bytes per object at the maintained
   1,250,000 bytes/s contributor setting. All 159 retained UHD fragments per
@@ -3689,8 +3701,14 @@ retain the complete source and binary identities.
   settings and emitted Java 11 bytecode. A separate minified Android
   consumer reached the Gradle dependency gate. Its cached AGP 9.1.1 toolchain
   lacked the required Kotlin plugin JARs. The direct Android SDK retry
-  timed out during R8 minification. Both attempts verified scratch cleanup.
-  Android APK build, JNI execution and physical-device playback remain open.
+  timed out during R8 minification. An offline retry using Gradle 8.13 and
+  AGP 8.13.1 stopped during resolution of the
+  `com.android.application` plugin marker, before packaging. Its terminal
+  seal is
+  `19e3cebe652b812335e7557eab23ba954be0a8477838bd2d304b88c46baa866b`.
+  All three attempts verified scratch cleanup. A bounded SDK/R8 retry is
+  queued behind the other qualification jobs. Android APK build, JNI
+  execution and physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
