@@ -6489,6 +6489,17 @@ and retains the Chrome playback receipts. Use `sapflow_broadcast=true` for
 the paired broadcaster qualification with Sapflow and stock FFmpeg on the
 same pre-encoded input.
 
+Use `sapflow_broadcast=adaptive` to compare a 64-second 720p and 2160p
+ladder while both renditions still ingest. The synthetic H.264/AAC input is
+shared. Sapflow ingests the two feeds over native RTMP and stock FFmpeg
+packages the same feeds at real-time speed. Each arm uses the demo publisher
+and the same headless Chrome build. The test switches from 720p to 2160p
+and requires advancing native video and audio from exact signed media objects
+published after Start at both levels. The companion packet receipt checks
+the AAC payloads and video-relative timestamps of the complete capture,
+recording pre-key and terminal differences separately from interior coverage.
+The workflow retains the input, playback and packet receipts.
+
 For the native-path three-second audience delay diagnostic, dispatch with
 `sapflow_delay=true`. The workflow runs two steady playback pairs, in
 8/11 and 11/8 second order. Donors keep an eight-second live target. The

@@ -32,6 +32,12 @@ const filePattern = /^[a-f0-9]{12}_(?:init\d*|seg\d+)\.mp4$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const packagers = ["sapflow", "ffmpeg"];
 const masterName = "master.m3u8";
+const audioPacketEntries = "dts,pts,duration";
+const audioStreamEntries = "profile,channels,time_base,extradata_hash";
+const audioSideDataEntries = ":packet_side_data=side_data_type,skip_samples,discard_padding";
+// FLV timestamps are quantised to milliseconds. Leave one extra microsecond for the video anchor.
+const audioClockToleranceSeconds = 0.001001;
+const aacAccessUnitSeconds = 1024 / 48_000;
 
 function audienceSnapshot(sourceSeconds) {
   assert.ok(sourceSeconds === audienceSeconds || sourceSeconds === sustainedAudienceSeconds, "Invalid live-audience source duration");
@@ -127,12 +133,14 @@ async function inspectUhdInput(path, expectedHash, probe, signal) {
   return { name: "uhd", path, sha256, width: video.width, height: video.height, keyframes, seconds: packets.length / frameRate };
 }
 
-async function inspectAudienceInput(level, path, ffprobe, sourceSeconds, signal) {
+async function inspectAudienceInput(level, path, ffprobe, sourceSeconds, signal, verifyAudio) {
   const { size } = await stat(path);
   const scale = sourceSeconds / audienceSeconds;
   assert.ok(size > 0 && size < scale * (level.name === "uhd" ? 240 : 32) * MiB, "Audience FLV is outside the fixture byte limit");
+  const streamsFields = "index,codec_type,codec_name,width,height,sample_rate" + (verifyAudio ? "," + audioStreamEntries : "");
+  const packetFields = "stream_index,flags,dts_time,pts_time,data_hash,size" + (verifyAudio ? "," + audioPacketEntries + audioSideDataEntries : "");
   const { stdout } = await run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-show_packets", "-show_data_hash", "sha256",
-    "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,width,height,sample_rate:packet=stream_index,flags,dts_time,pts_time,data_hash,size",
+    "-show_entries", `format=format_name,duration:stream=${streamsFields}:packet=${packetFields}`,
     "-of", "json", path], { signal, timeout: 20_000 * scale, maxBuffer: 4 * MiB * scale });
   const { format, streams, packets } = JSON.parse(stdout);
   const video = streams.find(stream => stream.codec_type === "video");
@@ -159,13 +167,14 @@ async function inspectAudienceInput(level, path, ffprobe, sourceSeconds, signal)
   }
   assert.equal(new Set(keyframes.map(frame => frame.sha256)).size, keyframes.length, "Ambiguous audience source key packets");
   return { ...level, path, sha256: await fileHash(path, signal), keyframes, videoHashes,
-    audioSha256: hash(audioPackets.map(packetHash).join("\n")), audioTimeline: audioPackets.map(packet => packet.dts_time) };
+    audioSha256: hash(audioPackets.map(packetHash).join("\n")), audioTimeline: audioPackets.map(packet => packet.dts_time),
+    ...(verifyAudio && { audio: { stream: audio, packets: audioPackets } }) };
 }
 
-async function audienceInputs(path, expectedHash, tools, scratch, sourceSeconds, signal) {
+async function audienceInputs(path, expectedHash, tools, scratch, sourceSeconds, signal, verifyAudio) {
   assert.match(expectedHash, /^[a-f0-9]{64}$/u, "Expected the prepared UHD source SHA-256");
   const scale = sourceSeconds / audienceSeconds;
-  const uhd = await inspectAudienceInput(audienceLevels[1], await realpath(path), tools.ffprobe.path, sourceSeconds, signal);
+  const uhd = await inspectAudienceInput(audienceLevels[1], await realpath(path), tools.ffprobe.path, sourceSeconds, signal, verifyAudio);
   assert.equal(uhd.sha256, expectedHash, "The prepared UHD source changed");
   const hdPath = join(scratch, "hd.flv");
   await run(tools.ffmpeg.path, ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-copyts", "-i", uhd.path,
@@ -174,7 +183,7 @@ async function audienceInputs(path, expectedHash, tools, scratch, sourceSeconds,
     "-b:v", "3000k", "-minrate", "3000k", "-maxrate", "3000k", "-bufsize", "6000k", "-x264-params", "nal-hrd=cbr",
     "-g", String(framesPerSegment), "-sc_threshold", "0", "-bf", "0", "-c:a", "copy", "-map_metadata", "-1",
     "-fs", String(32 * MiB * scale), "-flvflags", "no_sequence_end", "-f", "flv", hdPath], { signal, timeout: 120_000 * scale });
-  const hd = await inspectAudienceInput(audienceLevels[0], hdPath, tools.ffprobe.path, sourceSeconds, signal);
+  const hd = await inspectAudienceInput(audienceLevels[0], hdPath, tools.ffprobe.path, sourceSeconds, signal, verifyAudio);
   assert.equal(hd.audioSha256, uhd.audioSha256, "The audience rungs need identical encoded AAC");
   assert.deepEqual(hd.audioTimeline, uhd.audioTimeline, "The audience rungs need the same AAC timeline");
   assert.deepEqual(hd.keyframes.map(frame => frame.dtsSeconds), uhd.keyframes.map(frame => frame.dtsSeconds),
@@ -344,7 +353,7 @@ export async function captureRendition(read, level, expectedTarget, { firstSeque
   return { input: level, init, initFile, segments, sourceTargetDuration, ...(spool && { directory: spool.directory }) };
 }
 
-async function capture(packager, tools, inputs, scratch, snapshot, signal, spoolDirectory) {
+async function capture(packager, tools, inputs, scratch, snapshot, signal, spoolDirectory, observePublication) {
   const processes = [], publication = new Map();
   const env = { PATH: process.env.PATH, TMPDIR: scratch };
   const retainedSegments = String(spoolDirectory ? movingWindowSegments : Math.max(24, snapshot.snapshotSegments + 1));
@@ -397,10 +406,11 @@ async function capture(packager, tools, inputs, scratch, snapshot, signal, spool
         const rendition = await captureRendition(read, input, packager === "sapflow" ? 3 : 2, snapshot, signal, spools.get(input));
         if (rendition) output.set(input, rendition);
       }
+      await observePublication?.update(spools);
       assert.ok(performance.now() < deadline, `${packager} did not publish the bounded aligned window`);
       if (output.size < inputs.length) await pause(130, undefined, { signal });
     }
-    return inputs.map(input => output.get(input));
+    return { renditions: inputs.map(input => output.get(input)), playback: await observePublication?.finish() };
   } finally {
     await Promise.all(processes.reverse().map(process => process.close()));
   }
@@ -414,37 +424,202 @@ async function readSpooledAsset(directory, name, { size, sha256 }, signal) {
   return bytes;
 }
 
-async function verifySegments(arm, probe, signal) {
+function aacTrack({ stream, packets }) {
+  assert.ok(stream?.codec_name === "aac" && stream.profile === "LC" && stream.sample_rate === "48000" &&
+    (stream.channels === 1 || stream.channels === 2), "Expected one 48 kHz AAC-LC track");
+  const timeBase = /^1\/(\d{1,7})$/u.exec(stream.time_base)?.[1];
+  assert.ok(Number(timeBase) > 0, "Invalid AAC time base");
+  const extradataSha256 = packetHash({ data_hash: stream.extradata_hash });
+  return {
+    config: { profile: stream.profile, sampleRate: Number(stream.sample_rate), channels: stream.channels,
+      timeBase: stream.time_base, extradataSha256 },
+    packets: packets.map(packet => {
+      const { dts, pts, duration } = packet;
+      assert.ok(Number.isSafeInteger(dts) && Number.isSafeInteger(pts) && Number.isSafeInteger(duration) &&
+        duration > 0 && typeof packet.flags === "string",
+        "Invalid AAC packet timestamps or duration");
+      const skip = (packet.side_data_list ?? []).filter(row => row.side_data_type === "Skip Samples");
+      assert.ok(skip.length <= 1 && skip.every(row => [row.skip_samples, row.discard_padding]
+        .every(count => Number.isSafeInteger(count) && count >= 0)), "Invalid AAC trim metadata");
+      return { dtsSeconds: dts / timeBase, ptsSeconds: pts / timeBase, durationSeconds: duration / timeBase,
+        sha256: packetHash(packet), discard: packet.flags.includes("D"),
+        skipSamples: skip[0]?.skip_samples ?? 0, discardPadding: skip[0]?.discard_padding ?? 0 };
+    }),
+  };
+}
+
+export function verifyPackagedAudio(input, segments) {
+  const source = aacTrack(input.audio);
+  const firstGop = segments[0].sequence - packagerFirstSequence;
+  const finalGop = segments.at(-1).sequence - packagerFirstSequence;
+  const windowStart = input.keyframes[firstGop].dtsSeconds;
+  const windowEnd = input.keyframes[finalGop + 1].dtsSeconds;
+  const videoOffsetSeconds = segments[0].videoDtsSeconds - windowStart;
+  const media = segments.map(({ sequence, audio }) => ({ sequence, ...aacTrack(audio) }));
+  const config = media[0].config;
+  assert.ok(config.channels === source.config.channels, "Packaged AAC channel count differs from the shared input");
+  const packets = media.flatMap(segment => {
+    assert.deepEqual(segment.config, config, `AAC configuration changed at sequence ${segment.sequence}`);
+    assert.ok(segment.packets.length > 0, `No AAC in sequence ${segment.sequence}`);
+    return segment.packets;
+  });
+  assert.ok(source.packets.every((row, index, all) => row.ptsSeconds === row.dtsSeconds && (!index ||
+    Math.abs(row.dtsSeconds - all[index - 1].dtsSeconds - aacAccessUnitSeconds) <= audioClockToleranceSeconds)),
+  "The source AAC access units must form a regular, unambiguous clock");
+  const interiorStart = source.packets.findIndex(row => row.dtsSeconds >= windowStart);
+  const afterWindow = source.packets.findIndex(row => row.dtsSeconds >= windowEnd);
+  assert.ok(interiorStart >= 0 && afterWindow > interiorStart, "Source AAC does not cover the video window");
+  // One access unit can straddle the terminal keyframe when packaging stops with a new live GOP.
+  // Its successor's FLV timestamp identifies the edge independently of demuxed AAC duration metadata.
+  const interiorEnd = afterWindow - Number(source.packets[afterWindow].dtsSeconds > windowEnd);
+  const first = packets[0];
+  const firstSourceIndex = source.packets.findIndex(row => row.sha256 === first.sha256 &&
+    Math.abs(first.dtsSeconds - videoOffsetSeconds - row.dtsSeconds) <= audioClockToleranceSeconds);
+  const endSourceIndex = firstSourceIndex + packets.length;
+  assert.ok(firstSourceIndex >= 0 && firstSourceIndex <= interiorStart && endSourceIndex >= interiorEnd &&
+    endSourceIndex <= afterWindow, "Packaged AAC is missing interior access units or extends beyond the capture boundary");
+
+  let maxClockErrorSeconds = 0, maxAdjacentDurationErrorSeconds = 0;
+  const trim = [];
+  for (const [index, packet] of packets.entries()) {
+    const sourceIndex = firstSourceIndex + index;
+    const expected = source.packets[sourceIndex];
+    assert.equal(packet.sha256, expected.sha256, `Changed, missing or reordered AAC access unit at source index ${sourceIndex}`);
+    const error = Math.max(Math.abs(packet.dtsSeconds - videoOffsetSeconds - expected.dtsSeconds),
+      Math.abs(packet.ptsSeconds - videoOffsetSeconds - expected.ptsSeconds));
+    assert.ok(error <= audioClockToleranceSeconds, `Packaged AAC clock differs at source index ${sourceIndex} by ${error}s`);
+    maxClockErrorSeconds = Math.max(maxClockErrorSeconds, error);
+    const next = packets[index + 1];
+    if (next) {
+      const gap = Math.abs(next.dtsSeconds - packet.dtsSeconds - packet.durationSeconds);
+      assert.ok(gap <= audioClockToleranceSeconds, `Packaged AAC gap or overlap at source index ${sourceIndex} is ${gap}s`);
+      maxAdjacentDurationErrorSeconds = Math.max(maxAdjacentDurationErrorSeconds, gap);
+    }
+    if (packet.discard || packet.skipSamples || packet.discardPadding) {
+      assert.ok(sourceIndex < interiorStart || sourceIndex >= interiorEnd, `Packaged AAC trim affects interior source index ${sourceIndex}`);
+      trim.push({ sourceIndex, discard: packet.discard, skipSamples: packet.skipSamples, discardPadding: packet.discardPadding });
+    }
+  }
+  const last = packets.at(-1);
+  const expectedLastStart = source.packets[endSourceIndex - 1].dtsSeconds;
+  const expectedLastEnd = source.packets[endSourceIndex].dtsSeconds;
+  assert.ok(last.durationSeconds >= Math.min(expectedLastEnd, windowEnd) - expectedLastStart - audioClockToleranceSeconds &&
+    last.durationSeconds <= expectedLastEnd - expectedLastStart + audioClockToleranceSeconds,
+  "Packaged AAC last access unit does not cover its expected in-window duration");
+  let nextSourceIndex = firstSourceIndex;
+  const splits = media.map(({ sequence, packets }) => {
+    const row = { sequence, firstSourceIndex: nextSourceIndex, accessUnits: packets.length };
+    nextSourceIndex += packets.length;
+    return row;
+  });
+  const common = source.packets.slice(interiorStart, interiorEnd);
+  return { ok: true, config, sourceConfig: source.config, sourceAccessUnits: source.packets.length, videoOffsetSeconds,
+    firstSourceIndex, endSourceIndex, accessUnits: packets.length,
+    interior: { firstSourceIndex: interiorStart, endSourceIndex: interiorEnd, accessUnits: common.length,
+      sha256: hash(common.map(row => row.sha256).join("\n")) },
+    edges: {
+      preKeyAccessUnits: interiorStart, omittedPreKeyAccessUnits: firstSourceIndex,
+      terminalStraddlingAccessUnits: afterWindow - interiorEnd, omittedTerminalStraddlingAccessUnits: afterWindow - endSourceIndex,
+      afterWindowAccessUnits: source.packets.length - afterWindow, lastDemuxedDurationSeconds: packets.at(-1).durationSeconds,
+      trim,
+    },
+    maxClockErrorSeconds, maxAdjacentDurationErrorSeconds, splits,
+  };
+}
+
+function probeSegment(probe, initialisation, bytes, verifyAudio) {
+  const fields = "packet=flags,dts_time,pts_time,data_hash" + (verifyAudio
+    ? `,stream_index,${audioPacketEntries}${audioSideDataEntries}:stream=index,codec_type,codec_name,sample_rate,${audioStreamEntries}` : "");
+  const stdout = execFileSync(probe, ["-v", "error", ...(verifyAudio ? ["-show_streams"] : ["-select_streams", "v:0"]),
+    "-show_packets", "-show_data_hash", "sha256", "-show_entries", fields, "-of", "json", "pipe:0"],
+  { input: Buffer.concat([initialisation, bytes]), encoding: "utf8", timeout: 5000, maxBuffer: MiB });
+  return JSON.parse(stdout);
+}
+
+function verifyVideoSegment(input, segment, packets, epoch, elapsed) {
+  const first = packets?.[0];
+  assert.ok(first?.flags.includes("K"), "A packaged fragment must start on a video key packet");
+  assert.equal(packets.length, framesPerSegment, "A packaged fragment must cover one complete source GOP");
+  const keyframeSha256 = packetHash(first);
+  const gop = segment.sequence - packagerFirstSequence;
+  assert.equal(keyframeSha256, input.keyframes[gop].sha256,
+    `Packaged ${input.name} sequence ${segment.sequence} does not contain the expected source key packet`);
+  segment.keyframeSha256 = keyframeSha256;
+  const at = Number(first.dts_time);
+  if (input.videoHashes) {
+    epoch ??= at;
+    assert.deepEqual(packets.map(packetHash), input.videoHashes.slice(gop * framesPerSegment, (gop + 1) * framesPerSegment),
+      `Changed video payload in ${input.name} sequence ${segment.sequence}`);
+    assert.ok(Math.abs(at - epoch - gop * segmentSeconds) <= 0.002 &&
+      (elapsed === undefined || Math.abs(at - epoch - elapsed) <= 1 / frameRate) &&
+      packets.every((packet, index) => packet.pts_time === packet.dts_time &&
+        Math.abs(Number(packet.dts_time) - at - index / frameRate) <= 0.002), "Packaged video clock differs from the shared input");
+    segment.firstVideoDtsSeconds = at;
+  }
+  return at;
+}
+
+async function verifyLiveVideo(probe, { input, directory, init, initFile, segment, epoch, signal }) {
+  const [initialisation, bytes] = await Promise.all([
+    readSpooledAsset(directory, initFile, init, signal),
+    readSpooledAsset(directory, segment.name, segment.file, signal),
+  ]);
+  return verifyVideoSegment(input, segment, probeSegment(probe, initialisation, bytes, false).packets, epoch);
+}
+
+async function verifySegments(arm, probe, signal, verifyAudio) {
+  const audioResults = [];
   for (const { input, init, initFile, segments, directory } of arm) {
     const initialisation = directory ? await readSpooledAsset(directory, initFile, init, signal) : init;
+    const audioSegments = verifyAudio ? [] : null;
     let elapsed = 0, epoch;
     for (const segment of segments) {
       signal.throwIfAborted();
       const bytes = directory ? await readSpooledAsset(directory, segment.name, segment.file, signal) : segment.bytes;
-      const stdout = execFileSync(probe, ["-v", "error", "-select_streams", "v:0", "-show_packets", "-show_data_hash", "sha256",
-        "-show_entries", "packet=flags,dts_time,pts_time,data_hash", "-of", "json", "pipe:0"],
-      { input: Buffer.concat([initialisation, bytes]), encoding: "utf8", timeout: 5000, maxBuffer: MiB });
-      const { packets } = JSON.parse(stdout), first = packets?.[0];
-      assert.ok(first?.flags.includes("K"), "A packaged fragment must start on a video key packet");
-      assert.equal(packets.length, framesPerSegment, "A packaged fragment must cover one complete source GOP");
-      const keyframeSha256 = packetHash(first);
-      const gop = segment.sequence - packagerFirstSequence;
-      assert.equal(keyframeSha256, input.keyframes[gop].sha256,
-        `Packaged ${input.name} sequence ${segment.sequence} does not contain the expected source key packet`);
-      segment.keyframeSha256 = keyframeSha256;
-      if (input.videoHashes) {
-        assert.deepEqual(packets.map(packetHash), input.videoHashes.slice(gop * framesPerSegment, (gop + 1) * framesPerSegment),
-          `Changed video payload in ${input.name} sequence ${segment.sequence}`);
-        const at = Number(first.dts_time);
-        epoch ??= at;
-        assert.ok(Math.abs(at - epoch - gop * segmentSeconds) <= 0.002 && Math.abs(at - epoch - elapsed) <= 1 / frameRate &&
-          packets.every((packet, index) => packet.pts_time === packet.dts_time &&
-            Math.abs(Number(packet.dts_time) - at - index / frameRate) <= 0.002), "Packaged video clock differs from the shared input");
-        segment.firstVideoDtsSeconds = at;
-        elapsed += segment.duration;
+      const result = probeSegment(probe, initialisation, bytes, verifyAudio);
+      const video = verifyAudio ? result.streams?.filter(stream => stream.codec_type === "video") : null;
+      const packets = video ? result.packets.filter(packet => packet.stream_index === video[0]?.index) : result.packets;
+      const videoDtsSeconds = verifyVideoSegment(input, segment, packets, epoch, elapsed);
+      epoch ??= videoDtsSeconds;
+      elapsed += segment.duration;
+      if (audioSegments) {
+        const tracks = result.streams?.filter(stream => stream.codec_type === "audio");
+        const stream = tracks?.length === 1 ? tracks[0] : null;
+        audioSegments.push({ sequence: segment.sequence, videoDtsSeconds,
+          audio: { stream, packets: result.packets.filter(packet => packet.stream_index === stream?.index) } });
+      }
+    }
+    if (audioSegments) {
+      try {
+        audioResults.push({ name: input.name, ...verifyPackagedAudio(input, audioSegments) });
+      } catch (error) {
+        if (error.code !== "ERR_ASSERTION") throw error;
+        audioResults.push({ name: input.name, ok: false, error: error.message });
       }
     }
   }
+  return audioResults;
+}
+
+function pairedPackagedAudio(inputs, arms, tools, snapshot) {
+  const byRendition = inputs.map(({ name, audioSha256, sha256 }, index) => {
+    const sapflow = arms.sapflow[index], ffmpeg = arms.ffmpeg[index];
+    const ok = sapflow.ok && ffmpeg.ok && JSON.stringify(sapflow.interior) === JSON.stringify(ffmpeg.interior);
+    return { name, ok, sourceSha256: sha256, sourceAudioSha256: audioSha256,
+      ...(ok && {
+        commonInterior: sapflow.interior,
+        differentInteriorSegmentStarts: sapflow.splits.slice(1).flatMap(({ sequence, firstSourceIndex }, i) => {
+          const stock = ffmpeg.splits[i + 1].firstSourceIndex;
+          return firstSourceIndex === stock ? [] : [{ sequence, sapflowFirstSourceIndex: firstSourceIndex, ffmpegFirstSourceIndex: stock }];
+        }),
+      }),
+    };
+  });
+  return { version: 1, ok: byRendition.every(row => row.ok), ...snapshot,
+    scope: "Complete captured fMP4 fragments, AAC access-unit payloads and ffprobe demux timestamps on a shared video epoch. FLV cannot identify encoder priming. Browser decoding and raw MP4 edit lists are outside this witness.",
+    audioClockToleranceSeconds, tools: Object.fromEntries(Object.entries(tools).map(([name, { path: _path, ...identity }]) => [name, identity])),
+    byRendition, arms,
+  };
 }
 
 // Preserve the complete segment boundaries, with no origin wall clock or end tag.
@@ -600,10 +775,13 @@ export async function loadLiveAudiencePackagerFixture(fixtureJsonPath, packager,
 
 async function main(signal) {
   const names = ["ffmpeg", "ffprobe", "sapflow", "rtmp-publish"];
-  const { values } = parseArgs({ options: { ...Object.fromEntries([...names, "output", "uhd-input", "input-sha256", "duration-seconds"]
-    .map(name => [name, { type: "string" }])), "live-audience": { type: "boolean" } } });
+  const { values } = parseArgs({ options: { ...Object.fromEntries([
+    ...names, "output", "uhd-input", "input-sha256", "duration-seconds", "live-playback-chrome",
+  ].map(name => [name, { type: "string" }])), "live-audience": { type: "boolean" }, "verify-packaged-audio": { type: "boolean" } } });
   assert.ok(values.output, "--output must name a new directory");
   const uhdInput = values["uhd-input"], liveAudience = values["live-audience"];
+  const verifyAudio = values["verify-packaged-audio"];
+  assert.ok(!verifyAudio || liveAudience, "--verify-packaged-audio requires --live-audience");
   assert.equal(Boolean(uhdInput), Boolean(values["input-sha256"]), "Supply --uhd-input and --input-sha256 together");
   assert.ok(!liveAudience || uhdInput, "--live-audience requires --uhd-input and --input-sha256");
   const duration = values["duration-seconds"];
@@ -611,28 +789,65 @@ async function main(signal) {
     "--duration-seconds expects 64 or 320 with --live-audience");
   const sourceSeconds = duration === undefined ? audienceSeconds : Number(duration);
   const sustainedAudience = liveAudience && sourceSeconds === sustainedAudienceSeconds;
+  const observeLive = values["live-playback-chrome"] !== undefined;
+  assert.ok(!observeLive || liveAudience && !sustainedAudience, "--live-playback-chrome requires the 64-second live-audience fixture");
   const snapshot = liveAudience ? audienceSnapshot(sourceSeconds) : uhdInput ? uhdSnapshot : adaptiveSnapshot;
   const { firstSequence, snapshotSegments } = snapshot;
+  if (observeLive) names.push("live-playback-chrome");
   const tools = Object.fromEntries(await Promise.all(names.map(async name => [name, await identify(name, values[name], signal)])));
   const output = resolve(values.output);
   await mkdir(output, { mode: 0o700 });
-  let complete = false;
+  let retainOutput = false;
   try {
     const scratch = await mkdtemp(join(output, ".build-"));
     try {
       const inputs = liveAudience
-        ? await audienceInputs(resolve(uhdInput), values["input-sha256"], tools, scratch, sourceSeconds, signal)
+        ? await audienceInputs(resolve(uhdInput), values["input-sha256"], tools, scratch, sourceSeconds, signal, verifyAudio)
         : uhdInput
         ? [await inspectUhdInput(resolve(uhdInput), values["input-sha256"], tools.ffprobe.path, signal)]
         : await encode(tools.ffmpeg.path, tools.ffprobe.path, scratch, signal);
-      const publications = {};
+      const publications = {}, audioArms = {}, playbackArms = {};
+      const createObservation = observeLive ? (await import("./live-adaptive-ingest-publication.mjs")).createLiveAdaptiveIngestPublication : null;
       for (const packager of packagers) {
         const directory = join(output, packager);
-        const arm = await capture(packager, tools, inputs, scratch, snapshot, signal, sustainedAudience ? directory : undefined);
-        await verifySegments(arm, tools.ffprobe.path, signal);
-        publications[packager] = await writeSnapshot(directory, arm, firstSequence, liveAudience);
-        if (liveAudience) for (const { path, sha256 } of inputs) {
-          assert.equal(await fileHash(path, signal), sha256, "Encoded input changed during preparation");
+        const observer = await createObservation?.({
+          scratch, inputs, chrome: tools["live-playback-chrome"].path, signal, writeMediaPlaylist: mediaPlaylist,
+          verifyVideo: fragment => verifyLiveVideo(tools.ffprobe.path, fragment),
+        });
+        try {
+          const { renditions, playback } = await capture(packager, tools, inputs, scratch, snapshot, signal,
+            sustainedAudience || observeLive ? directory : undefined, observer);
+          if (observer) playbackArms[packager] = playback;
+          const result = await verifySegments(renditions, tools.ffprobe.path, signal, verifyAudio);
+          if (verifyAudio) audioArms[packager] = result;
+          publications[packager] = await writeSnapshot(directory, renditions, firstSequence, liveAudience);
+          if (liveAudience) for (const { path, sha256 } of inputs) {
+            assert.equal(await fileHash(path, signal), sha256, "Encoded input changed during preparation");
+          }
+        } catch (error) {
+          if (!observer || signal.aborted) throw error;
+          playbackArms[packager] = { ...playbackArms[packager], ok: false, error: error.message };
+        } finally {
+          await observer?.close();
+        }
+      }
+      for (const { path, sha256 } of Object.values(tools)) assert.equal(await fileHash(path, signal), sha256, "Media tool changed during preparation");
+      const packagedAudio = verifyAudio && packagers.every(packager => audioArms[packager])
+        ? pairedPackagedAudio(inputs, audioArms, tools, snapshot) : undefined;
+      if (packagedAudio && (observeLive || !packagedAudio.ok)) {
+        await writeFile(join(output, "packaged-audio.json"), JSON.stringify(packagedAudio, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+      }
+      if (observeLive) {
+        const livePlayback = { version: 1, ok: packagers.every(packager => playbackArms[packager]?.ok),
+          scope: "Origin-only 720p to 2160p playback from complete fragments published during each active ingest",
+          sourceSeconds, tools, inputs: inputs.map(({ name, sha256, audioSha256 }) => ({ name, sha256, audioSha256 })),
+          arms: playbackArms };
+        await writeFile(join(output, "live-adaptive-playback.json"), JSON.stringify(livePlayback, null, 2) + "\n",
+          { flag: "wx", mode: 0o600 });
+        if (!livePlayback.ok || !packagers.every(packager => publications[packager])) {
+          for (const packager of packagers) await rm(join(output, packager), { recursive: true, force: true });
+          retainOutput = true;
+          throw new Error("Live adaptive playback failed. See live-adaptive-playback.json in the output directory.");
         }
       }
       const master = masterPlaylist(inputs, publications);
@@ -640,7 +855,11 @@ async function main(signal) {
       assert.deepEqual(variants.map(variant => variant.path), inputs.map(input => `/media/${input.name}/index.m3u8`));
       assert.ok(variants.length === 1 || variants[0].bandwidth < variants[1].bandwidth, "The master requires an ascending bitrate ladder");
       for (const packager of packagers) await writeFile(join(output, packager, masterName), master);
-      for (const { path, sha256 } of Object.values(tools)) assert.equal(await fileHash(path, signal), sha256, "Media tool changed during preparation");
+      if (packagedAudio && !packagedAudio.ok) {
+        for (const packager of packagers) await rm(join(output, packager), { recursive: true, force: true });
+        retainOutput = true;
+        throw new Error("Packaged AAC failed verification. See packaged-audio.json in the output directory.");
+      }
       const masterSha256 = hash(master);
       const receipt = { version: 1,
         scope: liveAudience ? "shared encoded 720p/UHD input packaged separately for paced loopback HLS" :
@@ -648,7 +867,7 @@ async function main(signal) {
         sourceSeconds: liveAudience ? sourceSeconds : uhdInput ? inputs[0].seconds : inputSeconds,
         segmentSeconds, frameRate, firstSequence, snapshotSegments, masterSha256, tools,
         inputs: inputs.map(({ name, width, height, sha256, keyframes, audioSha256 }) => ({ name, width, height, sha256, keyframes, audioSha256 })),
-        publications,
+        publications, ...(packagedAudio && { packagedAudio }),
         ...(liveAudience && { profile: "adaptive-audience", fixtureSha256ByPackager: Object.fromEntries(
           packagers.map(packager => [packager, fixtureDigest(masterSha256, publications[packager])])) }) };
       if (liveAudience) verifyAudiencePublication(receipt);
@@ -656,9 +875,9 @@ async function main(signal) {
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
-    complete = true;
+    retainOutput = true;
   } finally {
-    if (!complete) await rm(output, { recursive: true, force: true });
+    if (!retainOutput) await rm(output, { recursive: true, force: true });
   }
 }
 

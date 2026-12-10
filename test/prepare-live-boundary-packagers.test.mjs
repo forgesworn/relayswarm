@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { captureRendition, fixtureDigest, loadLiveAudiencePackagerFixture,
-  spoolAsset } from "./support/prepare-live-boundary-packagers.mjs";
+  spoolAsset, verifyPackagedAudio } from "./support/prepare-live-boundary-packagers.mjs";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 const initFile = "000000000000_init.mp4";
@@ -64,6 +66,72 @@ test("a window sliding past the first uncaptured sequence fails closed", async t
   const outside = join(spool.directory, "outside");
   await assert.rejects(spoolAsset(Readable.from([Buffer.alloc(3), Buffer.alloc(3)]), outside, 5, signal),
     /publication byte limit/u);
+});
+
+function audioExample() {
+  const stream = { codec_name: "aac", profile: "LC", sample_rate: "48000", channels: 1 };
+  const packetHash = value => `SHA256:${digest(value)}`;
+  const dts = index => Math.round(index * 1024 / 48);
+  const sourcePackets = Array.from({ length: 282 }, (_, i) => ({
+    dts: dts(i), pts: dts(i), duration: 21, data_hash: packetHash(String(i)), flags: "K__",
+  }));
+  const input = { keyframes: [{ dtsSeconds: 0.021 }, { dtsSeconds: 2.021 }, { dtsSeconds: 4.021 }],
+    audio: { stream: { ...stream, time_base: "1/1000", extradata_hash: packetHash("sourceASC") }, packets: sourcePackets } };
+  function segments(bounds, offsetMs, extradataHash) {
+    return bounds.map(([from, to], i) => ({
+      sequence: 7 + i, videoDtsSeconds: 0.021 + i * 2 + offsetMs / 1000,
+      audio: { stream: { ...stream, time_base: "1/48000", extradata_hash: packetHash(extradataHash) },
+        packets: sourcePackets.slice(from, to).map((row, index) => ({
+          ...row, dts: (row.dts + offsetMs) * 48, pts: (row.pts + offsetMs) * 48,
+          duration: (dts(from + index + 1) - row.dts) * 48,
+        })) },
+    }));
+  }
+  return { input, stock: segments([[0, 95], [95, 189]], 0, "sourceASC"),
+    sapflow: segments([[1, 94], [94, 188]], -21, "nativeASC") };
+}
+
+test("AAC verification accepts explicit live edges and different segment splits on the same video clock", () => {
+  const { input, stock, sapflow } = audioExample();
+  stock[0].audio.packets[0].side_data_list = [{ side_data_type: "Skip Samples", skip_samples: 1024, discard_padding: 0 }];
+  const ffmpeg = verifyPackagedAudio(input, stock), native = verifyPackagedAudio(input, sapflow);
+  assert.deepEqual(ffmpeg.interior, native.interior);
+  assert.equal(ffmpeg.interior.accessUnits, 187);
+  assert.equal(ffmpeg.edges.preKeyAccessUnits, 1);
+  assert.equal(native.edges.omittedPreKeyAccessUnits, 1);
+  assert.equal(native.edges.omittedTerminalStraddlingAccessUnits, 1);
+  assert.equal(native.edges.afterWindowAccessUnits, 93);
+  assert.deepEqual(ffmpeg.edges.trim, [{ sourceIndex: 0, discard: false, skipSamples: 1024, discardPadding: 0 }]);
+  assert.notEqual(ffmpeg.config.extradataSha256, native.config.extradataSha256);
+  assert.deepEqual(ffmpeg.splits.map(row => row.accessUnits), [95, 94]);
+  assert.deepEqual(native.splits.map(row => row.firstSourceIndex), [1, 94]);
+});
+
+test("AAC verification rejects interior data, coverage, clock and trim defects", () => {
+  const { input, stock, sapflow } = audioExample();
+  for (const [change, message] of [
+    [packets => packets[1].data_hash = packets[0].data_hash, /Changed, missing or reordered AAC/u],
+    [packets => packets.splice(4, 1), /AAC gap or overlap/u],
+    [packets => packets[2].pts += 96, /AAC clock differs/u],
+    [packets => packets[1].duration -= 96, /AAC gap or overlap/u],
+    [packets => packets[3].flags = "KD_", /trim affects interior/u],
+  ]) {
+    const segments = structuredClone(stock);
+    change(segments[0].audio.packets);
+    assert.throws(() => verifyPackagedAudio(input, segments), message);
+  }
+  const shortTail = structuredClone(sapflow);
+  shortTail[1].audio.packets.at(-1).duration = 1;
+  assert.throws(() => verifyPackagedAudio(input, shortTail), /last access unit does not cover/u);
+  sapflow[1].audio.packets.pop();
+  assert.throws(() => verifyPackagedAudio(input, sapflow), /missing interior access units/u);
+});
+
+test("packaged AAC opt-in requires the live audience profile before checking tools", () => {
+  const path = fileURLToPath(new URL("./support/prepare-live-boundary-packagers.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [path, "--output", "unused", "--verify-packaged-audio"], { encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /--verify-packaged-audio requires --live-audience/u);
 });
 
 for (const sourceSeconds of [64, 320]) test(`audience loader retains the ${sourceSeconds}s manifest's exact file identities`, async t => {
