@@ -4298,6 +4298,33 @@ verified peer bytes available to displace origin traffic in this pair.
 The overall cross-setting origin gate remained red.
 [Hosted playlist-refresh receipts](https://github.com/forgesworn/relayswarm/actions/runs/48440438625/artifacts/16357822268)
 
+### Longer peer windows after verified delivery
+
+At `baa2a9a`, Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1-3ubuntu5
+packaged the same encoded 720p and UHD input. Chrome 159.0.8154.58 ran 24
+30-second rooms with two viewers each. Both viewers used an eight-second
+live target, and the donor's peer link was capped at 10 Mbit/s. The
+candidate used the bounded window for training. It could use the existing
+peer deadline after an earlier load accepted verified payload on the
+same admitted link and media scope, with HTTP fetching its share first.
+
+All four measured-versus-bounded pairs matched the accepted media and
+live lag. Thirteen accepted UHD objects used an extended window. Across
+those objects, 33 verified ranges arrived beyond the shorter deadline.
+The matched and whole-room origin body savings were equal in each pair.
+
+| Packager | Origin bytes saved, repeat 1 | Origin bytes saved, repeat 2 |
+|----------|-----------------------------:|-----------------------------:|
+| Sapflow | 2,523,136 B (1.20%) | 4,718,592 B (2.26%) |
+| Stock FFmpeg | 2,359,296 B (1.12%) | 6,995,968 B (3.32%) |
+
+All 48 viewer windows completed with zero stalls or fatal errors. The
+measured RelaySwarm rooms recorded nine drops across Sapflow viewers and
+zero across stock FFmpeg viewers. The bounded Sapflow audience recorded
+168 drops in one repeat. Plain HLS also recorded drops on both packagers.
+The strict playback gate failed. The policy remains qualification-only.
+[Paired peer-window receipts](https://github.com/forgesworn/relayswarm/actions/runs/48461286289/artifacts/16363930238)
+
 ### Repair of one refused UHD peer piece in Chrome
 
 At `33eacda`, the pinned Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1
