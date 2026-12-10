@@ -158,6 +158,19 @@ retain the complete source and binary identities.
   fragments measure 5,977,762 and 5,975,232 bytes respectively. The staged
   240p/360p comparison retains the maintained signed peer delivery and
   automatic quality switch assertions. Its admission controls passed offline.
+- **Exact-candidate UHD comparator.** The five-minute capped engine test on
+  `74e1340` uses an 8-second donor target and an 11-second audience target
+  in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
+  check exercised the existing HTTP classifier and matched-media catalogue
+  against both retained fMP4 ledgers. The classifier counts both
+  initialisation objects per arm, and the catalogue refused their
+  non-segment identities. The MPEG-TS catalogue control and the later
+  fMP4-aware catalogue control passed. The separate audience-delay mode on
+  `74e1340` uses a 30-second observation and excludes the equal-egress
+  option. The preflight seal is
+  `69b861d55aac01a047acdd85af87fba857d4f4d2ec3e9765e4fdc8a74f7b2126`.
+  The check covers code and ledger identities. Playback and fixture-byte
+  verification for an exact-candidate UHD engine comparison remain open.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
