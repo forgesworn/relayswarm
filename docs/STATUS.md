@@ -61,7 +61,16 @@ retain the complete source and binary identities.
   initial and 20 s sustained playback windows, but its sustained playback
   and reserve checkpoint finished 4.219 s after the sender's fixed EOF.
   Stock FFmpeg's initial playback check counted three dropped frames. The
-  replay collected no matched Chrome recovery result. Both arms cleaned up.
+  first replay collected no matched Chrome recovery result. Preparing the
+  browser and observing signed preroll earlier allowed the second replay to
+  retain the same cut, 20 s of verified visible playback and the six-second
+  reserve gate. On macOS arm64 Chrome 158, Sapflow and stock FFmpeg both
+  recovered the original viewer after a 3.900 s and 3.901 s sender
+  exit-to-relaunch interval respectively. Both counted zero drops and stalls
+  through recovery. They held 7.92 s and 7.96 s of native playable buffer at
+  checkpoints 4.49 s and 5.13 s before sender EOF. Each arm's signed old and
+  first fresh segments matched its raw comparison bytes. Both replays
+  cleaned up.
 - **2160p30 adaptive playback.** In 30 s Linux arm64 origin-only rooms on
   `27c1e2f`, both packagers played 720p and 2160p with software decoding. All
   four Chrome seats missed the zero-drop gate. The first counter increases
