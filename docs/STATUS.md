@@ -788,6 +788,17 @@ in the bounded stock FFmpeg RelaySwarm rooms had zero drops. The full
 campaign failed strict playback and cross-setting origin qualification.
 [Hosted five-minute adaptive receipts](https://github.com/forgesworn/relayswarm/actions/runs/48421888321/artifacts/16351200088)
 
+Across both five-minute campaigns, the fixture ledgers matched all 159
+opening video key packets per rendition against the shared inputs. Including
+one initialisation object and the 159 segments, Sapflow produced 398,606 B
+more per rendition than stock FFmpeg, or 0.32% at 720p and 0.040% at UHD.
+The per-segment size differences were identical at both resolutions in
+both campaigns. This measures packaged object size. The fixture capture
+verified video packet payloads and used shared input AAC. The ledgers do
+not attribute the size difference to individual tracks or container fields.
+[First fixture ledger](https://github.com/forgesworn/relayswarm/actions/runs/48421888321/artifacts/16351200088) ·
+[Second fixture ledger](https://github.com/forgesworn/relayswarm/actions/runs/48440438625/artifacts/16357822268)
+
 #### Playlist refresh and bandwidth sampling
 
 At `9b08304`, RelaySwarm began tracking peer delivery on the exact load

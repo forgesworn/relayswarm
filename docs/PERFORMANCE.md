@@ -314,6 +314,30 @@ Use `--live-engine-comparison` or `--capped-live-engine-comparison` for the
 `--startup-diagnostics` to the capped profile to capture the timing from
 publication through visible playback.
 
+## Verified object delivery over WebRTC and WebTransport
+
+The hosted Chrome tests transferred 6 MiB objects between two Linux network
+namespaces at about 24 ms RTT with zero measured queue drops. Each arm used
+the same payload, integrity check and three-second deadline. Timing began
+after the connection was ready. The p95 uses verified, on-time transfers.
+
+| Connection | RelaySwarm WebRTC, on time / p95 | Go WebTransport to Chrome, on time / p95 |
+|------------|----------------------------------:|----------------------------------------:|
+| Fresh | 24/24 · 2,815.5 ms | 24/24 · 208.5 ms |
+| Reused, requests 2–6 | 39/40 · 2,929.5 ms | 40/40 · 118.0 ms |
+
+The WebRTC arm had a Chrome donor. The WebTransport arm had a reachable Go
+server. A separate macOS loopback test used the same Go server for HTTP/2
+and WebTransport. At four viewers both met every deadline. HTTP/2 measured
+69.5–81.9 ms p90 and 0.33–0.36 s Go CPU per arm, compared with 130.6–173.8 ms
+and 1.80–1.83 s for WebTransport, across the two arm orders. The next
+production comparison needs decoded live playback and verified delivery on
+physical devices across networks, including direct WebRTC, TURN and managed
+origin routes with HTTP/2 as a baseline.
+[Fresh connection receipts](https://github.com/forgesworn/relayswarm/actions/runs/48205050899) ·
+[Reused connection receipts](https://github.com/forgesworn/relayswarm/actions/runs/48208473614) ·
+[Origin fan-out measurements](https://github.com/forgesworn/relayswarm/blob/068b72f/docs/PERFORMANCE.md#http2-and-webtransport-origin-fan-out)
+
 ## Changes and measurements
 
 ### Peer links and the WebAssembly boundary

@@ -59,8 +59,12 @@ The October entries record earlier deployed pilots.
   bodies at that target. Sapflow and the stock FFmpeg reference had zero
   stalls but dropped frames across both delivery modes. Moving the audience
   to the 11-second target in the short Sapflow trials increased origin
-  response bytes in both trial orders. The strict playback gate remains open.
-  [Sapflow playback evidence](STATUS.md#native-sapflow-playback-9-december-2026)
+  response bytes in both trial orders. The experimental broadcaster accepts
+  one encoded Sapflow rendition. The adaptive browser qualification packages
+  the 720p and UHD inputs separately, then replays them on a shared publication
+  clock. Live native adaptive ingest and the strict playback gate remain open.
+  [Sapflow playback evidence](STATUS.md#native-sapflow-playback-9-december-2026) ·
+  [Native broadcaster source](BROADCASTING.md#native-sapflow-source)
 - **P04 admission.** Merged fixes preserve shared request capacity after an
   address refusal and charge completed ticket issuance against the window in
   effect when the ticket completes. Field capacity remains open.
