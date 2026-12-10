@@ -819,7 +819,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
       // first verified peer object become accepted-player contribution.
       const args = startup.response;
       const mark = terminal.context[WARM_AHEAD];
-      onReuse?.(terminal.context, args[0].data.byteLength, mark?.peerBytes ?? 0);
+      onReuse?.(terminal.context, args[0].data.byteLength, mark?.peerBytes ?? 0, args[1]);
       if (!startupCurrent()) return;
       if (!allowed()) return endStartup('cancelled', 'not-allowed');
       // Internal accounting has no host notification. Keep cancellation
@@ -1012,7 +1012,7 @@ export function createWarmAhead({ Loader, next, authorise, verify, reserve = () 
           const data = row.data.slice(0);
           counters.localReuseBytes += data.byteLength;
           if (!row.accepted) { row.accepted = true; row.accept?.(context); counters.consumedPeerBytes += row.peerBytes; }
-          onReuse?.(context, data.byteLength, row.peerBytes);
+          onReuse?.(context, data.byteLength, row.peerBytes, this.stats);
           callbacks.onSuccess({ ...row.response, data }, this.stats, context, row.details);
           queueMicrotask(pump);
         });

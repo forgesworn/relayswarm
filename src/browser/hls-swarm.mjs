@@ -549,7 +549,7 @@ class HlsSwarm {
     this.hintSizes = new Map();
     this.hintOriginRates = [];
     this.hintGeneration = 0;
-    this.peerFragments = new WeakSet();
+    this.peerAbrStats = this.options.abrIgnorePeers ? new WeakSet() : null;
     this.originalTrigger = null;
     this.counters = {
       originLoaded: 0,
@@ -750,7 +750,12 @@ class HlsSwarm {
             return 0;
           },
           onVerified: (permit, data) => { this.#dropHeld(permit.key); this.#hold(permit.key, new Uint8Array(data)); return this.held.has(permit.key); },
-          onReuse: (context, _bytes, peerBytes) => { if (peerBytes > 0 && context.frag) this.peerFragments.add(context.frag); },
+          onReuse: (_context, _bytes, peerBytes, stats) => {
+            if (stats && this.peerAbrStats) {
+              if (peerBytes > 0) this.peerAbrStats.add(stats);
+              else this.peerAbrStats.delete(stats);
+            }
+          },
         });
         hls.config.fLoader = this.warmAhead.Loader;
         const media = hls.media;
@@ -798,14 +803,20 @@ class HlsSwarm {
   // and FRAG_BUFFERED. For a peer-delivered fragment those samples are
   // dropped for the length of that dispatch only; the estimator is looked up
   // each time because hls.js replaces it on an emergency switch.
+  // A live playlist refresh can replace the fragment while retaining its stats.
   #withholdPeerAbrSamples(hls) {
     const swarm = this, trigger = hls.trigger;
     if (typeof trigger !== "function") return;
     this.originalTrigger = trigger;
     this.triggerWasOwn = Object.hasOwn(hls, "trigger");
     this.withheldTrigger = function (event, data) {
-      const estimator = (event === "hlsFragLoaded" || event === "hlsFragBuffered") && data?.frag && swarm.peerFragments.has(data.frag)
-        ? hls.abrController?.bwEstimator : null;
+      if (swarm.stopped || (event !== "hlsFragLoaded" && event !== "hlsFragBuffered")) return trigger.call(this, event, data);
+      const partStats = data?.part?.stats;
+      // Follow the pinned ABR controller's choice, including its aggregate
+      // fragment fallback for a buffered part without its own loaded bytes.
+      const usesPart = event === "hlsFragLoaded" ? data?.part : partStats?.loaded;
+      const stats = usesPart ? partStats : data?.frag?.stats;
+      const estimator = swarm.peerAbrStats.has(stats) ? hls.abrController?.bwEstimator : null;
       if (!estimator || typeof estimator.sample !== "function" || typeof estimator.sampleTTFB !== "function") return trigger.call(this, event, data);
       const skip = () => { swarm.counters.abrPeerSamplesWithheld += 1; };
       const saved = ["sample", "sampleTTFB"].map((name) => [name, Object.getOwnPropertyDescriptor(estimator, name)]);
@@ -1277,7 +1288,9 @@ class HlsSwarm {
         this.peerStats = null;
         this.originTrace = null;
         this.peerContext = context;
-        if (context?.frag) swarm.peerFragments.delete(context.frag);
+        // A custom loader can reuse a mutable stats object for a fresh load.
+        // Keep accepted provenance through destroy: hls.js samples afterwards.
+        swarm.peerAbrStats?.delete(this.inner.stats);
         const budgetGeometry = { source: "unobserved", positionSource: null, currentTime: null, bufferedEnd: null, playableEnd: null, fragmentStart: null, originReserveMs: null, uncappedMs: null };
         const budgetMs = swarm.#peerBudget(context, budgetGeometry);
         let warmOwner = null, mixedGeometry = budgetGeometry, mixedSource = budgetGeometry.source;
@@ -2238,7 +2251,7 @@ class HlsSwarm {
           this.#noteUsefulLink(link, contributed.get(link.pc), refreshed.get(link.pc));
       }
     }
-    const commit = acceptedContext => {
+    const commit = () => {
       if (peerBytes > 0) this.counters.peerFirstLoaded += 1;
       this.counters.peerFirstBytes += peerBytes;
       if (peerBytes > 0) {
@@ -2263,7 +2276,6 @@ class HlsSwarm {
         if (this.discovery.verified(result.discoveryContext) && this.discovery.window?.context === result.discoveryContext) this.#endDiscovery();
         if (this.firstPeerSegmentAtMs === null) this.firstPeerSegmentAtMs = Date.now() - this.startedAt;
         pushSample(this.peerLatencySamples, end - t0);
-        if (acceptedContext.frag) this.peerFragments.add(acceptedContext.frag);
       }
     };
     const notify = () => {
@@ -2278,9 +2290,16 @@ class HlsSwarm {
         }
       }
     };
-    const accept = acceptedContext => { commit(acceptedContext); notify(); };
+    const accept = () => { commit(); notify(); };
     if (context[WARM_AHEAD]) Object.assign(context[WARM_AHEAD], { peerBytes, accept, commit, notify });
-    else accept(context);
+    else {
+      if (peerBytes > 0 && this.peerAbrStats) {
+        this.peerAbrStats.add(loader.peerStats);
+        // hls.js also adds a successfully loaded part's stats to this total.
+        if (context.part?.stats === loader.peerStats && context.frag?.stats) this.peerAbrStats.add(context.frag.stats);
+      }
+      accept();
+    }
     // #hold keeps nothing while serving is off or the key is already held.
     if (!context[WARM_AHEAD] && this.#servingAllowed() && !this.held.has(result.key)) this.#hold(result.key, result.bytes.slice());
     callbacks.onSuccess({ url: context.url, data: result.bytes.buffer, code: 200 }, loader.peerStats, context, null);

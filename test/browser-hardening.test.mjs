@@ -1351,27 +1351,71 @@ test("a peer request is skipped for origin when the time left is below the faste
   } finally { await fixture.close(); }
 });
 
-// hls.js samples its bandwidth and first-byte estimates while it dispatches
-// these two events; the fake player does the same.
-test("abrIgnorePeers keeps a peer-delivered fragment out of the player's ABR estimate", async () => {
-  const samples = [];
+function abrFixturePlayer(samples) {
   const estimator = { sample: (ms, bytes) => samples.push(["bandwidth", ms, bytes]), sampleTTFB: (ms) => samples.push(["ttfb", ms]) };
-  function trigger(event, data) { this.abrController.bwEstimator.sampleTTFB(5); this.abrController.bwEstimator.sample(10, data.bytes); return event; }
+  function trigger(event, { frag, part }) {
+    if (event === "hlsFragLoaded") {
+      const { start, first } = (part ?? frag).stats.loading;
+      this.abrController.bwEstimator.sampleTTFB(first - start);
+    }
+    if (event === "hlsFragBuffered") this.abrController.bwEstimator.sample(10, (part?.stats.loaded ? part : frag).stats.loaded);
+    return event;
+  }
+  return { abrController: { bwEstimator: estimator }, trigger };
+}
+
+class ReusableStatsLoader extends Loader {
+  load(context, config, callbacks) {
+    Object.assign(this.stats, { loaded: 32, loading: { start: 10, first: 15, end: 20 } });
+    super.load(context, config, callbacks);
+  }
+}
+
+test("abrIgnorePeers keeps a peer-delivered fragment out of the player's ABR estimate", async () => {
+  const samples = [], player = abrFixturePlayer(samples);
   const playback = peerPlaybackOptions(1000);
-  const fixture = await linkedFixture({ ...playback.options, abrIgnorePeers: true, WebSocketImpl: memoryRelaySocket() }, Loader, { abrController: { bwEstimator: estimator }, trigger });
+  let allowPeer = true;
+  const fixture = await linkedFixture({ ...playback.options, getCommitment: () => allowPeer ? playback.options.getCommitment() : null,
+    abrIgnorePeers: true, WebSocketImpl: memoryRelaySocket() }, ReusableStatsLoader, player);
   try {
     const channel = await fixture.addPeer(new ServingChannel(playback.bytes, 5, [], "holder"));
     channel.receive(JSON.stringify({ t: "have", keys: [playback.key] }));
-    assert.deepEqual(new Uint8Array((await fixture.load()).data), playback.bytes);
-    assert.equal(fixture.hls.trigger("hlsFragLoaded", { frag: context.frag, bytes: 32 }), "hlsFragLoaded");
-    fixture.hls.trigger("hlsFragBuffered", { frag: context.frag, bytes: 32 });
-    assert.deepEqual(samples, [], "the peer delivery is not sampled");
-    fixture.hls.trigger("hlsFragBuffered", { frag: { sn: 2, level: 0, cc: 0 }, bytes: 64 });
-    fixture.hls.trigger("hlsLevelLoaded", { frag: context.frag, bytes: 16 });
-    assert.deepEqual(samples, [["ttfb", 5], ["bandwidth", 10, 64], ["ttfb", 5], ["bandwidth", 10, 16]], "other fragments and events are sampled as before");
-    assert.equal(fixture.swarm.metrics().segments.abrPeerSamplesWithheld, 4);
+    const loader = new fixture.hls.config.fLoader({});
+    // FragmentLoader assigns this reference before loader.load and destroys
+    // the successful loader synchronously in the onSuccess callback.
+    const load = (loader, frag) => new Promise(resolve => {
+      frag.stats = loader.stats;
+      loader.load({ ...context, frag }, {}, { onSuccess: (response, stats) => {
+        assert.equal(stats, frag.stats);
+        loader.destroy();
+        resolve(response.data);
+      } });
+    });
+    const frag = { ...context.frag };
+    sameBytes(new Uint8Array(await load(loader, frag)), playback.bytes);
+    assert.equal(fixture.swarm.metrics().bytes.peerFirst, 32);
+    assert.equal(fixture.hls.trigger("hlsFragLoaded", { frag }), "hlsFragLoaded");
+    // The live controller copies the original stats onto the refreshed
+    // fragment when it resolves the context for parsing and append.
+    const refreshed = { ...frag };
+    fixture.hls.trigger("hlsFragBuffered", { frag: refreshed, stats: refreshed.stats });
+    assert.deepEqual(samples, [], "replacing the fragment must not sample the accepted peer delivery");
+
+    allowPeer = false;
+    await load(new fixture.hls.config.fLoader({}), frag);
+    assert.notEqual(frag.stats, refreshed.stats);
+    fixture.hls.trigger("hlsFragLoaded", { frag });
+    fixture.hls.trigger("hlsFragBuffered", { frag, stats: frag.stats });
+    fixture.hls.trigger("hlsFragBuffered", { frag: refreshed, stats: refreshed.stats });
+    assert.deepEqual(samples, [["ttfb", 5], ["bandwidth", 10, 32]], "fresh origin retry stats sample without clearing the old delivery's provenance");
+    await load(loader, refreshed);
+    fixture.hls.trigger("hlsFragLoaded", { frag: refreshed });
+    fixture.hls.trigger("hlsFragBuffered", { frag: refreshed, stats: refreshed.stats });
+    assert.deepEqual(samples, [["ttfb", 5], ["bandwidth", 10, 32], ["ttfb", 5], ["bandwidth", 10, 32]],
+      "a reused loader's newly initialised origin stats sample normally");
+    assert.equal(fixture.swarm.metrics().segments.abrPeerSamplesWithheld, 3);
   } finally { await fixture.close(); }
-  assert.equal(fixture.hls.trigger, trigger, "stop restores the player's dispatch");
+  assert.equal(fixture.hls.trigger, player.trigger, "stop restores the player's dispatch");
   const swarm = createHlsSwarm({ ...base, relays: ["wss://relay.example"], mode: "shadow", abrIgnorePeers: "yes" });
   assert.equal(swarm.metrics().disabledReason, "invalid-abr-option");
   swarm.stop();
@@ -2183,21 +2227,37 @@ test("fresh live-edge objects wait for a same-rendition contributor without dela
 });
 
 test("later LL-HLS parts use their own playback position while retaining the HTTP reserve", async () => {
-  const playback = peerPlaybackOptions(1000), trace = [];
+  const playback = peerPlaybackOptions(1000), trace = [], samples = [];
   const signed = signedFixture({ key: playback.key, part: 1, sha256: createHash("sha256").update(playback.bytes).digest("hex") });
-  const fixture = await linkedFixture({ ...playback.options, swarmParts: true, streamEvent: signed.options.streamEvent, getCommitment: () => signed.event });
+  const fixture = await linkedFixture({ ...playback.options, swarmParts: true, streamEvent: signed.options.streamEvent,
+    getCommitment: () => signed.event, abrIgnorePeers: true }, ReusableStatsLoader, abrFixturePlayer(samples));
   try {
     fixture.hls.media = { currentTime: 10, buffered: { length: 1, start: () => 0, end: () => 13 } };
     const peer = await fixture.addPeer(new ServingChannel(playback.bytes, 2, trace, "part-contributor"));
     peer.receive(JSON.stringify({ t: "have", keys: [playback.key] }));
-    const partContext = { ...context, frag: { ...context.frag, start: 12 }, part: { index: 1, start: 13 } };
-    await new Promise((resolve) => new fixture.hls.config.fLoader({}).load(partContext, {}, { onSuccess: resolve }));
+    const frag = { ...context.frag, start: 12, stats: new LoadStats() };
+    const loadPart = (part) => new Promise(resolve => {
+      const loader = new fixture.hls.config.fLoader({});
+      part.stats = loader.stats;
+      loader.load({ ...context, frag, part }, {}, { onSuccess: (_response, stats) => {
+        frag.stats.loaded += stats.loaded;
+        resolve(part);
+      } });
+    });
+    const peerPart = await loadPart({ index: 1, start: 13 });
     assert.deepEqual(trace, ["part-contributor"]);
     assert.equal(fixture.swarm.metrics().segments.peerFirstLoaded, 1);
+    fixture.hls.trigger("hlsFragLoaded", { frag, part: peerPart });
+    fixture.hls.trigger("hlsFragBuffered", { frag, part: peerPart });
     fixture.hls.media.currentTime = 11;
-    await new Promise((resolve) => new fixture.hls.config.fLoader({}).load(partContext, {}, { onSuccess: resolve }));
+    const originPart = await loadPart({ index: 1, start: 13 });
     assert.equal(fixture.swarm.metrics().segments.originFallbacks, 1, "two seconds of remaining buffer are reserved for HTTP");
     assert.deepEqual(trace, ["part-contributor"]);
+    fixture.hls.trigger("hlsFragLoaded", { frag, part: originPart });
+    fixture.hls.trigger("hlsFragBuffered", { frag, part: originPart });
+    fixture.hls.trigger("hlsFragBuffered", { frag, part: { stats: new LoadStats() } });
+    assert.deepEqual(samples, [["ttfb", 5], ["bandwidth", 10, 32]], "origin part samples, but the aggregate that includes peer bytes does not");
+    assert.equal(fixture.swarm.metrics().segments.abrPeerSamplesWithheld, 3);
   } finally { await fixture.close(); }
 });
 
@@ -5222,7 +5282,7 @@ function sameBytes(actual, expected, message) {
     message ?? `got ${actual.length} bytes, expected ${expected.length}`);
 }
 
-async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, onPeerDelivery = null, extraObjects = [], swarmOptions = {} }) {
+async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, multiHolder = true, framing = 2, commitmentVersion = 3, originFallbackMs = 3_000, originDelayMs = 0, wholeOriginDelayMs = 0, holdWholeOrigin = false, ignoreRanges = false, rangeMetadata = null, traceRequests = 0, peerSupplyHint = false, onPlayerHint = null, beforeCommitment = null, onPeerDelivery = null, extraObjects = [], swarmOptions = {}, player = {} }) {
   const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 131 + 17) % 251);
   // The player's loader. It answers a range from the same object; its whole
   // segment is different bytes, so a whole-segment fallback shows.
@@ -5267,7 +5327,7 @@ async function multiFixture(t, { holders, OriginLoader = null, size = 200_000, m
     if (!objects.length) return signed.event;
     return objects.find(row => row.pathname === new URL(args[0].url).pathname)?.event ?? signed.event;
   }, originFallbackMs, segmentKey: (url) => new URL(url).pathname, coreWasm: multiCore, multiHolder, traceRequests, peerSupplyHint,
-  onPlayerHint, onPeerDelivery, WebSocketImpl: memoryRelaySocket(), ...swarmOptions }, OriginLoader ?? RangeLoader);
+  onPlayerHint, onPeerDelivery, WebSocketImpl: memoryRelaySocket(), ...swarmOptions }, OriginLoader ?? RangeLoader, player);
   await until(() => f.swarm.metrics().core.state === "ready");
   const channels = [];
   for (const options of holders) {
@@ -6087,6 +6147,7 @@ for (const playlistState of ['vod', 'live', 'unknown', 'live-demand-before-have'
   // scheduling is excluded from this controller's synthetic policy time; the
   // separate manager control retains the original 25 ms cache recovery boundary.
   const pair = await framingPairFixture(t, { pairedState: true }), actors = [], source = [], loaders = new Set(), objects = new Map(), events = new Map();
+  const abrSamples = [[], []];
   const size = 1024 * 1024, secret = generateSecretKey(), seconds = Math.floor(Date.now() / 1000);
   const streamEvent = finalizeEvent({ kind: 30311, created_at: seconds,
     tags: [['d', 'reciprocal-futures'], ['relayswarm', 'redistribute', '1']], content: '' }, secret);
@@ -6179,8 +6240,8 @@ for (const playlistState of ['vod', 'live', 'unknown', 'live-demand-before-have'
       }
       const media = Object.assign(new EventTarget(), { currentTime: 0, paused: false, ended: false, seeking: false,
         readyState: 4, playbackRate: 1, buffered: { length: 0 } });
-      actors.push(await settle(pair.make({ OriginLoader: Source, player: { media }, swarmOptions: {
-        streamEvent, getCommitment, warmAhead: true, bufferedMixedRanges: true, zeroBudgetPeerRace: true,
+      actors.push(await settle(pair.make({ OriginLoader: Source, player: { media, ...abrFixturePlayer(abrSamples[actor]) }, swarmOptions: {
+        streamEvent, getCommitment, warmAhead: true, bufferedMixedRanges: true, zeroBudgetPeerRace: true, abrIgnorePeers: true,
         sustainablePeerWait: true, originReserveMs: 2000, maxPeerWaitMs: 2500, traceRequests: 4096 } })));
     }
     await wait(() => actors.every(f => f.swarm.metrics().peers.connected === 1));
@@ -6300,9 +6361,18 @@ for (const playlistState of ['vod', 'live', 'unknown', 'live-demand-before-have'
       assert(f.swarm.trace().rows.some(row => row.k === 'xfer' && row.op === 'start' && row.exclusiveOrigin === true &&
         row.out.c.some(command => command.t === 'request') && row.out.c.some(command => command.t === 'origin')), 'actual Core mixed plan consumes the other holder');
       const credit = metrics.bytes.peerFirst, before = source.length;
-      sameBytes(await settle(invoke(actor, details[actor].fragments[2]).response), objects.get(paths[1]));
-      assert.equal(f.swarm.metrics().bytes.peerFirst, credit, 'reusing the same future cannot credit it twice');
+      const frag = details[actor].fragments[2];
+      sameBytes(await settle(invoke(actor, frag).response), objects.get(paths[1]));
+      const after = f.swarm.metrics();
+      assert.equal(after.bytes.peerFirst, credit, 'reusing the same future cannot credit it twice');
+      assert.equal(after.warmAhead.localReuseBytes - metrics.warmAhead.localReuseBytes, size);
       assert.equal(source.length, before);
+      f.hls.trigger('hlsFragLoaded', { frag });
+      f.hls.trigger('hlsFragBuffered', { frag: { sn: frag.sn, level: frag.level, cc: frag.cc, stats: frag.stats } });
+      // The second future is owned by actor 1. Both players reused their
+      // genuine cached object, but only actor 0's contains peer bytes.
+      assert.equal(abrSamples[actor].length, actor === 0 ? 0 : 2);
+      assert.equal(f.swarm.metrics().segments.abrPeerSamplesWithheld, actor === 0 ? 2 : 0);
     }
     flagOff();
     assert(keyWork.operations > 0, 'the fixed metadata digest phase actually ran');
@@ -9010,20 +9080,26 @@ test("multi-holder: a holder too slow for the deadline is abandoned early and it
 });
 
 test("multi-holder: origin ranges go through the player's loader with its config", async (t) => {
-  const observed = [];
-  const f = await multiFixture(t, { holders: [{ silent: true }], size: 12 * 65_536, originFallbackMs: 400, onPeerDelivery: value => observed.push(value) });
+  const observed = [], samples = [];
+  const f = await multiFixture(t, { holders: [{ silent: true }], size: 12 * 65_536, originFallbackMs: 400,
+    onPeerDelivery: value => observed.push(value), swarmOptions: { abrIgnorePeers: true }, player: abrFixturePlayer(samples) });
   try {
-    sameBytes(await f.load(), f.bytes);
+    const loader = new f.hls.config.fLoader(f.hlsConfig);
+    const frag = { ...multiContext.frag, stats: loader.stats };
+    const result = await new Promise(resolve => loader.load({ ...multiContext, frag }, f.loaderConfig, { onSuccess: resolve }));
+    sameBytes(new Uint8Array(result.data), f.bytes);
     assert.ok(f.rangeLoaders.length > 0);
     for (const { config, loaderConfig, context } of f.rangeLoaders) {
       assert.equal(config, f.hlsConfig, "the hls.js config, with its xhrSetup");
       assert.equal(loaderConfig, f.loaderConfig, "the fragment's own load policy");
       assert.equal(context.url, multiContext.url);
-      assert.equal(context.frag, multiContext.frag);
+      assert.equal(context.frag, frag);
     }
     assert.equal(multiContext.rangeEnd, undefined, "the player's context is not changed");
     assert.equal(f.swarm.metrics().bytes.peerFirst, 0);
     assert.deepEqual(observed, [], "an all-origin transfer has no peer contribution");
+    f.hls.trigger("hlsFragBuffered", { frag: { ...frag } });
+    assert.deepEqual(samples, [["bandwidth", 10, f.bytes.length]], "a completed ranged transfer with no peer bytes remains eligible for ABR");
     assert.equal(f.swarm.metrics().segments.firstPeerSegmentAtMs, null);
     assert.equal(f.swarm.metrics().segments.peerLatencyMedianMs, null);
     assert.equal(f.swarm.metrics().neighbourDiscovery.counters.verified, 0);
