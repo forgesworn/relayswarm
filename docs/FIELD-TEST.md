@@ -231,8 +231,10 @@ packages the same feeds at real-time speed. Each arm uses the demo publisher
 and the same headless Chrome build. The test switches from 720p to 2160p
 and requires advancing native video and audio from exact signed media objects
 published after Start at both levels. The companion packet receipt checks
-the AAC payloads and video-relative timestamps of the complete capture,
-recording pre-key and terminal differences separately from interior coverage.
+the AAC payloads and video-relative timestamps of the complete capture.
+It reads sample durations from the fMP4 tables and matches the packaged
+sample order, timestamps and payload hashes against the demuxed packets.
+It records pre-key and terminal differences separately from interior coverage.
 The workflow retains the input, playback and packet receipts.
 
 For the native-path three-second audience delay diagnostic, dispatch with

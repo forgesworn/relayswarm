@@ -11,6 +11,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { parseHlsMaster, parseHlsMedia } from "../../src/hls-media-catalogue.mjs";
+import { readPackagedAacSamples, readPackagedAacTrack } from "./packaged-aac-fmp4.mjs";
 
 const run = promisify(execFile), hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const MiB = 1024 * 1024, inputSeconds = 22, segmentSeconds = 2, frameRate = 30;
@@ -439,19 +440,33 @@ function aacTimeBase(stream) {
   return Number(/^1\/(\d{1,7})$/u.exec(stream?.time_base)?.[1]);
 }
 
-function aacTrack({ stream, packets }, sequence, location) {
+function rawAacMatches(packet, sample) {
+  return packet.dts === sample.dts && packet.pts === sample.pts &&
+    Number(packet.size) === sample.size && packet.data_hash === `SHA256:${sample.sha256}`;
+}
+
+function aacTrack({ stream, packets, raw }, sequence, location) {
   Object.assign(location, { sequence, packetIndex: null, sourceIndex: null });
   assert.ok(stream?.codec_name === "aac" && stream.profile === "LC" && stream.sample_rate === "48000" &&
     (stream.channels === 1 || stream.channels === 2), "Expected one 48 kHz AAC-LC track");
   const timeBase = aacTimeBase(stream);
   assert.ok(timeBase > 0, "Invalid AAC time base");
+  if (raw) {
+    assert.ok(!raw.error, raw.error);
+    assert.ok(raw.trackId === Number(stream.id) && raw.timeScale === timeBase,
+      "The AAC track identifier or timescale differs from the fMP4 sample table");
+    assert.equal(packets.length, raw.samples.length, "AAC access-unit count differs between the fMP4 sample table and the demuxer");
+  }
   const extradataSha256 = packetHash({ data_hash: stream.extradata_hash });
   return {
     config: { profile: stream.profile, sampleRate: Number(stream.sample_rate), channels: stream.channels,
       timeBase: stream.time_base, extradataSha256 },
     packets: packets.map((packet, packetIndex) => {
       location.packetIndex = packetIndex;
-      const { dts, pts, duration } = packet;
+      const { dts, pts } = packet;
+      const sample = raw?.samples[packetIndex];
+      if (sample) assert.ok(rawAacMatches(packet, sample), "Demuxed AAC payload or timestamps differ from the fMP4 sample");
+      const duration = sample?.duration ?? packet.duration;
       assert.ok(Number.isSafeInteger(dts) && Number.isSafeInteger(pts) && Number.isSafeInteger(duration) &&
         duration > 0 && typeof packet.flags === "string",
         "Invalid AAC packet timestamps or duration");
@@ -548,7 +563,7 @@ export function verifyPackagedAudio(input, segments, location = {}) {
     edges: {
       preKeyAccessUnits: interiorStart, omittedPreKeyAccessUnits: firstSourceIndex,
       terminalStraddlingAccessUnits: afterWindow - interiorEnd, omittedTerminalStraddlingAccessUnits: afterWindow - endSourceIndex,
-      afterWindowAccessUnits: source.packets.length - afterWindow, lastDemuxedDurationSeconds: packets.at(-1).durationSeconds,
+      afterWindowAccessUnits: source.packets.length - afterWindow, lastSampleDurationSeconds: last.durationSeconds,
       trim,
     },
     maxClockErrorSeconds, maxAdjacentDurationErrorSeconds, splits,
@@ -631,19 +646,55 @@ function inspectAacFailure(input, segments, location) {
   };
 }
 
+function summariseAacSampleTable(segments) {
+  const measured = segments.filter(segment => segment.audio.raw);
+  if (measured.length === 0) return undefined;
+  let first, last, rawAccessUnits = 0, matchingDemuxAccessUnits = 0, missingDemuxDurations = 0, differentDemuxDurations = 0;
+  const errors = [];
+  for (const { sequence, audio: { raw, packets } } of measured) {
+    if (raw.error) {
+      if (errors.length < 4) errors.push({ sequence, error: raw.error });
+      continue;
+    }
+    first ??= { sequence, trackId: raw.trackId, timeScale: raw.timeScale, ...raw.samples[0] };
+    last = { sequence, trackId: raw.trackId, timeScale: raw.timeScale, ...raw.samples.at(-1) };
+    rawAccessUnits += raw.samples.length;
+    for (const [index, sample] of raw.samples.entries()) {
+      const packet = packets[index];
+      if (!packet || !rawAacMatches(packet, sample)) continue;
+      matchingDemuxAccessUnits++;
+      if (packet.duration == null) missingDemuxDurations++;
+      else if (packet.duration !== sample.duration) differentDemuxDurations++;
+    }
+  }
+  return { fragments: measured.length, rawAccessUnits, matchingDemuxAccessUnits, missingDemuxDurations,
+    differentDemuxDurations, first, last, errors };
+}
+
 export function packagedAudioResult(input, segments) {
   const location = {};
+  const sampleTable = summariseAacSampleTable(segments);
   try {
-    return verifyPackagedAudio(input, segments, location);
+    return { ...verifyPackagedAudio(input, segments, location), ...(sampleTable && { sampleTable }) };
   } catch (error) {
     if (error.code !== "ERR_ASSERTION") throw error;
-    return { ok: false, error: error.message, evidence: inspectAacFailure(input, segments, location) };
+    return { ok: false, error: error.message, evidence: inspectAacFailure(input, segments, location),
+      ...(sampleTable && { sampleTable }) };
+  }
+}
+
+function readAacTable(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (error.code !== "ERR_ASSERTION") throw error;
+    return { error: error.message };
   }
 }
 
 function probeSegment(probe, initialisation, bytes, verifyAudio) {
   const fields = "packet=flags,dts_time,pts_time,data_hash" + (verifyAudio
-    ? `,stream_index,${audioPacketEntries}${audioSideDataEntries}:stream=index,id,codec_type,codec_name,sample_rate,${audioStreamEntries}` : "");
+    ? `,stream_index,size,${audioPacketEntries}${audioSideDataEntries}:stream=index,id,codec_type,codec_name,sample_rate,${audioStreamEntries}` : "");
   const stdout = execFileSync(probe, ["-v", "error", ...(verifyAudio ? ["-probesize", String(9 * MiB), "-show_streams"] : ["-select_streams", "v:0"]),
     "-show_packets", "-show_data_hash", "sha256", "-show_entries", fields, "-of", "json", "pipe:0"],
   { input: Buffer.concat([initialisation, bytes]), encoding: "utf8", timeout: 5000, maxBuffer: MiB });
@@ -686,6 +737,7 @@ async function verifySegments(arm, probe, signal, verifyAudio) {
   for (const { input, init, initFile, segments, directory } of arm) {
     const initialisation = directory ? await readSpooledAsset(directory, initFile, init, signal) : init;
     const audioSegments = verifyAudio ? [] : null;
+    const rawTrack = verifyAudio ? readAacTable(() => readPackagedAacTrack(initialisation)) : null;
     let elapsed = 0, epoch;
     for (const segment of segments) {
       signal.throwIfAborted();
@@ -699,8 +751,11 @@ async function verifySegments(arm, probe, signal, verifyAudio) {
       if (audioSegments) {
         const tracks = result.streams?.filter(stream => stream.codec_type === "audio");
         const stream = tracks?.length === 1 ? tracks[0] : null;
+        const raw = rawTrack.error ? rawTrack : readAacTable(() => ({
+          trackId: rawTrack.trackId, timeScale: rawTrack.timeScale, samples: readPackagedAacSamples(bytes, rawTrack),
+        }));
         audioSegments.push({ sequence: segment.sequence, videoDtsSeconds,
-          audio: { stream, tracks, packets: result.packets.filter(packet => packet.stream_index === stream?.index) } });
+          audio: { stream, tracks, raw, packets: result.packets.filter(packet => packet.stream_index === stream?.index) } });
       }
     }
     if (audioSegments) {
@@ -725,7 +780,7 @@ function pairedPackagedAudio(inputs, arms, tools, snapshot) {
     };
   });
   return { version: 1, ok: byRendition.every(row => row.ok), ...snapshot,
-    scope: "Complete captured fMP4 fragments, AAC access-unit payloads and ffprobe demux timestamps on a shared video epoch. FLV cannot identify encoder priming. Browser decoding and raw MP4 edit lists are outside this witness.",
+    scope: "Complete captured fMP4 fragments on a shared video epoch. Each AAC sample table supplies raw duration and agrees with the demuxed payloads and clocks. FLV cannot identify encoder priming.",
     audioClockToleranceSeconds, tools: Object.fromEntries(Object.entries(tools).map(([name, { path: _path, ...identity }]) => [name, identity])),
     byRendition, arms,
   };

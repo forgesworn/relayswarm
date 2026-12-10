@@ -16,9 +16,11 @@ on:
       - test/playback-native-media-trace.test.mjs
       - test/qualify-live-ffmpeg-builds.test.mjs
       - test/prepare-live-boundary-packagers.test.mjs
+      - test/packaged-aac-fmp4.test.mjs
       - test/sapflow-*.mjs
       - test/support/prepare-sapflow-uhd-input.mjs
       - test/support/prepare-live-boundary-packagers.mjs
+      - test/support/packaged-aac-fmp4.mjs
       - test/support/live-adaptive-ingest-*.mjs
       - test/support/playback-frame-drops.mjs
       - test/support/broadcast-recovery-frame-probe.mjs
@@ -163,7 +165,7 @@ jobs:
       - run: node --test test/playback-frame-drops.test.mjs test/sapflow-audience-delay-report.test.mjs
       - run: node --test test/playback-native-media-trace.test.mjs test/support/adaptive-chrome-cadence-comparison.test.mjs
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs test/sapflow-broadcast-pipeline.test.mjs
-      - run: node --test test/prepare-live-boundary-packagers.test.mjs
+      - run: node --test test/prepare-live-boundary-packagers.test.mjs test/packaged-aac-fmp4.test.mjs
 
   display-preflight:
     if: ${{ inputs.sapflow_uhd_frozen_cadence == 'display-preflight' }}

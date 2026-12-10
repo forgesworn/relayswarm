@@ -145,6 +145,41 @@ test("AAC rejection retains effective source matches and distinguishes absent pr
   assert.equal(result.evidence.matchedAccessUnits, 189);
 });
 
+test("AAC verification uses durations from matching fMP4 samples", () => {
+  const { input, stock } = audioExample();
+  for (const { audio } of stock) {
+    audio.stream.id = "0x2";
+    audio.raw = { trackId: 2, timeScale: 48000, samples: audio.packets.map((packet, index) => {
+      packet.size = "8";
+      const { dts, pts, duration, data_hash: hash } = packet;
+      return { dts, pts, duration, size: 8, offset: index * 8, sha256: hash.slice("SHA256:".length) };
+    }) };
+  }
+  delete stock[0].audio.packets[0].duration;
+  stock[1].audio.packets[1].duration += 128;
+  const result = packagedAudioResult(input, stock);
+  assert.equal(result.ok, true);
+  assert.equal(result.sampleTable.rawAccessUnits, 189);
+  assert.equal(result.sampleTable.matchingDemuxAccessUnits, 189);
+  assert.equal(result.sampleTable.missingDemuxDurations, 1);
+  assert.equal(result.sampleTable.differentDemuxDurations, 1);
+  assert.equal(result.sampleTable.first.duration, 1008);
+
+  for (const [change, message] of [
+    [samples => samples[1].sha256 = samples[0].sha256, /AAC payload or timestamps differ/u],
+    [samples => samples[1].dts++, /AAC payload or timestamps differ/u],
+    [samples => samples[1].size++, /AAC payload or timestamps differ/u],
+    [samples => samples.pop(), /AAC access-unit count differs/u],
+  ]) {
+    const segments = structuredClone(stock);
+    change(segments[0].audio.raw.samples);
+    const rejection = packagedAudioResult(input, segments);
+    assert.equal(rejection.ok, false);
+    assert.match(rejection.error, message);
+    assert.equal(rejection.sampleTable.matchingDemuxAccessUnits, 188);
+  }
+});
+
 test("AAC rejection distinguishes a missing at-key access unit, a safe pre-key omission and an unknown profile", () => {
   const { input, sapflow } = audioExample();
   input.firstVideoPacketPosition = "543";
