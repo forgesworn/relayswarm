@@ -4172,6 +4172,44 @@ The overall zero-drop gate still failed across the matched rooms.
 
 [Hosted full-window diagnostics and playback receipts](https://github.com/forgesworn/relayswarm/actions/runs/48370321987/artifacts/16320066455)
 
+### Five-minute bounded adaptive delivery
+
+At `e5a1f22`, Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1-3ubuntu5 packaged the
+same pre-encoded 720p and UHD ladder. The capture verified 159 two-second
+segments per rendition from a 320-second source. One Ubuntu x64 runner
+played 16 serial five-minute rooms in Chrome 159.0.8154.58. Each of the two
+repeats per packager used a fresh plain HLS room and a fresh RelaySwarm room
+for each delivery setting. Both roles used an eight-second live target.
+The audience used a six-second forward-buffer setting, and the donor
+peer link was capped at 10 Mbit/s. The archive holds the exact input,
+packager and browser SHA-256 values and all four browser receipts.
+
+Each bounded RelaySwarm room fetched 122.26–122.29 MB less from origin
+than its matched plain HLS room. The audience verified about 122 MB from
+peers per room. It completed 148 of 149 initial bounded peer ranges in
+each Sapflow repeat and 149 of 149 in each stock FFmpeg repeat.
+
+| Packager | Whole-room origin change from the ordinary RelaySwarm setting, repeat 1 | Repeat 2 |
+|-----------|------------------------------------------------------------------------|----------|
+| Sapflow | 106,496,000 B less | 106,397,696 B less |
+| Stock FFmpeg | 86,093,287 B more, different rendition choices | 106,430,464 B less |
+
+In the first stock FFmpeg repeat, the ordinary RelaySwarm audience chose
+720p in place of UHD for 30 sequences, 57–69 and 76–92. It rendered UHD for
+79.22% of the measured window. The bounded audience rendered UHD for
+99.26% and used 53,264,384 fewer origin bytes for their 123 common accepted
+objects. The differing rendition choices failed the full-cohort
+comparison. The other three repeats matched 153 accepted objects for
+each role and passed the origin savings comparison.
+
+All 32 viewer windows had zero stalls and fatal errors. Fifteen windows
+recorded a total of 952 dropped frames, including 486 in plain HLS rooms.
+Six viewers accounted for 920 drops in repeated bursts. The bounded
+Sapflow RelaySwarm rooms recorded three single drops. The four viewers
+in the bounded stock FFmpeg RelaySwarm rooms had zero drops. The full
+campaign failed strict playback and cross-setting origin qualification.
+[Hosted five-minute adaptive receipts](https://github.com/forgesworn/relayswarm/actions/runs/48421888321/artifacts/16351200088)
+
 ### Repair of one refused UHD peer piece in Chrome
 
 At `33eacda`, the pinned Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1
