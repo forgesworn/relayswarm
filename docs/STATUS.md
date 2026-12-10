@@ -834,6 +834,31 @@ The trace shows where selection diverged and leaves the skipped frames'
 queue admission times and the inputs to the renderer's selection unknown.
 [Hosted native burst trace and fixture ledgers](https://github.com/forgesworn/relayswarm/actions/runs/48469197509/artifacts/16367445432)
 
+#### Chrome frame cadence during five-minute adaptive playback
+
+At `1536f3e`, Chrome 159.0.8154.58 played eight five-minute Ubuntu x64
+loopback rooms with peer delivery disabled, the same eight-second live
+target and the same 720p/UHD encode. Sapflow and stock FFmpeg each ran two
+pairs. The browser settings ran in reversed order across the two pairs per
+packager. The treatment disabled only Chromium's `OnBeginFrameThrottleVideo`
+feature. Both viewers in every pair accepted the same media and used the
+same decoder. Room origin response bytes were identical within all four
+pairs. The rescore at `3e672d4` checked measured live lag as well. The largest
+absolute p50 or p95 lag difference across the viewer pairs was 74.3 ms.
+
+| Packager | Stock Chrome drops, repeats 1 and 2 | Unthrottled Chrome drops, repeats 1 and 2 |
+|----------|-----------------------------------:|-----------------------------------------:|
+| Sapflow | 0, 107 | 0, 0 |
+| Stock FFmpeg | 0, 110 | 0, 0 |
+
+In the last 15 seconds of each window, native compositor pulls ran at
+30.0–30.1 Hz for stock Chrome and 60.0 Hz with the feature disabled. All 16
+viewer windows had zero stalls or fatal errors and 99.22–99.25% UHD exposure.
+The eight unthrottled windows passed strict playback. Native timing covers
+the last 15 seconds and the page counters cover all five minutes. This
+experiment measures the headless Chrome launch setting on one hosted runner.
+[Hosted cadence receipts](https://github.com/forgesworn/relayswarm/actions/runs/48467264174/artifacts/16368110174)
+
 #### Playlist refresh and bandwidth sampling
 
 At `9b08304`, RelaySwarm began tracking peer delivery on the exact load
