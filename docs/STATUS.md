@@ -39,8 +39,8 @@ retain the complete source and binary identities.
   evidence to recovery within each run.
 - **1080p30 live ingest.** In a separate macOS loopback test on `3c90fef`, both
   packagers played the same AVC/AAC input across an RTMP sender interruption.
-  Stock FFmpeg met the playback gates. Sapflow's Chrome recording had one
-  dropped frame and missed the strict gate.
+  Stock FFmpeg met the playback gates. Sapflow missed the strict gate with
+  one drop at the recovery checkpoint. The final frame trace counted two.
 - **2160p30 adaptive playback.** In 30 s Linux arm64 origin-only rooms on
   `27c1e2f`, both packagers played 720p and 2160p with software decoding. All
   four Chrome seats missed the zero-drop gate. The first counter increases
