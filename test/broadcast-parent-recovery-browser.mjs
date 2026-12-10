@@ -300,6 +300,7 @@ async function sample(viewer, minimumSequence, continuity) {
     const quality = video.getVideoPlaybackQuality();
     return { timeOrigin: performance.timeOrigin, sampledAt: performance.now(), mediaSourceEpoch: sources.get(video.currentSrc), time: video.currentTime,
       bufferedEnd: video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0,
+      online: navigator.onLine,
       height: video.videoHeight, frames: quality.totalVideoFrames, droppedFrames: quality.droppedVideoFrames, audioBytes: video.webkitAudioDecodedByteCount ?? null,
       paused: video.paused, hlsLive: player.isLive, engine: player.engine, fatalErrors: player.fatalErrors, mediaError: video.error?.code ?? null,
       stalls: player.stalls, stallMs: player.stallMs, resumeAttempts: player.resumeAttempts,
