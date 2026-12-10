@@ -4210,6 +4210,41 @@ in the bounded stock FFmpeg RelaySwarm rooms had zero drops. The full
 campaign failed strict playback and cross-setting origin qualification.
 [Hosted five-minute adaptive receipts](https://github.com/forgesworn/relayswarm/actions/runs/48421888321/artifacts/16351200088)
 
+#### Playlist refresh and bandwidth sampling
+
+At `9b08304`, RelaySwarm began tracking peer delivery on the exact load
+stats used by hls.js. The regression reproduced a bandwidth sample after
+hls.js replaced the fragment object and carried the same stats into
+`FRAG_BUFFERED`. The guard keeps that peer sample out of the estimate and
+accepts fresh origin retry stats.
+
+At `53d0fd5`, the 16-room five-minute campaign used the same Sapflow, stock
+FFmpeg and Chrome binaries. It regenerated the input and fixtures on a
+different hosted runner. Each packager used one fixture across all its arms.
+In one Sapflow audience window, the recorded estimate held steady from
+`FRAG_LOADED` to `FRAG_BUFFERED` for all 100 trace-matched mixed deliveries
+where hls.js replaced the fragment and retained its stats.
+All 153 buffered fragments per plain HLS viewer updated the estimate.
+
+All 32 windows rendered UHD for 99.21–99.25% of the measured time and had
+zero stalls or media errors. Sixteen windows recorded 1,318 in-window
+dropped frames, including 523 in plain HLS. Across 95 one-second intervals
+with at least eight drops, the decoded-frame counter advanced at 30.0 fps
+while submissions averaged 20.3 fps. Retained drop brackets had at least
+5.01 seconds of playable media ahead. The strict playback gate failed.
+
+Bounded delivery saved 120.21–122.01 MB of whole-room origin bodies against
+matched plain HLS controls. Against ordinary RelaySwarm, it saved
+105,562,112 B in Sapflow repeat two and 103,153,664 B and 102,989,824 B in
+the two stock FFmpeg repeats. In Sapflow repeat one, the ordinary audience
+verified 184,205,312 peer bytes and missed sequence 163 at the cutoff.
+The bounded audience verified 122,142,720 peer bytes and accepted that
+sequence, so the pair failed the full-cohort match. Bounded delivery used
+62,701,568 more origin bytes for the common objects. Median mixed delivery
+took 1.68 s under the ordinary setting and 0.83 s under the bounded setting.
+The overall cross-setting origin gate remained red.
+[Hosted playlist-refresh receipts](https://github.com/forgesworn/relayswarm/actions/runs/48440438625/artifacts/16357822268)
+
 ### Repair of one refused UHD peer piece in Chrome
 
 At `33eacda`, the pinned Sapflow `4518a19` and stock Ubuntu FFmpeg 6.1.1
