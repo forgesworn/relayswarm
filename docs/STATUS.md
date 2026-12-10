@@ -499,7 +499,7 @@ started at 720p and moved to 2160p on Auto.
 
 | Packager | Whole-room origin change per pair | Origin change for the same accepted objects per pair |
 |----------|-----------------------------------|-----------------------------------------------------|
-| Sapflow | 6,437,843 B more | 229,376 B less (0.111%) |
+| Sapflow | 6,437,843 B more | 229,376 B less (0.110%) |
 | Stock FFmpeg | 6,550,019 B more | 114,688 B less (0.055%) |
 
 The donor's origin bytes and request count stayed the same within each pair.
