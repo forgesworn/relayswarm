@@ -12,12 +12,30 @@ import { chromium } from "playwright-core";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { playbackNativeTraceMarker, startPlaybackNativeMediaTrace } from "./support/playback-native-media-trace.mjs";
 
-const { values } = parseArgs({ options: { chrome: { type: "string" }, fixture: { type: "string" }, receipt: { type: "string" } } });
+const { values } = parseArgs({ options: { chrome: { type: "string" }, fixture: { type: "string" }, receipt: { type: "string" },
+  "compare-begin-frame-cadence": { type: "boolean" } } });
 for (const key of ["chrome", "fixture", "receipt"]) assert.ok(values[key], "--" + key + " is required");
 const windowMs = 20_000, frameSeconds = 1 / 30;
 const primaryRole = "donor", additionalRole = "audience";
 const engines = ["sapflow", "ffmpeg"];
 const order = [["sapflow", 1], ["sapflow", 2], ["ffmpeg", 2], ["ffmpeg", 1]];
+const compareCadence = values["compare-begin-frame-cadence"] === true;
+const cadenceFeature = "OnBeginFrameThrottleVideo";
+const cadenceModes = ["stock", "unthrottled"];
+const cadenceOrder = engines.flatMap(engine => cadenceModes.map(mode => [engine, 2, mode]));
+const cadenceWindowStartMs = 1000;
+const cadenceFirstFrameToleranceSeconds = frameSeconds + 0.001;
+const cadenceGate = { minimumStockRateHz: 25, minimumRateRatio: 1.5, maximumIntervalRatio: 0.75 };
+const viewport = { width: 1280, height: 1440 };
+const browserArgs = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
+// Playwright 1.63.0 uses one switch. A second switch can shadow its entire list.
+const disableFeaturePrefix = "--disable-features=";
+const stockDisableFeatures = disableFeaturePrefix + [
+  "AvoidUnnecessaryBeforeUnloadCheckSync", "DestroyProfileOnBrowserClose", "DialMediaRouteProvider", "GlobalMediaControls",
+  "HttpsUpgrades", "LensOverlay", "MediaRouter", "PaintHolding", "ThirdPartyStoragePartitioning",
+  "BlockOriginHeaderModificationOnRedirect", "Translate", "AutoDeElevate", "OptimizationHints",
+  "msForceBrowserSignIn", "msEdgeUpdateLaunchServicesPreferredVersion",
+].join(",");
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const digest = createHash("sha256");
 for await (const data of createReadStream(values.chrome)) digest.update(data);
@@ -58,7 +76,7 @@ async function loadClip(engine) {
 
 // Serialised into two fresh browser contexts. Every fetch and append finishes
 // before either page can start its timed observation.
-async function preparePage({ mime, objects, marker, windowMs }) {
+async function preparePage({ mime, objects, marker, windowMs, cadence }) {
   if (!MediaSource.isTypeSupported(mime)) throw new Error("Chrome rejected " + mime);
   const event = (target, name) => new Promise((resolve, reject) => {
     const listeners = new AbortController();
@@ -97,7 +115,9 @@ async function preparePage({ mime, objects, marker, windowMs }) {
   const clock = () => performance.timeOrigin + performance.now();
   const setup = { from, end, paused: video.paused, width: video.videoWidth, height: video.videoHeight,
     preparedAtEpochMs: clock(), readyState: video.readyState, drops: baseline.droppedVideoFrames,
-    audioBytes: video.webkitAudioDecodedByteCount };
+    audioBytes: video.webkitAudioDecodedByteCount,
+    ...(cadence && { startPositionSeconds: video.currentTime,
+      viewport: { width: innerWidth, height: innerHeight, devicePixelRatio } }) };
   const counters = { waiting: 0, errors: 0, hidden: false, frames: 0, maxGapMs: 0 };
   const visible = () => {
     const bounds = video.getBoundingClientRect();
@@ -139,8 +159,8 @@ async function preparePage({ mime, objects, marker, windowMs }) {
   return setup;
 }
 
-async function observePage(browser, base, clip, role) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 1440 } });
+async function observePage(browser, base, clip, role, cadence) {
+  const context = await browser.newContext({ viewport });
   const page = await context.newPage();
   await page.addInitScript(installPlaybackFrameDrops);
   const session = await context.newCDPSession(page);
@@ -153,7 +173,7 @@ async function observePage(browser, base, clip, role) {
   await session.send("Media.enable");
   await page.goto(base);
   await Promise.race([
-    page.evaluate(preparePage, { mime: clip.mime, objects: clip.bodies.length, marker: playbackNativeTraceMarker(role), windowMs }),
+    page.evaluate(preparePage, { mime: clip.mime, objects: clip.bodies.length, marker: playbackNativeTraceMarker(role), windowMs, cadence }),
     pause(15_000, null, { ref: false }).then(() => { throw new Error("Frozen clip preparation timed out"); }),
   ]);
   const button = await page.getByRole("button").boundingBox({ timeout: 2000 });
@@ -190,7 +210,31 @@ function inspectFramePath(events, traceStart) {
     reachedSubmitAttempt: reachedCompositor.filter(pts => attempted.has(pts)).length };
 }
 
-function inspectWindow(sample, nativeTrace, role) {
+function inspectCadence(events, traceStart) {
+  const steadyStart = traceStart + cadenceWindowStartMs * 1000;
+  const steadyEvents = events.filter(([, , , timestamp]) => timestamp >= steadyStart);
+  const pulls = steadyEvents.filter(([name]) => name === "VideoFrameCompositor::UpdateCurrentFrame");
+  const gaps = pulls.slice(1).map(([, , , timestamp], index) => timestamp - pulls[index][3]);
+  const widths = pulls.map(([, , , , data]) => data.deadlineMaxUs - data.deadlineMinUs);
+  const stats = values => {
+    const sorted = values.filter(value => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
+    const quantile = p => sorted.length ? sorted[Math.floor((sorted.length - 1) * p)] / 1000 : null;
+    return { samples: sorted.length, p05Ms: quantile(0.05), p50Ms: quantile(0.5), p95Ms: quantile(0.95) };
+  };
+  const first = pulls[0]?.[3], last = pulls.at(-1)?.[3];
+  const selections = steadyEvents.filter(([name]) => name === "VideoRendererImpl::Render");
+  return {
+    pulls: pulls.length, steadyWindowMs: windowMs - cadenceWindowStartMs,
+    pullSpanMs: pulls.length > 1 ? (last - first) / 1000 : null,
+    pullRateHz: pulls.length / ((windowMs - cadenceWindowStartMs) / 1000),
+    pullIntervals: stats(gaps), deadlineWidths: stats(widths),
+    rendererSelections: selections.length,
+    uniqueSelectedFrames: new Set(selections.map(([, , , , data]) => data.framePtsUs).filter(Number.isSafeInteger)).size,
+    compositorSubmissions: steadyEvents.filter(([name, , , , data]) => name === "Pre-submit buffering" && data.phase === "e").length,
+  };
+}
+
+function inspectWindow(sample, nativeTrace, role, cadence) {
   const { witness, setup, counters, audioBytes, droppedVideoFrames, sampledAt } = sample;
   const marks = nativeTrace.events.filter(([name]) => name === playbackNativeTraceMarker(role));
   if (!witness || marks.length !== 1) return { exposure: false, strict: false };
@@ -208,8 +252,76 @@ function inspectWindow(sample, nativeTrace, role) {
   const nativeDrops = nativeDropRows.reduce((count, [, , , , data]) => count + data.count, 0);
   return { exposure, rendererPid, renderCalls, nativeDrops,
     ...(traceComplete && { framePath: inspectFramePath(traced, traceStart) }),
+    ...(cadence && traceComplete && { cadence: inspectCadence(traced, traceStart) }),
     strict: exposure && !witness.playError && counters.frames >= 450 &&
     droppedVideoFrames === 0 && nativeDrops === 0 && counters.waiting === 0 && counters.errors === 0 && counters.maxGapMs < 500 };
+}
+
+function inspectLaunch(args, expectedDisableSwitch) {
+  const observed = args.filter(arg => arg === "--disable-features" || arg.startsWith(disableFeaturePrefix));
+  const enableFeatures = args.filter(arg => arg.startsWith("--enable-features="));
+  const automationEnabled = args.includes("--enable-automation");
+  const otherArgs = args.slice(1).filter(arg => !observed.includes(arg))
+    .map(arg => arg.startsWith("--user-data-dir=") ? "--user-data-dir=<temporary>" : arg);
+  return {
+    automationEnabled, disableFeatureSwitch: observed.length === 1 ? observed[0] : null,
+    disableFeatureSwitchCount: observed.length, otherArgsSha256: hash(JSON.stringify(otherArgs)),
+    verified: automationEnabled && observed.length === 1 && observed[0] === expectedDisableSwitch &&
+      enableFeatures.every(arg => !arg.includes(cadenceFeature)),
+  };
+}
+
+function compareCadenceViewers(stock, unthrottled) {
+  const a = stock?.cadence, b = unthrottled?.cadence;
+  const complete = cadence => cadence && cadence.pulls > 1 && cadence.pullIntervals.samples === cadence.pulls - 1 &&
+    cadence.deadlineWidths.samples === cadence.pulls && cadence.pullSpanMs >= cadence.steadyWindowMs - 500 &&
+    cadence.compositorSubmissions > 0;
+  const witnessed = Boolean(complete(a) && complete(b) && a.pullRateHz >= cadenceGate.minimumStockRateHz &&
+    b.pullRateHz >= a.pullRateHz * cadenceGate.minimumRateRatio &&
+    b.pullIntervals.p50Ms <= a.pullIntervals.p50Ms * cadenceGate.maximumIntervalRatio &&
+    b.deadlineWidths.p50Ms <= a.deadlineWidths.p50Ms * cadenceGate.maximumIntervalRatio);
+  const dropCounts = viewer => viewer?.sample ? {
+    dom: viewer.sample.droppedVideoFrames, native: viewer.nativeDrops,
+    windowObserved: viewer.sample.frameDrops?.windowTiming?.observedDrops ?? null,
+  } : null;
+  return { witnessed, stockDrops: dropCounts(stock), unthrottledDrops: dropCounts(unthrottled) };
+}
+
+function summarizeCadence(arms) {
+  const roles = [primaryRole, additionalRole];
+  const sameStarts = engines.every(engine => {
+    const cohort = arms.filter(arm => arm.engine === engine);
+    return roles.every(role => {
+      const viewers = cohort.map(arm => arm.viewers?.find(viewer => viewer.role === role));
+      const first = viewers.map(viewer => viewer?.sample.witness?.first?.time);
+      const setup = viewers[0]?.sample.setup;
+      return setup && first.every(Number.isFinite) && Math.max(...first) - Math.min(...first) <= cadenceFirstFrameToleranceSeconds &&
+        viewers.every(viewer => viewer?.sample.setup.from === setup.from && viewer.sample.setup.end === setup.end &&
+          Number.isFinite(viewer.sample.setup.startPositionSeconds) &&
+          Math.abs(viewer.sample.setup.startPositionSeconds - setup.startPositionSeconds) <= 0.001 &&
+          viewer.sample.setup.viewport?.width === viewport.width && viewer.sample.setup.viewport.height === viewport.height &&
+          Number.isFinite(viewer.sample.setup.viewport.devicePixelRatio) &&
+          viewer.sample.setup.viewport.devicePixelRatio === setup.viewport?.devicePixelRatio &&
+          viewer.properties[0]?.kVideoDecoderName === "FFmpegVideoDecoder" && viewer.properties[0].kIsPlatformVideoDecoder === "false");
+    });
+  });
+  const sameCohorts = engines.every(engine => {
+    const cohort = arms.filter(arm => arm.engine === engine);
+    return cohort.every(arm => arm.mediaCohortSha256 && arm.mediaCohortSha256 === cohort[0].mediaCohortSha256);
+  });
+  const sameLaunch = arms.every(arm => arm.launch?.verified && arm.launch.otherArgsSha256 === arms[0].launch.otherArgsSha256);
+  const pairs = engines.flatMap(engine => [1, 2].map(repeat => {
+    const [stock, unthrottled] = cadenceModes.map(mode => arms.find(arm => arm.engine === engine &&
+      arm.cadenceMode === mode && arm.repeat === repeat));
+    const viewers = roles.map(role => ({ role, ...compareCadenceViewers(stock.viewers?.find(viewer => viewer.role === role),
+      unthrottled.viewers?.find(viewer => viewer.role === role)) }));
+    return { engine, repeat, viewers, cadenceContrast: viewers.every(viewer => viewer.witnessed),
+      controlDropReproduced: viewers.some(({ stockDrops }) => stockDrops?.windowObserved > 0 || stockDrops?.native > 0) };
+  }));
+  const cadenceContrast = pairs.every(pair => pair.cadenceContrast);
+  return { feature: cadenceFeature, viewport, steadyFromMs: cadenceWindowStartMs, cadenceFirstFrameToleranceSeconds, gate: cadenceGate, pairs,
+    sameStarts: Boolean(sameStarts), sameCohorts: Boolean(sameCohorts), sameLaunch, cadenceContrast,
+    comparable: Boolean(sameStarts && sameCohorts && sameLaunch && cadenceContrast) };
 }
 
 async function runArm(clip, activePlayers, arm) {
@@ -236,11 +348,23 @@ async function runArm(clip, activePlayers, arm) {
   let browser;
   try {
     await ready;
-    browser = await chromium.launch({ executablePath: values.chrome, headless: true, timeout: 15_000,
-      args: ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] });
+    const unthrottled = arm.cadenceMode === "unthrottled";
+    const disableFeatureSwitch = unthrottled ? stockDisableFeatures + "," + cadenceFeature : stockDisableFeatures;
+    const args = arm.cadenceMode ? [...browserArgs, "--enable-automation"] : browserArgs;
+    if (unthrottled) args.push(disableFeatureSwitch);
+    browser = await chromium.launch({ executablePath: values.chrome, headless: true, timeout: 15_000, args,
+      ...(unthrottled && { ignoreDefaultArgs: [stockDisableFeatures] }) });
     arm.chrome = browser.version();
+    if (arm.cadenceMode) {
+      const session = await browser.newBrowserCDPSession();
+      try {
+        const command = await session.send("Browser.getBrowserCommandLine");
+        arm.launch = inspectLaunch(command.arguments, disableFeatureSwitch);
+        assert.ok(arm.launch.verified, "Expected one verified disable-features switch and no override for " + cadenceFeature);
+      } finally { await session.detach(); }
+    }
     const base = "http://127.0.0.1:" + server.address().port;
-    const pages = await Promise.all([primaryRole, additionalRole].map(role => observePage(browser, base, clip, role)));
+    const pages = await Promise.all([primaryRole, additionalRole].map(role => observePage(browser, base, clip, role, arm.cadenceMode)));
     const expectedBytes = 2 * clip.bodies.reduce((bytes, object) => bytes + object.length, 0);
     assert.equal(bytesServed, expectedBytes, "Both pages must preload every exact media object");
     assert.equal(mediaRequests, 2 * clip.bodies.length, "Both pages must finish object access before Start");
@@ -262,7 +386,7 @@ async function runArm(clip, activePlayers, arm) {
     arm.viewers = pages.map(({ role, players }, index) => {
       const sample = samples[index], active = index < activePlayers;
       const properties = [...players.entries()].map(([playerId, props]) => ({ playerId, ...props }));
-      return { role, active, sample, properties, ...(active && inspectWindow(sample, trace, role)) };
+      return { role, active, sample, properties, ...(active && inspectWindow(sample, trace, role, arm.cadenceMode)) };
     });
     const active = arm.viewers.filter(viewer => viewer.active), standby = arm.viewers.find(viewer => !viewer.active);
     arm.startSkewMs = lastStart - Math.min(...starts.filter(Number.isFinite));
@@ -285,15 +409,21 @@ async function runArm(clip, activePlayers, arm) {
 
 try {
   for (const engine of engines) assert.ok(fixture.publications[engine].length === 1);
-  for (const [engine, activePlayers] of [...order, ...order.toReversed()]) {
-    const arm = { engine, activePlayers };
+  const firstPass = compareCadence ? cadenceOrder : order;
+  for (const [position, [engine, activePlayers, cadenceMode]] of [...firstPass, ...firstPass.toReversed()].entries()) {
+    const arm = { engine, activePlayers, ...(cadenceMode && { cadenceMode, repeat: position < firstPass.length ? 1 : 2 }) };
     receipt.arms.push(arm);
     try {
       const clip = await loadClip(engine);
       Object.assign(arm, { initSha256: clip.initSha256, objects: clip.segments.map(segment => segment.sha256), mime: clip.mime });
+      if (cadenceMode) {
+        arm.mediaCohortSha256 = hash(JSON.stringify([clip.initSha256, clip.mime,
+          clip.segments.map(({ sequence, bytes, sha256, keyframeSha256 }) => [sequence, bytes, sha256, keyframeSha256])]));
+      }
       await runArm(clip, activePlayers, arm);
     } catch (error) { arm.failure = error.stack ?? error.message; }
-    console.log(JSON.stringify({ engine, activePlayers, exposure: arm.exposure, strict: arm.strict, failure: arm.failure,
+    console.log(JSON.stringify({ engine, activePlayers, ...(cadenceMode && { cadenceMode, repeat: arm.repeat }),
+      exposure: arm.exposure, strict: arm.strict, failure: arm.failure,
       drops: arm.viewers?.map(({ role, active, sample, nativeDrops }) => ({ role, active, dom: sample.droppedVideoFrames, nativeDrops })) }));
   }
   receipt.comparable = source.clean && receipt.arms.every(arm => arm.exposure && !arm.failure) &&
@@ -301,8 +431,16 @@ try {
       const runs = receipt.arms.filter(arm => arm.engine === engine);
       const initial = runs.map(arm => arm.viewers?.[0].sample.witness?.first?.time);
       return runs.every(arm => JSON.stringify(arm.objects) === JSON.stringify(runs[0].objects) && arm.initSha256 === runs[0].initSha256) &&
-        initial.every(Number.isFinite) && Math.max(...initial) - Math.min(...initial) <= frameSeconds;
+        initial.every(Number.isFinite) && Math.max(...initial) - Math.min(...initial) <=
+        (compareCadence ? cadenceFirstFrameToleranceSeconds : frameSeconds);
     });
+  if (compareCadence) {
+    receipt.cadenceComparison = summarizeCadence(receipt.arms);
+    receipt.cadenceComparison.comparable &&= receipt.comparable;
+    receipt.comparable = receipt.cadenceComparison.comparable;
+    receipt.cadenceComparison.controlDropReproduced = receipt.comparable &&
+      receipt.cadenceComparison.pairs.some(pair => pair.controlDropReproduced);
+  }
   receipt.ok = receipt.comparable && receipt.arms.every(arm => arm.strict);
 } finally {
   await writeFile(values.receipt, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });
