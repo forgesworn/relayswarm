@@ -34,7 +34,8 @@ retain the complete source and binary identities.
   after a real publisher `SIGKILL`. Stock FFmpeg's 360p and 720p pages rendered
   video and decoded audio after 8.435 s. Sapflow's fixed 720p page did so after
   4.778 s. Both retained the publisher identity and lease inodes and passed
-  process cleanup. The different fixtures and viewer counts limit the timing
+  process cleanup. Both 720p pages counted zero drops. The stock 360p page
+  counted three. The different fixtures and viewer counts limit the timing
   evidence to recovery within each run.
 - **1080p30 live ingest.** In a separate macOS loopback test on `3c90fef`, both
   packagers played the same AVC/AAC input across an RTMP sender interruption.
