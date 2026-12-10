@@ -88,10 +88,10 @@ on:
         type: boolean
         default: false
       sapflow_uhd_frozen_cadence:
-        description: Compare Chrome cadence on frozen (true) or five-minute live UHD media with both packagers
+        description: Compare Chrome cadence on frozen (true) or advancing (live) UHD, or trace the first dense burst (burst), with both packagers
         type: choice
         default: 'false'
-        options: ['false', 'true', live]
+        options: ['false', 'true', live, burst]
       sapflow_adaptive_start:
         description: Check adaptive startup and early quality choice with both packagers
         type: boolean
@@ -143,7 +143,7 @@ permissions:
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && (inputs.sapflow_uhd_frozen_cadence != 'true' && inputs.sapflow_uhd_frozen_cadence != 'live') && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery && !inputs.sapflow_adaptive_probe && !inputs.sapflow_adaptive_peer_window && !inputs.sapflow_adaptive_frame_drops && !inputs.sapflow_decoder_threads && !inputs.sapflow_startup_probe && !inputs.sapflow_adaptive_peer_repair && !inputs.sapflow_sustained_adaptive && !inputs.sapflow_broadcast }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !(inputs.sapflow_uhd_frozen_cadence == 'true' || (inputs.sapflow_uhd_frozen_cadence == 'live' || inputs.sapflow_uhd_frozen_cadence == 'burst')) && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery && !inputs.sapflow_adaptive_probe && !inputs.sapflow_adaptive_peer_window && !inputs.sapflow_adaptive_frame_drops && !inputs.sapflow_decoder_threads && !inputs.sapflow_startup_probe && !inputs.sapflow_adaptive_peer_repair && !inputs.sapflow_sustained_adaptive && !inputs.sapflow_broadcast }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -163,10 +163,10 @@ jobs:
       - run: node --test test/prepare-live-boundary-packagers.test.mjs
 
   sapflow:
-    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || (inputs.sapflow_uhd_frozen_cadence == 'true' || inputs.sapflow_uhd_frozen_cadence == 'live') || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair || inputs.sapflow_sustained_adaptive || inputs.sapflow_broadcast }}
+    if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || (inputs.sapflow_uhd_frozen_cadence == 'true' || (inputs.sapflow_uhd_frozen_cadence == 'live' || inputs.sapflow_uhd_frozen_cadence == 'burst')) || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair || inputs.sapflow_sustained_adaptive || inputs.sapflow_broadcast }}
     name: Native Sapflow Chrome playback
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.sapflow_sustained_adaptive && inputs.sapflow_uhd_frozen_cadence == 'live' && 240 || inputs.sapflow_sustained_adaptive && 175 || inputs.sapflow_uhd_frozen_cadence == 'live' && 85 || (inputs.sapflow_sustained || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair) && 40 || (inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery) && 30 || 20 }}
+    timeout-minutes: ${{ inputs.sapflow_sustained_adaptive && (inputs.sapflow_uhd_frozen_cadence == 'live' || inputs.sapflow_uhd_frozen_cadence == 'burst') && 240 || inputs.sapflow_sustained_adaptive && 175 || inputs.sapflow_uhd_frozen_cadence == 'live' && 85 || inputs.sapflow_uhd_frozen_cadence == 'burst' && 60 || (inputs.sapflow_sustained || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair) && 40 || (inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery) && 30 || 20 }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
@@ -193,7 +193,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx playwright-core install --with-deps chrome
-      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || (inputs.sapflow_uhd_frozen_cadence == 'true' || inputs.sapflow_uhd_frozen_cadence == 'live') || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair || inputs.sapflow_sustained_adaptive || inputs.sapflow_broadcast }}
+      - if: ${{ inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || (inputs.sapflow_uhd_frozen_cadence == 'true' || (inputs.sapflow_uhd_frozen_cadence == 'live' || inputs.sapflow_uhd_frozen_cadence == 'burst')) || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair || inputs.sapflow_sustained_adaptive || inputs.sapflow_broadcast }}
         id: media-tools
         run: scripts/ci-install-ffmpeg.sh
       - name: Build the pinned Sapflow server and sender
@@ -445,7 +445,7 @@ jobs:
             --output "$RUNNER_TEMP/sapflow-uhd-input.flv" --receipt artifacts/sapflow-playback/uhd-fixture.json
       - name: Calibrate donor egress for adaptive delivery
         id: adaptive-peer-egress
-        if: ${{ !cancelled() && ((steps.sapflow-uhd-input.outcome == 'success' && (inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair)) || ((inputs.sapflow_sustained_adaptive || inputs.sapflow_uhd_frozen_cadence == 'live') && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success')) }}
+        if: ${{ !cancelled() && ((steps.sapflow-uhd-input.outcome == 'success' && (inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair)) || ((inputs.sapflow_sustained_adaptive || (inputs.sapflow_uhd_frozen_cadence == 'live' || inputs.sapflow_uhd_frozen_cadence == 'burst')) && steps.media-tools.outcome == 'success' && steps.sapflow-build.outcome == 'success')) }}
         run: |
           if ! command -v iperf3 >/dev/null; then
             sudo -n apt-get update -qq
@@ -618,11 +618,12 @@ jobs:
           done
           test "$failed" -eq 0
       - name: Compare five-minute adaptive playback on both packagers
-        if: ${{ !cancelled() && (inputs.sapflow_sustained_adaptive || inputs.sapflow_uhd_frozen_cadence == 'live') && steps.adaptive-peer-egress.outcome == 'success' }}
-        timeout-minutes: ${{ inputs.sapflow_sustained_adaptive && inputs.sapflow_uhd_frozen_cadence == 'live' && 210 || inputs.sapflow_sustained_adaptive && 135 || 75 }}
+        if: ${{ !cancelled() && (inputs.sapflow_sustained_adaptive || (inputs.sapflow_uhd_frozen_cadence == 'live' || inputs.sapflow_uhd_frozen_cadence == 'burst')) && steps.adaptive-peer-egress.outcome == 'success' }}
+        timeout-minutes: ${{ inputs.sapflow_sustained_adaptive && (inputs.sapflow_uhd_frozen_cadence == 'live' || inputs.sapflow_uhd_frozen_cadence == 'burst') && 210 || inputs.sapflow_sustained_adaptive && 135 || 75 }}
         env:
           RUN_SUSTAINED_DELIVERY: ${{ inputs.sapflow_sustained_adaptive }}
           RUN_LIVE_CADENCE: ${{ inputs.sapflow_uhd_frozen_cadence == 'live' }}
+          RUN_LIVE_BURST: ${{ inputs.sapflow_uhd_frozen_cadence == 'burst' }}
         run: |
           native="$GITHUB_WORKSPACE/artifacts/sapflow-checkouts/sapflow/target/debug"
           output=artifacts/sapflow-playback
@@ -634,6 +635,7 @@ jobs:
             --output "$input" --receipt "$scratch/input.json"
           input_digest=$(jq -er .sha256 "$scratch/input.json")
           if [[ "$RUN_LIVE_CADENCE" == true ]]; then cp "$scratch/input.json" "$output/chrome-cadence-input.json"; fi
+          if [[ "$RUN_LIVE_BURST" == true ]]; then cp "$scratch/input.json" "$output/chrome-burst-input.json"; fi
           if [[ "$RUN_SUSTAINED_DELIVERY" == true ]]; then cp "$scratch/input.json" "$output/sustained-adaptive-input.json"; fi
           node test/support/prepare-live-boundary-packagers.mjs --live-audience --duration-seconds 320 \
             --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe \
@@ -673,6 +675,19 @@ jobs:
                 {packager, repeat, comparablePublication, comparableLag, measuredOrigin,
                  viewers: [.viewers[] | {role, sameMedia, sameDecoder, lag}]}]
             }' "$report"
+          fi
+          if [[ "$RUN_LIVE_BURST" == true ]]; then
+            cp "$scratch/media/fixture.json" "$output/chrome-burst-fixture.json"
+            for arm in sapflow:donor ffmpeg:donor ffmpeg:audience sapflow:audience; do
+              packager="${arm%:*}"
+              role="${arm#*:}"
+              label="chrome-burst-$packager-$role"
+              play_room "$label" --adaptive-packager "$packager" --adaptive-chrome-burst "$role" --repeats 1
+              if [[ -s "$output/$label.json" ]]; then
+                jq '[.trials[].viewers[] | select(.chromeBurst) |
+                  {role, droppedFrames, chromeBurst: (.chromeBurst | {status, reasons, burst, window})}]' "$output/$label.json"
+              fi
+            done
           fi
           if [[ "$RUN_SUSTAINED_DELIVERY" == true ]]; then
             fixture="$output/sustained-adaptive-fixture.json"

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { startPlaybackNativeCadenceTrace } from "./support/playback-native-media-trace.mjs";
+import {
+  playbackBurstTraceMarker, startPlaybackNativeBurstTrace, startPlaybackNativeCadenceTrace,
+} from "./support/playback-native-media-trace.mjs";
 
 const role = "audience";
 const windowStartEpochMs = 13_000, cutoffEpochMs = 28_000;
@@ -86,4 +88,106 @@ test("native tail retains incomplete evidence without treating it as a measured 
     if (reason === "event-cap") assert.ok(result.omittedEvents > 0);
     if (reason === "renderer-markers" || reason === "stop-marker") assert.equal(result.cadence.pulls, 0);
   }
+});
+
+const burstStartEpochMs = 10_000, burstStopEpochMs = 32_000;
+const burst = { onsetEpochMs: 17_000, detectedEpochMs: 17_900, drops: 8 };
+const traceUsAt = epochMs => traceStartUs + (epochMs - burstStartEpochMs) * 1000;
+
+async function burstFixture({ input = {}, loss = false, stopPid = 10, clockOffsetUs = 0, discard = false, rows = [] } = {}) {
+  const events = [
+    { cat: "blink.user_timing", name: playbackBurstTraceMarker(role, "start"), pid: 10, tid: 1, ts: traceStartUs },
+    ...rows,
+    { cat: "blink.user_timing", name: playbackBurstTraceMarker(role, "stop"), pid: stopPid, tid: 1,
+      ts: traceUsAt(burstStopEpochMs) + clockOffsetUs },
+  ];
+  const cdp = new EventEmitter();
+  const calls = [];
+  cdp.send = async (method, args) => {
+    calls.push(method);
+    if (method === "Tracing.start") assert.deepEqual(args, {
+      transferMode: "ReportEvents", traceConfig: { includedCategories: ["media", "blink.user_timing"],
+        excludedCategories: ["*"], recordMode: "recordUntilFull", traceBufferSizeInKb: 65536 },
+    });
+    if (method === "Tracing.end") {
+      cdp.emit("Tracing.dataCollected", { value: events });
+      cdp.emit("Tracing.tracingComplete", { dataLossOccurred: loss });
+    }
+  };
+  cdp.detach = async () => { calls.push("detach"); };
+  const collect = await startPlaybackNativeBurstTrace({ newBrowserCDPSession: async () => cdp }, { role });
+  const receipt = discard ? collect() : collect({
+    startAnchorEpochMs: burstStartEpochMs, stopAnchorEpochMs: burstStopEpochMs, cutoffEpochMs, burst, ...input,
+  });
+  assert.equal(collect(), receipt);
+  const result = await receipt;
+  assert.deepEqual(calls, ["Tracing.start", "Tracing.end", "detach"]);
+  return result;
+}
+
+test("native burst keeps the role's full pipeline pre-roll and clips to the fixed playback cutoff", async () => {
+  const lateBurst = { onsetEpochMs: 24_000, detectedEpochMs: 24_900, drops: 9 };
+  const windowBeginUs = traceUsAt(22_000), windowStopUs = traceUsAt(cutoffEpochMs);
+  const pts = 38_000_000;
+  const result = await burstFixture({ input: { burst: lateBurst }, rows: [
+    pull(windowStopUs),
+    pull(windowBeginUs - 1),
+    frame("VideoFrameCompositor::SetCurrentFrame", windowBeginUs + 4000, pts),
+    frame("VideoRendererImpl::Render", windowBeginUs + 3000, pts),
+    pull(windowBeginUs + 500, 33_333, 11),
+    { cat: "media", name: "VideoDecoderStream::Decode", pid: 10, tid: 5, ts: windowBeginUs + 1000, ph: "b",
+      args: { decoder_buffer: "{timestamp=38000000 fixture}" } },
+    pull(windowBeginUs),
+  ] });
+  assert.equal(result.status, "captured");
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.reasons, []);
+  assert.deepEqual(result.burst, lateBurst);
+  assert.deepEqual(result.window, { startEpochMs: 22_000, endEpochMs: cutoffEpochMs, cutoffEpochMs, durationMs: 6000,
+    startTraceTimeUs: windowBeginUs, endTraceTimeUs: windowStopUs, clockDeltaMs: 0, rendererPid: 10 });
+  assert.deepEqual(result.events.map(([name, pid, , ts]) => [name, pid, ts - windowBeginUs]), [
+    ["VideoFrameCompositor::UpdateCurrentFrame", 10, 0],
+    ["VideoDecoderStream::Decode", 10, 1000],
+    ["VideoRendererImpl::Render", 10, 3000],
+    ["VideoFrameCompositor::SetCurrentFrame", 10, 4000],
+  ]);
+  assert.equal(result.events[1][4].inputPtsUs, pts);
+});
+
+test("native burst stops and detaches for absent triggers, missing metadata and invalid anchors", async () => {
+  const noBurst = await burstFixture({ input: { burst: null } });
+  assert.equal(noBurst.status, "no-burst");
+  assert.equal(noBurst.window, null);
+  assert.deepEqual(noBurst.events, []);
+  for (const [settings, reason] of [
+    [{ discard: true }, "burst-input"],
+    [{ stopPid: 11 }, "renderer-markers"],
+    [{ clockOffsetUs: 6000 }, "clock-alignment"],
+    [{ input: { burst: { ...burst, onsetEpochMs: 11_000 } } }, "window-coverage"],
+    [{ input: { stopAnchorEpochMs: cutoffEpochMs - 1 } }, "anchor-times"],
+  ]) {
+    const result = await burstFixture(settings);
+    assert.equal(result.status, "incomplete");
+    assert.ok(result.reasons.includes(reason));
+    assert.deepEqual(result.events, []);
+  }
+});
+
+test("native burst retains observed rows but reports Chrome and projection loss independently", async () => {
+  const rows = [
+    pull(traceUsAt(15_000)),
+    frame("VideoRendererImpl::Render", traceUsAt(15_001), 42),
+  ];
+  const result = await burstFixture({ loss: true, rows });
+  assert.equal(result.status, "incomplete");
+  assert.deepEqual(result.reasons, ["trace-loss-or-unreported"]);
+  assert.deepEqual(result.events.map(row => row[3]), [traceUsAt(15_000), traceUsAt(15_001)]);
+  assert.equal(result.window.endEpochMs, burst.onsetEpochMs + 8000);
+
+  const beforeWindow = pull(traceUsAt(14_000));
+  const limited = await burstFixture({ rows: [...rows, ...Array(200_000).fill(beforeWindow)] });
+  assert.equal(limited.status, "incomplete");
+  assert.equal(limited.dataLossOccurred, false);
+  assert.ok(limited.reasons.includes("event-cap"));
+  assert.equal(limited.omittedEvents, 4);
 });

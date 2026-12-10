@@ -3,20 +3,25 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 
-function setup(cutoffEpochMs, baseline = 0, reuseSample = false, sustained = false) {
+function setup(cutoffEpochMs, baseline = 0, reuseSample = false, sustained = false, captureBurst = false) {
   let drops = baseline, reads = 0;
   const window = {};
+  const document = { visibilityState: "visible" };
   const video = { currentTime: 10, readyState: 4, buffered: { length: 1, start: () => 9, end: () => 15 },
     getVideoPlaybackQuality() { reads++; return { droppedVideoFrames: drops }; } };
-  runInNewContext(`(${installPlaybackFrameDrops})({ sustained })`, {
-    window, sustained, document: { visibilityState: "visible" }, performance: { timeOrigin: 1000 },
+  runInNewContext(`(${installPlaybackFrameDrops})({ sustained, captureBurst })`, {
+    window, sustained, captureBurst, document, performance: { timeOrigin: 1000 },
   });
   const witness = window.createPlaybackFrameDrops(video, 1010, cutoffEpochMs);
   return {
-    observe(now, count, height = 2160) {
+    observe(now, count, height = 2160, { inViewport = true, visible = true, buffered = true, readyState = 4 } = {}) {
       drops = count;
+      document.visibilityState = visible ? "visible" : "hidden";
+      video.buffered.length = Number(buffered);
+      video.readyState = readyState;
       return witness.observe(now, { mediaTime: now / 1000, width: height === 2160 ? 3840 : 640, height, presentedFrames: now,
-        presentationTime: now - 1, expectedDisplayTime: now + 2, processingDuration: 0.004 }, reuseSample ? count : undefined);
+        presentationTime: now - 1, expectedDisplayTime: now + 2, processingDuration: 0.004 }, reuseSample ? count : undefined,
+      undefined, inViewport);
     },
     snapshot: terminal => structuredClone(witness.snapshot(terminal)),
     reads: () => reads,
@@ -156,4 +161,60 @@ test("retains the final sustained bucket and excludes the count after cutoff", (
     { index: 299, drops: 2, increases: 1, boundarySpanningDrops: 0 },
   ]);
   assert.equal(unbracketedTerminalDelta, 3);
+});
+
+test("retains the first eligible burst once the detailed bracket cap has filled", () => {
+  const probe = setup(301_010, 0, true, true, true);
+  for (let count = 1; count <= 17; count++) probe.observe(40 + 33 * count, count, 360);
+  probe.observe(3990, 17);
+  probe.observe(4015, 25); // Eight drops spanning the 4s boundary do not qualify.
+  probe.observe(4030, 28);
+  probe.observe(4050, 31);
+  assert.equal(probe.snapshot(31).nativeBurst, null);
+  probe.observe(4090, 34);
+  probe.observe(4120, 44);
+
+  const receipt = probe.snapshot(44);
+  const { before, after, ...burst } = receipt.nativeBurst;
+  assert.deepEqual(burst, { onsetEpochMs: 5015, detectedEpochMs: 5090, drops: 9 });
+  assert.deepEqual([before.mediaTime, after.mediaTime], [4.015, 4.09]);
+  assert.equal(after.droppedFrames - before.droppedFrames, burst.drops);
+  assert.equal(before.presentationEpochMs, 5014);
+  assert.equal(after.presentationEpochMs, 5089);
+  assert.equal(receipt.brackets.length, 16);
+  assert.equal(receipt.windowTiming.observedDrops, 44);
+  assert.equal(receipt.windowTiming.buckets.at(-1).boundarySpanningDrops, 8);
+  assert.equal(probe.reads(), 1);
+});
+
+test("a burst requires consecutive visible in-viewport UHD frames with playable buffer", () => {
+  for (const [name, height, scene] of [["hidden", 2160, { visible: false }], ["off screen", 2160, { inViewport: false }],
+    ["HD", 360, {}], ["empty buffer", 2160, { buffered: false }], ["buffering", 2160, { readyState: 2 }]]) {
+    const probe = setup(301_010, 0, true, true, true);
+    probe.observe(20, 0);
+    probe.observe(40, 5);
+    probe.observe(60, 15, height, scene);
+    probe.observe(80, 23);
+    probe.observe(90, 30);
+    assert.equal(probe.snapshot(30).nativeBurst, null, name);
+    probe.observe(110, 31);
+    const burst = probe.snapshot(31).nativeBurst;
+    assert.deepEqual([burst.onsetEpochMs, burst.detectedEpochMs, burst.drops], [1080, 1110, 8], name);
+  }
+});
+
+test("does not infer a burst from the baseline, counter reset or post-cutoff samples", () => {
+  const probe = setup(1130, 0, true, true, true);
+  probe.observe(20, 10); // No preceding confirmed frame.
+  probe.observe(50, 15);
+  probe.observe(60, 1);
+  probe.observe(130, 8);
+  probe.observe(131, 9);
+
+  const evidence = probe.snapshot(9);
+  assert.equal(evidence.nativeBurst, null);
+  assert.equal(evidence.counterResets, 1);
+  assert.equal(evidence.windowTiming.observedDrops, 22);
+  assert.equal(evidence.unbracketedTerminalDelta, 1);
+  assert.equal(Object.hasOwn(setup(1130).snapshot(0), "nativeBurst"), false);
 });

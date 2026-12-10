@@ -29,7 +29,8 @@ import { attributeFrameDropSegments, installLiveAudienceHorizon } from "./suppor
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { startPlaybackHostCpu } from "./support/playback-host-cpu.mjs";
 import { isOriginMediaBody, measureHttp } from "./support/playback-http-body.mjs";
-import { startPlaybackNativeCadenceTrace } from "./support/playback-native-media-trace.mjs";
+import { playbackBurstTraceMarker, startPlaybackNativeBurstTrace, startPlaybackNativeCadenceTrace }
+  from "./support/playback-native-media-trace.mjs";
 import { installPlaybackStartupTiming } from "./support/playback-startup-timing.mjs";
 import { buildNovageControl, fenceComparisonNetwork } from "./support/novage/comparison.mjs";
 import { startNovageTracker } from "./support/novage/tracker.mjs";
@@ -73,6 +74,7 @@ const { values } = parseArgs({ options: {
   "adaptive-peer-repair": { type: "string" },
   "adaptive-startup-probe": { type: "string" },
   "adaptive-chrome-cadence": { type: "string" },
+  "adaptive-chrome-burst": { type: "string" },
   "live-audience-horizon": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
   "sustained-live-comparison": { type: "boolean", default: false },
@@ -122,7 +124,10 @@ const startupProbe = values["adaptive-startup-probe"];
 const startupProbeTrial = startupProbe !== undefined;
 const chromeCadence = values["adaptive-chrome-cadence"];
 const chromeCadenceTrial = chromeCadence !== undefined;
-const singleAdaptiveOriginTrial = decoderThreadTrial || startupProbeTrial || chromeCadenceTrial;
+const chromeBurstRole = values["adaptive-chrome-burst"];
+const chromeBurstTrial = chromeBurstRole !== undefined;
+const chromeTimingTrial = chromeCadenceTrial || chromeBurstTrial;
+const singleAdaptiveOriginTrial = decoderThreadTrial || startupProbeTrial || chromeTimingTrial;
 const peerRepair = values["adaptive-peer-repair"];
 const peerRepairTrial = peerRepair !== undefined;
 const PEER_REPAIR_SEQUENCE = 15;
@@ -130,7 +135,7 @@ assert.ok(!decoderThreadTrial || /^(?:auto|[1-9]|1[0-6])$/u.test(decoderThreadsA
   "--software-decoder-threads expects auto or an integer from 1 to 16.");
 assert.ok(!startupProbeTrial || ["stock", "measured"].includes(startupProbe),
   "--adaptive-startup-probe expects stock or measured.");
-assert.ok([decoderThreadTrial, startupProbeTrial, chromeCadenceTrial, peerRepairTrial].filter(Boolean).length <= 1,
+assert.ok([decoderThreadTrial, startupProbeTrial, chromeCadenceTrial, chromeBurstTrial, peerRepairTrial].filter(Boolean).length <= 1,
   "Choose one single-room adaptive trial.");
 const softwareDecoderThreads = decoderThreadsArg === undefined || decoderThreadsArg === "auto" ? decoderThreadsArg : Number(decoderThreadsArg);
 const startupDiagnostics = values["startup-diagnostics"];
@@ -142,15 +147,16 @@ assert.ok(!decoderThreadTrial || (adaptiveFrameDiagnostics && equalPeerEgress &&
   "A software decoder thread trial requires one calibrated adaptive origin room with frame-drop diagnostics.");
 assert.ok(!startupProbeTrial || (adaptiveFrameDiagnostics && equalPeerEgress && repeats === 1 && measuredAdaptiveProbe === undefined),
   "An adaptive startup probe trial requires one calibrated adaptive origin room with frame-drop diagnostics.");
-assert.ok(!chromeCadenceTrial || (["stock", "unthrottled"].includes(chromeCadence) && sustained && adaptiveFrameDiagnostics &&
-  equalPeerEgress && repeats === 1 && measuredAdaptiveProbe === undefined),
-  "An adaptive Chrome cadence trial requires stock or unthrottled and one sustained calibrated adaptive origin room with frame-drop diagnostics.");
+assert.ok(!chromeCadenceTrial || ["stock", "unthrottled"].includes(chromeCadence), "--adaptive-chrome-cadence expects stock or unthrottled.");
+assert.ok(!chromeBurstTrial || ["donor", "audience"].includes(chromeBurstRole), "--adaptive-chrome-burst expects donor or audience.");
+assert.ok(!chromeTimingTrial || (sustained && adaptiveFrameDiagnostics && equalPeerEgress && repeats === 1 && measuredAdaptiveProbe === undefined),
+  "Chrome frame timing requires one sustained calibrated adaptive origin room with frame-drop diagnostics.");
 assert.ok(!peerRepairTrial || (["control", "refuse"].includes(peerRepair) && adaptiveDelivery && equalPeerEgress && repeats === 1 &&
   measuredAdaptiveProbe === "bounded" && !singleAdaptiveOriginTrial),
   "An adaptive peer repair trial requires one calibrated bounded RelaySwarm room and control or refuse.");
 assert.ok(!adaptiveDelivery || (equalPeerEgress && (singleAdaptiveOriginTrial || peerRepairTrial || repeats === 2) && !startupDiagnostics),
   "Adaptive packager delivery requires two calibrated engine pairs outside single-room trials.");
-assert.ok(!sustainedAdaptive || chromeCadenceTrial || (repeats === 2 && frameDropDiagnostics && ["off", "bounded", "measured"].includes(measuredAdaptiveProbe)),
+assert.ok(!sustainedAdaptive || chromeTimingTrial || (repeats === 2 && frameDropDiagnostics && ["off", "bounded", "measured"].includes(measuredAdaptiveProbe)),
   "Sustained adaptive delivery requires two engine pairs with frame-drop diagnostics and the off, bounded or measured setting.");
 assert.ok(measuredAdaptiveProbe === undefined || adaptiveDelivery && ["off", "on", "bounded", "measured"].includes(measuredAdaptiveProbe),
   "An adaptive measured probe setting requires off, on, bounded or measured in the calibrated adaptive delivery comparison.");
@@ -350,7 +356,7 @@ function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops, 
               }
             }
           }
-          dropWitness?.observe(now, metadata, droppedVideoFrames, atEpochMs);
+          dropWitness?.observe(now, metadata, droppedVideoFrames, atEpochMs, inViewportThroughout);
           dropCounterReset ||= lastDroppedFrames !== null && droppedVideoFrames < lastDroppedFrames;
           lastDroppedFrames = droppedVideoFrames;
           lastFrameEpochMs = atEpochMs;
@@ -610,7 +616,9 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     await page.route(origin + "/client.js", route => route.fulfill({ contentType: "text/javascript", body }));
     await page.addInitScript(config => { window.playbackQualificationNovageConfig = config; }, { tracker, upload: live.upload, objects });
   }
-  if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops, { sustained: sustainedAdaptive });
+  if (frameDropDiagnostics) await page.addInitScript(installPlaybackFrameDrops, {
+    sustained: sustainedAdaptive, captureBurst: role === chromeBurstRole,
+  });
   if (startupDiagnostics) await page.addInitScript(installPlaybackStartupTiming);
   if (comparison?.horizon || adaptivePackager) await page.addInitScript(installLiveAudienceHorizon, {
     capAudience: (comparison?.horizon === "audience-6s" || adaptivePackager !== undefined) && role === "audience",
@@ -905,6 +913,11 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, profile) 
   return row;
 }
 
+function markChromeBurstTrace(viewer, boundary) {
+  return viewer.page.evaluate(name => performance.timeOrigin + performance.mark(name).startTime,
+    playbackBurstTraceMarker(viewer.role, boundary));
+}
+
 async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signal, comparison) {
   const row = { trial, delaySeconds, viewers: [], failures: [], ...(comparison && { engine: comparison.engine }),
     ...(comparison?.horizon && { horizon: comparison.horizon }) };
@@ -915,7 +928,9 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
     live: { targetSeconds: liveBaselineSeconds + (role === "audience" ? delaySeconds : 0),
       upload: role === "donor", windowEnd: () => row.cutoffEpochMs },
   }));
-  let fixture, server, tracker, peerRoom, stopHostCpu;
+  const burstViewer = viewers.find(({ role }) => role === chromeBurstRole);
+  let fixture, server, tracker, peerRoom, stopHostCpu, stopBurstTrace;
+  let startAnchorEpochMs, stopAnchorEpochMs;
   try {
     fixture = await createPacedPlaybackFixture(encoded, { signal });
     if (comparison?.engine === "novage") tracker = await startNovageTracker(() => server?.base);
@@ -936,8 +951,9 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       // The browser CDP readback requires the explicit automation switch in both arms.
       // Chromium applies the last disable-features switch. Keep both the
       // locked Playwright switch and the ordinary live override in the same order.
-      const cadenceArgs = chromeCadenceTrial ? [...browserArgs.map(arg => arg === stockLiveFeatureSwitch
-        ? liveDisableFeaturesSwitch(chromeCadence) : arg), "--enable-automation"] : browserArgs;
+      const cadence = chromeCadence ?? "stock";
+      const cadenceArgs = chromeTimingTrial ? [...browserArgs.map(arg => arg === stockLiveFeatureSwitch
+        ? liveDisableFeaturesSwitch(cadence) : arg), "--enable-automation"] : browserArgs;
       const args = decoderThreadTrial ? [...browserArgs, "--enable-automation",
         ...(softwareDecoderThreads === "auto" ? [] : [`--video-threads=${softwareDecoderThreads}`])] : cadenceArgs;
       peerRoom = await comparison.peerEgress.launch({ executablePath: values.chrome, browserArgs: args, signal,
@@ -953,11 +969,11 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
         assert.ok(viewers.every(({ role }) => row.egress.softwareDecoderThreads[role].status === "verified"),
           "Could not verify the software decoder launch setting in both Chromium browsers.");
       }
-      if (chromeCadenceTrial) {
+      if (chromeTimingTrial) {
         const readings = await comparison.peerEgress.settle(viewers.map(({ role }) =>
-          () => observeLiveCadenceLaunch(peerRoom.browsers[role], chromeCadence)), 2000);
+          () => observeLiveCadenceLaunch(peerRoom.browsers[role], cadence)), 2000);
         row.egress.adaptiveChromeCadence = Object.fromEntries(viewers.map(({ role }, index) => [role,
-          readings[index].status === "fulfilled" ? readings[index].value : { status: "unavailable", cadence: chromeCadence }]));
+          readings[index].status === "fulfilled" ? readings[index].value : { status: "unavailable", cadence }]));
         const launches = Object.values(row.egress.adaptiveChromeCadence);
         assert.ok(launches.every(launch => launch.status === "verified") && launches[0].otherArgsSha256 === launches[1].otherArgsSha256,
           "Could not verify matching Chromium launch arguments in both roles.");
@@ -969,6 +985,13 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       if (result.status === "rejected") row.failures.push(viewers[index].role + " setup: " + result.reason.message);
     }
     if (!row.failures.length) {
+      if (burstViewer) {
+        const [armed] = await comparison.peerEgress.settle([async () => {
+          stopBurstTrace = await startPlaybackNativeBurstTrace(peerRoom.browsers[chromeBurstRole], { role: chromeBurstRole });
+          startAnchorEpochMs = await markChromeBurstTrace(burstViewer, "start");
+        }], 5000);
+        if (armed.status === "rejected") throw armed.reason;
+      }
       const { publicationEpochMs } = fixture.start();
       row.cutoffEpochMs = publicationEpochMs + observationMs;
       const bounds = { publicationEpochMs, cutoffEpochMs: row.cutoffEpochMs };
@@ -1035,6 +1058,11 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
           if (chromeCadenceTrial) {
             await captureChromeCadenceTail(viewers, comparison.peerEgress.settle, row.cutoffEpochMs, row.failures);
           }
+          if (burstViewer) {
+            const [marked] = await comparison.peerEgress.settle([() => markChromeBurstTrace(burstViewer, "stop")], 1000);
+            if (marked.status === "rejected") throw marked.reason;
+            stopAnchorEpochMs = marked.value;
+          }
         } else await Promise.all(captures.map(capture => capture()));
         if (viewers.every(viewer => Number.isFinite(viewer.result?.startEpochMs))) {
           row.startSpreadMs = Math.abs(viewers[0].result.startEpochMs - viewers[1].result.startEpochMs);
@@ -1062,6 +1090,17 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       } else await capture();
     }
     if (tracker) row.tracker = tracker.snapshot();
+    if (stopBurstTrace) {
+      const [capture] = await comparison.peerEgress.settle([() => stopBurstTrace({
+        startAnchorEpochMs, stopAnchorEpochMs, cutoffEpochMs: row.cutoffEpochMs,
+        burst: burstViewer.result?.frameDropDiagnostics?.nativeBurst,
+      })], 50_000);
+      burstViewer.chromeBurst = capture.status === "fulfilled" ? capture.value
+        : { role: chromeBurstRole, status: "incomplete", reasons: [capture.reason.message] };
+      if (burstViewer.chromeBurst.status === "incomplete") {
+        row.failures.push(chromeBurstRole + " native burst trace: " + burstViewer.chromeBurst.reasons.join(", "));
+      }
+    }
     if (peerRoom) {
       if (chromeCadenceTrial) await comparison.peerEgress.settle(viewers.map(viewer => () => viewer.stopChromeCadence?.()), 3000);
       const outcomes = await comparison.peerEgress.settle(viewers.map(viewer => () => closeViewer(viewer, row.failures)), 3000);
@@ -1077,6 +1116,8 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       const result = viewer.result ?? { role: viewer.role,
         ...(adaptiveFrameDiagnostics && { chromeMediaDiagnostics: viewer.chromeMediaDiagnostics?.() ?? { status: "not-started" } }),
       };
+      if (viewer === burstViewer) return { ...result, chromeBurst: viewer.chromeBurst ??
+        { role: viewer.role, status: "incomplete", reasons: ["Native trace was not captured"] } };
       return chromeCadenceTrial ? { ...result, chromeCadence: viewer.chromeCadence ??
         { role: viewer.role, complete: false, reasons: ["Native trace was not captured"] } } : result;
     });
@@ -1143,6 +1184,7 @@ const liveRun = liveEngineComparison ? {
   receipt: { ...receiptBase, v: 1, kind: decoderThreadTrial ? "relayswarm-software-decoder-thread-trial"
     : startupProbeTrial ? "relayswarm-adaptive-startup-probe-trial" : peerRepairTrial ? "relayswarm-adaptive-peer-repair-trial"
     : chromeCadenceTrial ? "relayswarm-adaptive-chrome-cadence-trial"
+    : chromeBurstTrial ? "relayswarm-adaptive-chrome-burst-trial"
     : "relayswarm-live-engine-comparison",
     environment: { ...receiptBase.environment,
       topology: equalPeerEgress ? "separate owned Linux network namespaces, all outbound donor peer-link packets shaped at 10 Mbit/s, loopback HTTP and signalling"
@@ -1153,7 +1195,7 @@ const liveRun = liveEngineComparison ? {
       mediaTiming: "Common publication-started wall time with consecutive visible UHD frame callbacks and hls.js live-edge estimates.",
       playback: adaptiveDelivery ? "Stock hls.js Auto on two-second advancing HLS replay of verified 720p and UHD fMP4"
         : "same hls.js release and automatic ABR on a synthetic live HLS ladder with 2-second segments",
-      ...(chromeCadenceTrial && { adaptiveChromeCadence: chromeCadence }) },
+      ...(chromeTimingTrial && { adaptiveChromeCadence: chromeCadence ?? "stock" }) },
     plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs, engines: comparisonEngines,
       ...(sustained && { sustained }),
       ...(adaptiveDelivery && { adaptiveDelivery, packagerOrigin: adaptivePackager, audienceForwardBufferSeconds: [6, 6],
@@ -1161,6 +1203,7 @@ const liveRun = liveEngineComparison ? {
       ...(measuredAdaptiveProbe !== undefined && { measuredAdaptiveProbe }),
       ...(startupProbeTrial && { startupProbe }),
       ...(chromeCadenceTrial && { chromeCadence, chromeCadenceTailMs: CHROME_CADENCE_TAIL_MS }),
+      ...(chromeBurstTrial && { chromeBurstRole }),
       ...(peerRepairTrial && { peerRepair, peerRepairSequence: PEER_REPAIR_SEQUENCE }),
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + engineDelaySeconds },
       upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 },

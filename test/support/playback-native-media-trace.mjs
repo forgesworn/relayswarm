@@ -6,6 +6,11 @@ const maxCadenceEvents = 8_192;
 const maxCadenceCaptureMs = 25_000;
 const maxCadenceWindowMs = 20_000;
 const maxCadenceMarkerMs = 3_000;
+const maxBurstEvents = 200_000;
+const burstTraceBufferKiB = 64 * 1024;
+const burstDrainTimeoutMs = 45_000;
+const burstLeadMs = 2000;
+const burstFollowMs = 8000;
 const frameEvents = new Set([
   "MojoVideoDecoder::OnVideoFrameDecoded",
   "VideoRendererImpl::Render",
@@ -89,7 +94,7 @@ export async function startPlaybackNativeMediaTrace(browser, { decodePipeline = 
   return startMediaTrace(browser, event => traceRow(event, decodePipeline), maxEvents);
 }
 
-async function startMediaTrace(browser, project, maxRows) {
+async function startMediaTrace(browser, project, maxRows, { traceBufferSizeInKb, drainTimeoutMs = 10_000 } = {}) {
   const session = await browser.newBrowserCDPSession();
   const events = [];
   let omittedEvents = 0;
@@ -102,7 +107,8 @@ async function startMediaTrace(browser, project, maxRows) {
   });
   try {
     await session.send("Tracing.start", { transferMode: "ReportEvents",
-      traceConfig: { includedCategories: traceCategories, excludedCategories: ["*"], recordMode: "recordUntilFull" } });
+      traceConfig: { includedCategories: traceCategories, excludedCategories: ["*"], recordMode: "recordUntilFull",
+        ...(traceBufferSizeInKb !== undefined && { traceBufferSizeInKb }) } });
   } catch (error) {
     await session.detach().catch(() => {});
     throw error;
@@ -110,7 +116,7 @@ async function startMediaTrace(browser, project, maxRows) {
   return async () => {
     try {
       const [[{ dataLossOccurred }]] = await Promise.all([
-        once(session, "Tracing.tracingComplete", { signal: AbortSignal.timeout(10_000) }), session.send("Tracing.end"),
+        once(session, "Tracing.tracingComplete", { signal: AbortSignal.timeout(drainTimeoutMs) }), session.send("Tracing.end"),
       ]);
       return { columns: ["event", "pid", "tid", "traceTimeUs", "data"], dataLossOccurred, omittedEvents,
         events: events.sort((a, b) => a[3] - b[3]) };
@@ -123,6 +129,79 @@ async function startMediaTrace(browser, project, maxRows) {
 const updateFrame = "VideoFrameCompositor::UpdateCurrentFrame";
 const renderFrame = "VideoRendererImpl::Render";
 const setFrame = "VideoFrameCompositor::SetCurrentFrame";
+
+export function playbackBurstTraceMarker(role, boundary) {
+  if (role !== "donor" && role !== "audience") throw new TypeError("Invalid native burst role");
+  if (boundary !== "start" && boundary !== "stop") throw new TypeError("Invalid native burst boundary");
+  return `relayswarm-${role}-burst-${boundary}`;
+}
+
+function summarizeBurstTrace(trace, { role, startName, stopName, startAnchorEpochMs, stopAnchorEpochMs, cutoffEpochMs, burst }) {
+  const { columns, events, dataLossOccurred, omittedEvents } = trace;
+  const starts = events.filter(([name]) => name === startName);
+  const stops = events.filter(([name]) => name === stopName);
+  const [, startPid, , startUs] = starts[0] ?? [];
+  const [, stopPid, , stopUs] = stops[0] ?? [];
+  const rendererBound = starts.length === 1 && stops.length === 1 && Number.isSafeInteger(startPid) &&
+    startPid > 0 && startPid === stopPid && Number.isFinite(startUs) && Number.isFinite(stopUs) && stopUs > startUs;
+  const anchorsOrdered = [startAnchorEpochMs, cutoffEpochMs, stopAnchorEpochMs].every(Number.isFinite) &&
+    startAnchorEpochMs < cutoffEpochMs && cutoffEpochMs <= stopAnchorEpochMs;
+  const clockDeltaMs = rendererBound && anchorsOrdered
+    ? (stopUs - startUs) / 1000 - (stopAnchorEpochMs - startAnchorEpochMs) : null;
+  const clockAligned = clockDeltaMs !== null && Math.abs(clockDeltaMs) <= 5;
+  const reasons = [];
+  if (dataLossOccurred !== false) reasons.push("trace-loss-or-unreported");
+  if (omittedEvents) reasons.push("event-cap");
+  if (!rendererBound) reasons.push("renderer-markers");
+  if (!anchorsOrdered) reasons.push("anchor-times");
+  if (rendererBound && anchorsOrdered && !clockAligned) reasons.push("clock-alignment");
+
+  let window = null, rows = [], observedBurst = null;
+  if (burst !== null) {
+    const { onsetEpochMs, detectedEpochMs, drops } = burst ?? {};
+    if (!Number.isFinite(onsetEpochMs) || !Number.isFinite(detectedEpochMs) ||
+        detectedEpochMs < onsetEpochMs || !Number.isSafeInteger(drops) || drops < 8) {
+      reasons.push("burst-input");
+    } else {
+      observedBurst = { onsetEpochMs, detectedEpochMs, drops };
+      const startEpochMs = onsetEpochMs - burstLeadMs;
+      const endEpochMs = Math.min(cutoffEpochMs, onsetEpochMs + burstFollowMs);
+      if (!anchorsOrdered || startEpochMs < startAnchorEpochMs || onsetEpochMs >= endEpochMs || detectedEpochMs > endEpochMs) {
+        reasons.push("window-coverage");
+      } else if (clockAligned) {
+        const rateUsPerMs = (stopUs - startUs) / (stopAnchorEpochMs - startAnchorEpochMs);
+        const startTraceTimeUs = startUs + (startEpochMs - startAnchorEpochMs) * rateUsPerMs;
+        const endTraceTimeUs = startUs + (endEpochMs - startAnchorEpochMs) * rateUsPerMs;
+        rows = events.filter(([name, pid, , ts]) => name !== startName && name !== stopName &&
+          pid === startPid && ts >= startTraceTimeUs && ts < endTraceTimeUs);
+        window = { startEpochMs, endEpochMs, cutoffEpochMs, durationMs: endEpochMs - startEpochMs,
+          startTraceTimeUs, endTraceTimeUs, clockDeltaMs, rendererPid: startPid };
+        if (!rows.some(([name]) => name === updateFrame) || !rows.some(([name]) => name === renderFrame)) reasons.push("frame-events");
+      }
+    }
+  }
+  const status = reasons.length ? "incomplete" : burst === null ? "no-burst" : "captured";
+  return { role, status, complete: status === "captured", reasons, dataLossOccurred: dataLossOccurred ?? null, omittedEvents,
+    anchors: {
+      start: { epochMs: startAnchorEpochMs ?? null, traceTimeUs: startUs ?? null, pid: startPid ?? null, count: starts.length },
+      stop: { epochMs: stopAnchorEpochMs ?? null, traceTimeUs: stopUs ?? null, pid: stopPid ?? null, count: stops.length },
+    },
+    columns, events: rows, burst: observedBurst, window };
+}
+
+// Trace from before playback. Preserve the selected renderer's pre-roll even
+// when the first visible burst falls outside the ordinary late cadence window.
+export async function startPlaybackNativeBurstTrace(browser, { role }) {
+  const startName = playbackBurstTraceMarker(role, "start"), stopName = playbackBurstTraceMarker(role, "stop");
+  const stopTrace = await startMediaTrace(browser, event => {
+    const { cat, name, pid, tid, ts } = event;
+    if (cat === "blink.user_timing" && (name === startName || name === stopName)) return [name, pid, tid, ts];
+    return traceRow(event, true);
+  }, maxBurstEvents, { traceBufferSizeInKb: burstTraceBufferKiB, drainTimeoutMs: burstDrainTimeoutMs });
+  let receipt;
+  return (options = {}) => receipt ??= stopTrace().then(trace =>
+    summarizeBurstTrace(trace, { ...(options ?? {}), role, startName, stopName }));
+}
 
 function cadenceRow(event, startName, stopName) {
   const { cat, name, pid, tid, ts } = event;

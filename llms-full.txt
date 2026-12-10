@@ -6476,6 +6476,21 @@ For an individual local trial add `--browser-processes shared` or
 `--browser-processes separate` to the four-viewer command with packet probing
 and `--transmux-worker on`.
 
+Set `sapflow_uhd_frozen_cadence=live` to compare the stock and unthrottled
+Chrome video compositor in eight five-minute plain HLS rooms, four per
+packager. The report checks the exact browser launch, accepted and appended
+media, and measured live lag. It counts drops across the full room window
+and measures native compositor cadence in the final 15 seconds.
+
+Set `sapflow_uhd_frozen_cadence=burst` to trace stock Chrome in four
+five-minute plain HLS rooms, one per packager and traced role. The page
+detects the first fixed one-second interval with at least eight observed
+drops between visible UHD frames while playable media remains buffered.
+The native receipt keeps two seconds before the detected onset and up
+to eight seconds after it, bounded by the room cutoff. It records trace
+loss explicitly and identifies rooms where the traced viewer had no
+qualifying burst.
+
 ## Use separate devices and networks
 
 Remote browsers need an HTTPS address trusted by the devices. Configure an
