@@ -470,6 +470,8 @@ test("a durable broadcaster supersedes the previous live advertisement on a same
 
 test("a durable broadcaster waits for the sidecar before exposing or replaying a new advertisement", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
   const { sidecar, open } = await durableAdvertisementFixture(t);
   const { relays, nextOpen, ids } = fixtureAdvertisementRelays(t);
   let fresh = true;
@@ -505,7 +507,7 @@ test("a durable broadcaster waits for the sidecar before exposing or replaying a
     assert.deepEqual(ids(reopened), [authorisation, ended.id]);
     assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
     assert.equal((await fetch(`${demo.base}/stream.json`).then((response) => response.json())).id, ended.id);
-    t.mock.method(Date, "now", () => Number(ended.tags.find(([key]) => key === "expiration")[1]) * 1000);
+    now = Number(ended.tags.find(([key]) => key === "expiration")[1]) * 1000;
     assert.equal((await fetch(`${demo.base}/stream.json`)).status, 503, "HTTP cannot serve an expired signed event");
     await demo.close();
     const stopped = JSON.parse(await readFile(sidecar, "utf8")).event;
