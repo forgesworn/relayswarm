@@ -3906,6 +3906,22 @@ This was prebuffered playback for 20 seconds per trial. The
 five-minute advancing adaptive playback gate remained red.
 [Passing browser-clock repeat](https://github.com/forgesworn/relayswarm/actions/runs/48456663999/artifacts/16359267019)
 
+At `3d19a6f`, Chrome 159.0.8154.58 ran eight 20-second frozen UHD rooms
+with two active players each. The same Sapflow and stock FFmpeg binaries
+packaged one fresh encoded input. Each packager ran two reversed-order
+pairs with the same media and start positions. Chrome's command-line
+readback verified the single treatment change, disabling
+`OnBeginFrameThrottleVideo`. All 16 traces were complete and recorded zero
+media bytes fetched during playback.
+
+Disabling the feature changed the steady compositor selection window
+from about 33.3 ms to 16.7 ms for every player. Each player still selected
+570–571 distinct frame timestamps over the 19 steady seconds. Both
+settings recorded zero browser and native drops, stalls or media errors.
+The intervention verified the cadence change. The clean controls leave
+its effect on the earlier drop bursts open.
+[Paired Chrome cadence traces](https://github.com/forgesworn/relayswarm/actions/runs/48458539228/artifacts/16360574419)
+
 ### Live UHD with the audience player idle
 
 At `eeecb5b`, Linux Chrome ran eight 30-second windows with one live donor
