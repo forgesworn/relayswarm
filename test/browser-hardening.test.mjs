@@ -10565,6 +10565,60 @@ function mixedScopeSetupProof(trace, expected) {
   } catch { return null; }
 }
 
+// A demand can exhaust setup before the first transfer RPC. Require the
+// original whole-origin fallback and either an actual scope rejection at
+// entry or the native setup timer observed in the origin loader invocation.
+function mixedBeforeCoreSetupProof(trace, expected, timer) {
+  if (trace.dropped !== 0 || !Number.isSafeInteger(expected.load) || expected.noDemandRpc !== true ||
+      ['coreTransfersDelta', 'originRangeAttempts', 'physicalRangeGets', 'clientRangeLoads', 'peerRequests', 'acceptedPeerBytes']
+        .some(name => expected[name] !== 0)) return null;
+  const rows = trace.rows.filter(row => row.load === expected.load);
+  const [load, entry, decision] = rows;
+  if (load?.k !== 'load' || ['sn', 'cc', 'level'].some(name => load[name] !== expected[name]) ||
+      load.budgetGeometry?.source !== 'buffer' || load.budgetMs !== 0 || !(load.limitMs > 25) ||
+      entry?.k !== 'mixedScope' || entry.reason !== 'entry' || !(entry.ms >= 0) ||
+      rows.filter(row => row.k === 'load').length !== 1 ||
+      rows.some(row => ['request', 'xfer', 'xferFinish'].includes(row.k) || row.k === 'origin' && row.ranged !== false)) return null;
+
+  const at = expected.enteredAtMs, invoked = expected.invokedAtMs, cutoff = at + 25;
+  const rejectedAtEntry = timer == null && decision?.reason === 'current-setup' && rows[3]?.reason === 'entry-current-invalid';
+  const nativeTimer = decision?.reason === 'setup-timer' &&
+    [timer?.scheduledAtMs, timer?.requestedDelayMs, timer?.firedAtMs].every(Number.isFinite) &&
+    timer.scheduledAtMs >= at && timer.scheduledAtMs <= cutoff && timer.requestedDelayMs >= 0 &&
+    timer.requestedDelayMs <= 25 && timer.scheduledAtMs + timer.requestedDelayMs >= cutoff &&
+    timer.firedAtMs >= cutoff && timer.firedAtMs <= invoked;
+  if (!rejectedAtEntry && !nativeTimer) return null;
+
+  const origin = rows[rejectedAtEntry ? 4 : 3];
+  const sequence = rows.slice(0, rejectedAtEntry ? 5 : 4);
+  const state = decision.scope, geometry = decision.capturedGeometry, current = decision.currentGeometry;
+  if (origin?.k !== 'originStart' || origin.leg !== 'fallback' || origin.ranged !== false ||
+      !Number.isFinite(origin.ms) || origin.ms < 0 || rows.filter(row => row.k === 'originStart').length !== 1 ||
+      sequence.some((row, index) => !Number.isSafeInteger(row.at) || row.at < 0 || index > 0 && row.at < sequence[index - 1].at) ||
+      sequence.slice(1, -1).some(row => row.k !== 'mixedScope' || row.phase !== 'mixed' || row.originInvoked !== false) ||
+      !(decision.ms >= Math.max(entry.ms, 25) && decision.setupRemainingMs <= 0) ||
+      rejectedAtEntry && !(rows[3].ms >= decision.ms && rows[3].setupRemainingMs <= 0) ||
+      !state || Object.keys(state).length !== MIXED_SCOPE_CHECKS.length ||
+      MIXED_SCOPE_CHECKS.some(name => state[name] !== (name !== 'setup' || nativeTimer)) ||
+      !geometry || !current || current.playbackRate !== 1 || !(current.readyState >= 3) ||
+      geometry.fragmentStart !== expected.fragmentStart || current.fragmentStart !== expected.fragmentStart ||
+      geometry.fragmentDurationSeconds !== expected.fragmentDurationSeconds || current.fragmentDurationSeconds !== expected.fragmentDurationSeconds ||
+      geometry.durationMs !== expected.fragmentDurationSeconds * 1000 ||
+      ['currentTime', 'playableEnd', 'fragmentStart', 'durationMs', 'originReserveMs'].some(name =>
+        !Number.isFinite(geometry[name]) || load.budgetGeometry[name] !== geometry[name])) return null;
+
+  const recoveryMs = Math.min(expected.parentMs, (geometry.playableEnd - geometry.currentTime) * 1000);
+  const firstMs = Math.min(recoveryMs, expected.ttfbMs);
+  const proofTime = rejectedAtEntry ? cutoff : timer.firedAtMs;
+  const proofElapsed = proofTime - at, invokedElapsed = invoked - at;
+  if (![at, invoked, recoveryMs, firstMs].every(Number.isFinite) || !(at > 0 && invoked >= proofTime &&
+      recoveryMs - geometry.originReserveMs > 25 && firstMs > 25 &&
+      expected.remainingLoadMs > 0 && expected.remainingLoadMs <= recoveryMs - proofElapsed &&
+      expected.remainingLoadMs >= recoveryMs - invokedElapsed && expected.remainingTtfbMs > 0 &&
+      expected.remainingTtfbMs <= firstMs - proofElapsed && expected.remainingTtfbMs >= firstMs - invokedElapsed)) return null;
+  return { stage: rejectedAtEntry ? 'entry-setup-rejected' : 'setup-timer-before-core', proofTime, sequence };
+}
+
 test('buffered mixed setup scope proof rejects forged or incomplete decline observations', () => {
   // Pure classifier vectors, not elapsed measurements. The real callback case
   // independently has to establish this complete sequence with the actual SDK.
@@ -10617,6 +10671,28 @@ test('buffered mixed setup scope proof rejects forged or incomplete decline obse
     const copy = structuredClone(vector); mutate(copy);
     assert.equal(mixedScopeSetupProof(copy.trace, copy.expected), null, name);
   }
+
+  const beforeCore = structuredClone(vector);
+  beforeCore.expected.noDemandRpc = true;
+  beforeCore.trace.rows[0].budgetGeometry.source = 'buffer';
+  beforeCore.trace.rows[3].reason = 'entry-current-invalid';
+  beforeCore.trace.rows[3].setupRemainingMs = -5;
+  Object.assign(beforeCore.trace.rows[4], { leg: 'fallback', ms: 1 });
+  assert.equal(mixedBeforeCoreSetupProof(beforeCore.trace, beforeCore.expected, null)?.stage, 'entry-setup-rejected');
+  const timer = { scheduledAtMs: 1019, requestedDelayMs: 6, firedAtMs: 1026 };
+  const [decision] = beforeCore.trace.rows.splice(2, 2);
+  beforeCore.trace.rows.splice(2, 0, { ...decision, reason: 'setup-timer', ms: 26, setupRemainingMs: -1,
+    scope: { ...decision.scope, setup: true } });
+  assert.equal(mixedBeforeCoreSetupProof(beforeCore.trace, beforeCore.expected, timer)?.proofTime, timer.firedAtMs);
+  assert.equal(mixedBeforeCoreSetupProof(beforeCore.trace, beforeCore.expected, null), null);
+  assert.equal(mixedBeforeCoreSetupProof(beforeCore.trace, beforeCore.expected, { ...timer, firedAtMs: 1024 }), null);
+  assert.equal(mixedBeforeCoreSetupProof(beforeCore.trace, beforeCore.expected, { ...timer, requestedDelayMs: 1 }), null);
+  for (const [name, value] of [['noDemandRpc', false], ['physicalRangeGets', 1], ['coreTransfersDelta', 1],
+    ['remainingLoadMs', 10000], ['remainingTtfbMs', 10000], ['sn', 2]]) {
+    assert.equal(mixedBeforeCoreSetupProof(beforeCore.trace, { ...beforeCore.expected, [name]: value }, timer), null, name);
+  }
+  beforeCore.trace.rows.splice(3, 0, { k: 'xfer', load: 7, op: 'start', at: 130 });
+  assert.equal(mixedBeforeCoreSetupProof(beforeCore.trace, beforeCore.expected, timer), null);
 });
 
 test('buffered mixed after-Core setup proof requires the exact aborted transaction and zero physical I/O', () => {
@@ -11039,18 +11115,25 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
         row.sentAtMs >= enteredAt && row.sentAtMs <= timer.firedAtMs && timer.firedAtMs <= row.replyAtMs);
       const lateReply = rpc.find(row => row.success && ['new', 'start'].includes(row.op) &&
         row.sentAtMs >= enteredAt && row.sentAtMs < cutoff && row.replyAtMs >= cutoff && row.replyAtMs <= fallback.invokedAtMs);
-      const scopeProof = mixedScopeSetupProof(trace, { load: mixedLoad, sn: ctx.frag.sn, cc: ctx.frag.cc, level: ctx.frag.level,
+      const expected = { load: mixedLoad, sn: ctx.frag.sn, cc: ctx.frag.cc, level: ctx.frag.level,
         fragmentStart: authority.start, fragmentDurationSeconds: authority.duration, enteredAtMs: enteredAt, invokedAtMs: fallback.invokedAtMs,
         parentMs: f.loaderConfig.loadPolicy.maxLoadTimeMs, ttfbMs: f.loaderConfig.loadPolicy.maxTimeToFirstByteMs,
         remainingLoadMs: fallback.maxLoadTimeMs, remainingTtfbMs: fallback.maxTimeToFirstByteMs,
         coreTransfersDelta: metrics.core.multiHolder.transfers - before.core.multiHolder.transfers,
         size, originRangeAttempts: metrics.core.multiHolder.originRanges - before.core.multiHolder.originRanges,
         physicalRangeGets: requests.filter(row => row.range).length, clientRangeLoads: received.filter(row => row.range).length,
-        peerRequests: f.channels[0].wants.length - wantsBefore, acceptedPeerBytes: metrics.bytes.peerFirst - peerBefore });
-      const proofTime = pendingAtTimer ? timer.firedAtMs : lateReply?.replyAtMs ?? scopeProof?.proofTime;
-      assert(Number.isFinite(enteredAt) && enteredAt > 0 && Number.isFinite(proofTime) && (worker && (pendingAtTimer || lateReply) || scopeProof),
-        JSON.stringify({ message: 'whole fallback needs an observed pending-RPC timer, completed exact late RPC, or actual same-load setup-scope proof',
-          knownFlow, worker, rpc, timer, enteredAt, invokedAtMs: fallback.invokedAtMs,
+        peerRequests: f.channels[0].wants.length - wantsBefore, acceptedPeerBytes: metrics.bytes.peerFirst - peerBefore };
+      const scopeProof = mixedScopeSetupProof(trace, expected);
+      const pendingRpc = bridge?.workers.flatMap(value => [...(value.rpcSent?.values() ?? [])]) ?? [];
+      const rpcDropped = bridge?.workers.reduce((sum, value) => sum + (value.rpcDropped ?? 0), 0) ?? 0;
+      const noDemandRpc = rpcDropped === 0 && [...rpc, ...pendingRpc].every(row => Number.isFinite(row.sentAtMs) && row.sentAtMs < enteredAt);
+      const beforeCoreProof = forceScopeExpiry || forceSetupExpiry ? null
+        : mixedBeforeCoreSetupProof(trace, { ...expected, noDemandRpc }, timer);
+      const proofTime = pendingAtTimer ? timer.firedAtMs : lateReply?.replyAtMs ?? scopeProof?.proofTime ?? beforeCoreProof?.proofTime;
+      assert(Number.isFinite(enteredAt) && enteredAt > 0 && Number.isFinite(proofTime) &&
+        (worker && (pendingAtTimer || lateReply) || scopeProof || beforeCoreProof),
+        JSON.stringify({ message: 'whole fallback needs an observed setup timer, an exact late RPC, or an actual same-load setup-scope proof',
+          knownFlow, worker, rpc, pendingRpc, rpcDropped, timer, enteredAt, invokedAtMs: fallback.invokedAtMs,
           remainingLoadMs: fallback.maxLoadTimeMs, remainingTtfbMs: fallback.maxTimeToFirstByteMs,
           callbackPause: forceScopeExpiry ? callbackPause : null, mixedLoad, traceDropped: trace.dropped,
           counters: { coreTransfers: metrics.core.multiHolder.transfers - before.core.multiHolder.transfers,
@@ -11094,9 +11177,12 @@ for (const [knownFlow, worker, forceSetupExpiry = false, forceScopeExpiry = fals
       assert.equal(f.channels[0], authority.channel); assert.equal(authority.channel.readyState, 'open');
       if (worker) assert(bridge.workers.every(value => !value.rpcDropped));
       assert.deepEqual(calls, { success: 1, error: 0, abort: 0, timeout: 0 });
-      console.log(JSON.stringify({ fixture: 'buffered-mixed-206', outcome: pendingAtTimer ? 'observed-timer-yield' : lateReply ? 'proven-exact-late-rpc' : 'proven-setup-scope', knownFlow, worker,
+      const outcome = pendingAtTimer ? 'observed-timer-yield'
+        : lateReply ? 'proven-exact-late-rpc' : scopeProof ? 'proven-setup-scope' : beforeCoreProof.stage;
+      console.log(JSON.stringify({ fixture: 'buffered-mixed-206', outcome, knownFlow, worker,
         setupBudgetMs: 25, enteredAtMs: enteredAt, timer, proofTimeMs: proofTime,
-        setupRpc: pendingAtTimer || lateReply || null, scopeProof, heldAllocation: forceSetupExpiry, callbackPause: forceScopeExpiry ? callbackPause : null,
+        setupRpc: pendingAtTimer || lateReply || null, scopeProof, beforeCoreProof,
+        heldAllocation: forceSetupExpiry, callbackPause: forceScopeExpiry ? callbackPause : null,
         sourceInvokedAtMs: fallback.invokedAtMs, sourceCompletedAtMs: fallback.completedAtMs,
         parentBudgetMs: f.loaderConfig.loadPolicy.maxLoadTimeMs, firstByteBudgetMs: f.loaderConfig.loadPolicy.maxTimeToFirstByteMs,
         remainingLoadMs: fallback.maxLoadTimeMs, remainingTtfbMs: fallback.maxTimeToFirstByteMs,
