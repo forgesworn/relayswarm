@@ -178,13 +178,18 @@ async function fixture(t, options = {}) {
   return { requests, fragments, swarm, hls, media, load, bytes, state, addPeer, connections };
 }
 
-test('warm ahead reuses one verified HTTP object locally without duplicate network or peer credit', async t => {
+test('warm ahead reuses one verified HTTP object locally without duplicate network or peer credit', { timeout: 5000 }, async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.load(0).result, f.bytes);
   await until(() => f.swarm.metrics().warmAhead?.verified >= 2);
   const before = f.swarm.metrics();
   assert.equal(f.requests.filter(row => row.context.frag.sn === 1).length, 1);
-  assert.deepEqual(await f.load(1).result, f.bytes);
+  // Hold source recovery while the real signed-authority check completes.
+  // The separate 25 ms boundary tests drive timer delivery explicitly.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    assert.deepEqual(await f.load(1).result, f.bytes);
+  } finally { t.mock.timers.reset(); }
   assert.equal(f.requests.filter(row => row.context.frag.sn === 1).length, 1, 'same viewer reuses the exact future object');
   const after = f.swarm.metrics();
   assert.equal(after.warmAhead.localReuseBytes, f.bytes.length);
