@@ -162,12 +162,42 @@ async function observePage(browser, base, clip, role) {
   return { page, role, button, players };
 }
 
+function inspectFramePath(events, traceStart) {
+  const seconds = Array.from({ length: windowMs / 1000 }, () =>
+    ({ deadlines: 0, renderCalls: 0, newSelections: 0, repeatSelections: 0, compositorFrames: 0,
+      submitAttempts: 0, droppedFrames: 0 }));
+  const selected = new Set(), composited = new Set(), attempted = new Set();
+  for (const [name, , , ts, data] of events) {
+    const index = Math.min(seconds.length - 1, Math.floor((ts - traceStart) / 1_000_000));
+    const second = seconds[index];
+    if (name === "VideoFramesDropped" && Number.isSafeInteger(data.count)) second.droppedFrames += data.count;
+    if (name === "VideoFrameCompositor::UpdateCurrentFrame") second.deadlines++;
+    const pts = data.framePtsUs;
+    if (!Number.isSafeInteger(pts)) continue;
+    if (name === "VideoRendererImpl::Render") {
+      second.renderCalls++;
+      if (selected.has(pts)) second.repeatSelections++;
+      else { selected.add(pts); second.newSelections++; }
+    } else if (name === "VideoFrameCompositor::SetCurrentFrame") {
+      composited.add(pts);
+      second.compositorFrames++;
+    } else if (name === "VideoFrameSubmitter::SubmitFrame") {
+      attempted.add(pts);
+      second.submitAttempts++;
+    }
+  }
+  const reachedCompositor = [...selected].filter(pts => composited.has(pts));
+  return { seconds, selected: selected.size, reachedCompositor: reachedCompositor.length,
+    reachedSubmitAttempt: reachedCompositor.filter(pts => attempted.has(pts)).length };
+}
+
 function inspectWindow(sample, nativeTrace, role) {
   const { witness, setup, counters, audioBytes, droppedVideoFrames, sampledAt } = sample;
   const marks = nativeTrace.events.filter(([name]) => name === playbackNativeTraceMarker(role));
   if (!witness || marks.length !== 1) return { exposure: false, strict: false };
   const [, rendererPid, , traceStart] = marks[0];
   const traced = nativeTrace.events.filter(([, pid, , ts]) => pid === rendererPid && ts >= traceStart && ts <= traceStart + windowMs * 1000);
+  const traceComplete = nativeTrace.dataLossOccurred === false && nativeTrace.omittedEvents === 0;
   const nativeDropRows = traced.filter(([name]) => name === "VideoFramesDropped");
   const renderCalls = traced.filter(([name]) => name === "VideoRendererImpl::Render").length;
   const exposure = witness.trusted && setup.paused && setup.readyState >= 2 && setup.end - setup.from >= windowMs / 1000 + 2 &&
@@ -177,7 +207,9 @@ function inspectWindow(sample, nativeTrace, role) {
     sampledAt >= witness.cutoff && sampledAt - witness.cutoff <= 750 && renderCalls >= 450 && !sample.paused &&
     !counters.hidden && sample.visible;
   const nativeDrops = nativeDropRows.reduce((count, [, , , , data]) => count + data.count, 0);
-  return { exposure, rendererPid, renderCalls, nativeDrops, strict: exposure && !witness.playError && counters.frames >= 450 &&
+  return { exposure, rendererPid, renderCalls, nativeDrops,
+    ...(traceComplete && { framePath: inspectFramePath(traced, traceStart) }),
+    strict: exposure && !witness.playError && counters.frames >= 450 &&
     droppedVideoFrames === 0 && nativeDrops === 0 && counters.waiting === 0 && counters.errors === 0 && counters.maxGapMs < 500 };
 }
 
@@ -213,7 +245,7 @@ async function runArm(clip, activePlayers, arm) {
     const expectedBytes = 2 * clip.bodies.reduce((bytes, object) => bytes + object.length, 0);
     assert.equal(bytesServed, expectedBytes, "Both pages must preload every exact media object");
     assert.equal(mediaRequests, 2 * clip.bodies.length, "Both pages must finish object access before Start");
-    const stopTrace = await startPlaybackNativeMediaTrace(browser);
+    const stopTrace = await startPlaybackNativeMediaTrace(browser, { decodePipeline: true });
     await Promise.all(pages.slice(0, activePlayers).map(({ page, button }) =>
       page.mouse.click(button.x + button.width / 2, button.y + button.height / 2)));
     const starts = await Promise.all(pages.map(({ page }) => page.evaluate(() => window.frozenPlaybackSample().witness?.at ?? null)));
