@@ -3554,7 +3554,11 @@ retain the complete source and binary identities.
   propagation inside the chroot. The guest was reaped, and the +3-second
   run stopped at the headroom gate before opening Chrome.
   A subsequent attempt ended during staging with `unexpected EOF` before
-  the guest booted. The host verified cleanup for both attempts.
+  the guest booted. The next attempt built the payload, but the aggregate
+  provenance check rejected a difference in source, software, provisioning
+  or fixture identity before boot. Its cleanup discarded the new provenance,
+  so the specific field remains unresolved. The host verified cleanup after
+  all three attempts. The sustained +3-second comparison remains open.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
