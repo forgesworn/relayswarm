@@ -5,6 +5,15 @@ retains the full scope of the feature review. Implementation, automated tests,
 publication, deployment and physical acceptance are separate requirements.
 An entry remains open until the evidence described below exists.
 
+## Local qualification checkpoint — 10 December 2026
+
+On clean candidate `74e1340`, P05 durable reporting and P07 publisher recovery
+passed on Linux arm64 Chrome loopback with both native Sapflow and stock FFmpeg.
+The paired qualification record covers the exact source, separate HD and UHD
+playback results and package evidence. The full delivery checklist and field
+gates remain open.
+[Paired qualification record](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
 ## Source checkpoint — 9 December 2026
 
 This checkpoint covers `main` through `10a0e61` and the revisions linked below.

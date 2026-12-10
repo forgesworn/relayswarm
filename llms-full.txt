@@ -3494,6 +3494,42 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md#privacy-and-limits) and the [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md). |
 
+## Paired native Sapflow and stock FFmpeg qualification (10 December 2026)
+
+The recovery and reporting runs used clean RelaySwarm runtime `74e1340` on
+Linux arm64 loopback. Native Sapflow supplied the project's own RTMP ingest
+and H.264/AAC packaging. Stock FFmpeg was the reference. The private receipts
+retain the complete source and binary identities.
+
+- **P05 reporting.** Both packagers passed with 68 s 720p30 VOD fixtures and
+  Chrome 159. The collector reopened the same lease, preserved the timestamp
+  of a duplicate report and removed the sample from disk after about 302 s.
+  The disabled collector refused a replay with HTTP 403. Trusted opt-in and
+  withdrawal were both exercised. The test-only overlay was `b432fc6`.
+- **P07 recovery.** Both origin-only runs recovered the original Chrome pages
+  after a real publisher `SIGKILL`. Stock FFmpeg's 360p and 720p pages rendered
+  video and decoded audio after 8.435 s. Sapflow's fixed 720p page did so after
+  4.778 s. Both retained the publisher identity and lease inodes and passed
+  process cleanup. The different fixtures and viewer counts limit the timing
+  evidence to recovery within each run.
+- **1080p30 live ingest.** In a separate macOS loopback test on `3c90fef`, both
+  packagers played the same AVC/AAC input across an RTMP sender interruption.
+  Stock FFmpeg met the playback gates. Sapflow's Chrome recording had one
+  dropped frame and missed the strict gate.
+- **2160p30 adaptive playback.** In 30 s Linux arm64 origin-only rooms on
+  `27c1e2f`, both packagers played 720p and 2160p with software decoding. All
+  four Chrome seats missed the zero-drop gate. The first counter increases
+  occurred at 720p with 1.78–3.87 s of playable media buffered. The native
+  audience traces leave the cause of the renderer pull gaps unresolved.
+- **Installed package.** A local JavaScript package built from `74e1340` passed
+  installation and entry-point checks in a separate macOS arm64 consumer.
+  Identical native build inputs were confirmed for the Apple and Android
+  archives in the earlier hosted build. Its Apple archive passed SwiftPM
+  vectors and a verified range transfer, and its Android AAR contained all 25
+  Java native methods across the three expected ABIs. Final-revision native
+  package checks and device playback remain open.
+  [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
+
 ## Live delivery qualification (8 December 2026)
 
 - **Extra audience delay.** Two paired hosted Chrome runs measured 3.095 s
@@ -10051,6 +10087,15 @@ This checklist tracks the production work requested on 13 October 2026. It
 retains the full scope of the feature review. Implementation, automated tests,
 publication, deployment and physical acceptance are separate requirements.
 An entry remains open until the evidence described below exists.
+
+## Local qualification checkpoint — 10 December 2026
+
+On clean candidate `74e1340`, P05 durable reporting and P07 publisher recovery
+passed on Linux arm64 Chrome loopback with both native Sapflow and stock FFmpeg.
+The paired qualification record covers the exact source, separate HD and UHD
+playback results and package evidence. The full delivery checklist and field
+gates remain open.
+[Paired qualification record](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
 ## Source checkpoint — 9 December 2026
 
