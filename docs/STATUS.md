@@ -65,6 +65,12 @@ retain the complete source and binary identities.
   consumer compiled against that AAR and Android API 35. Android APK build,
   final-revision native package checks and device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
+- **Stock container configuration.** Offline Compose rendering on `74e1340`
+  passed for the base stack, the disabled HTTPS profile and the enabled
+  HTTPS and forwarding configuration. Checks covered loopback listener
+  bindings, the internal ingest network, the state volume and the read-only
+  forwarding credential mount. The launcher always supplies the stock RTSP
+  input. This preflight leaves image execution and deployment acceptance open.
 - **Local source replay.** A serial 14-file run on `065f89b`, which adds
   fixture corrections to the same runtime, passed 2,228 tests, skipped two
   and failed none. It exercised both JavaScript and WASM loader paths.
