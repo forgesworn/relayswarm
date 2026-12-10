@@ -3877,6 +3877,35 @@ concurrent media requests. The cause of the earlier live donor drops and
 physical-device playback remain open.
 [Hosted frozen UHD receipts](https://github.com/forgesworn/relayswarm/actions/runs/48331038578/artifacts/16300426256)
 
+At `d1e72b9`, the same packager and Chrome builds ran the frozen test with a
+fresh encoded input shared by both packagers. All eight captures retained
+complete traces with zero media requests during playback. The trace added
+video decoder reads, demuxer reads, decoder input timestamps and compositor
+submission spans. The software decoder path still lacked timestamps for
+individual frames entering the renderer queue, so the capture cannot time
+the arrival of a skipped frame against its selection deadline.
+
+All six Sapflow viewers met the strict playback gate. One stock FFmpeg
+audience recorded one browser and native drop at startup, with 23.91 s
+buffered. The trace skipped the 8.087955 s frame timestamp as the
+compositor's selection windows changed from about 16.7 ms to 33.2 ms.
+The concurrent donor selected and submitted that timestamp. The audience's
+604 render calls selected 598 distinct timestamps, 597 of which had
+matching compositor frames and submission attempts. A separate stock
+FFmpeg viewer sampled 0.1 ms before the required cutoff and failed the
+exposure gate despite zero drops. Both gates stayed red for the full run.
+At `ce2271a`, the harness began waiting for the cutoff on the page clock
+used by the playback witness.
+[Hosted decoder and frame-selection traces](https://github.com/forgesworn/relayswarm/actions/runs/48455539179/artifacts/16358684807)
+
+The `ce2271a` repeat used another shared encoded source with identical
+packager and Chrome binaries. All 12 active viewers sampled 0.30–1.00 ms
+after their cutoff. All eight trials passed strict playback, with zero
+drops, stalls, media errors, playback media requests or reported trace loss.
+This was prebuffered playback for 20 seconds per trial. The
+five-minute advancing adaptive playback gate remained red.
+[Passing browser-clock repeat](https://github.com/forgesworn/relayswarm/actions/runs/48456663999/artifacts/16359267019)
+
 ### Live UHD with the audience player idle
 
 At `eeecb5b`, Linux Chrome ran eight 30-second windows with one live donor
