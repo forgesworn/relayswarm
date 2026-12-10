@@ -171,6 +171,18 @@ Chrome's Long Tasks observer recorded zero entries in all 32 viewer windows
 across the two comparisons, including at every bracketed drop.
 [Matched hosted receipts](https://github.com/forgesworn/relayswarm/actions/runs/48295712468/artifacts/16279829515)
 
+On 10 December at `721359e`, Ubuntu x64 Chrome 159 repeated the matched
+720p loopback comparison in separate four-viewer and one-viewer blocks,
+in that order.
+Both packagers started on the same source video packet at each viewer count.
+First rendered media positions matched within 0.811 ms. The four single-viewer
+windows passed with zero drops and first frames in 84–93 ms. In the 16
+four-viewer windows, Sapflow dropped 15 frames and stock FFmpeg dropped 17.
+All 20 windows had zero stalls or fatal errors. The workflow failed strict
+playback in the four-viewer block. The fixed block order leaves a possible
+runner effect in the comparison across viewer counts.
+[Hosted one- and four-viewer startup receipts](https://github.com/forgesworn/relayswarm/actions/runs/48472124051/artifacts/16367320212)
+
 ### Chrome transmux worker comparison
 
 Each packager ran two four-viewer origin-only starts with the hls.js worker
