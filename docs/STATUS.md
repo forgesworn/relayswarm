@@ -138,7 +138,23 @@ retain the complete source and binary identities.
   namespaces. All 13 reported the intended mask, but the witness could not
   identify exactly two browser roots. Five-minute playback rooms did not
   start. The +3-second watcher recorded the closed headroom gate. The host
-  verified cleanup for both jobs.
+  verified cleanup for both jobs. The following retry matched the sealed
+  source, complete software inventory, provisioning and fixture identity.
+  Chrome again verified 12,288 bytes in each direction in both masks.
+  The updated witness identified exactly one Playwright browser root under
+  each live room worker. Both workers, both browser roots and the controller
+  reported the expected mask in each cell. The browser network namespaces
+  matched the qdisc receipts and the host verified guest shutdown. The smoke
+  archive seal is
+  `8d8d1c023e4a24a29636dcb5f42474555f83eb311e4f9beb140f4e06903b8767`.
+  The first timed comparison block began at 22:59:27 UTC.
+- **Paired fMP4 fixture admission.** The candidate's unpaced whole-object
+  uploader admits up to 2,500,000 bytes per object at the maintained
+  1,250,000 bytes/s contributor setting. All 159 retained UHD fragments per
+  packager exceed that limit. The smallest Sapflow and stock FFmpeg UHD
+  fragments measure 5,977,762 and 5,975,232 bytes respectively. The staged
+  240p/360p comparison retains the maintained signed peer delivery and
+  automatic quality switch assertions. Its admission controls passed offline.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
@@ -151,8 +167,11 @@ retain the complete source and binary identities.
   consumer of those Apple archives matched the committed vectors and link
   traces and verified a 263,144-byte range transfer. A separate consumer of
   that Android AAR compiled against API 35 using Kotlin 2.2 language and API
-  settings and emitted Java 11 bytecode. Android APK build, JNI execution and
-  physical-device playback remain open.
+  settings and emitted Java 11 bytecode. A separate minified Android
+  consumer reached the Gradle dependency gate. Its cached AGP 9.1.1 toolchain
+  lacked the required Kotlin plugin JARs. The direct Android SDK retry
+  timed out during R8 minification. Both attempts verified scratch cleanup.
+  Android APK build, JNI execution and physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
