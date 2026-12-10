@@ -3626,7 +3626,27 @@ retain the complete source and binary identities.
   matched the qdisc receipts and the host verified guest shutdown. The smoke
   archive seal is
   `8d8d1c023e4a24a29636dcb5f42474555f83eb311e4f9beb140f4e06903b8767`.
-  The first timed comparison block began at 22:59:27 UTC.
+  The first timed comparison block began at 22:59:27 UTC. Both blocks
+  stopped at playlist setup. All eight arms tried to create a writable
+  directory beside the immutable, read-only fixture before starting
+  Chrome. Each arm verified unmounts, both VM processes were reaped and the
+  host cleaned staging. The CPU terminal seal is
+  `8d2fde04e90cdbb4186d46ce017f99de996a0068a901a3280f65625ebce9791f`.
+  The linked +3-second watcher closed its headroom gate with terminal seal
+  `1c22ba0d07c685e7c737e42d9b96b2208965f4140a5b5537349db740a0745d12`.
+- **Read-only fixture retry.** The revised private harness gives each arm
+  its own writable tmpfs for playlists and serves held Sapflow and stock
+  FFmpeg media through a nested read-only bind. The test-only pacer was
+  exercised against both exact benchmark revisions with the production
+  publisher. Six helper tests passed, including signed media checks and
+  cleanup. The host admission verifier accepted five synthetic boot
+  profiles and rejected six altered receipts. The harness records the
+  exact test overlay, fixture and native browser identities. It requires
+  a probe of both real held fixtures under each CPU mask before entering
+  the original timed blocks. The offline launch kit seal is
+  `d1d631792d0268a81f9719b1715dee43d3c02829bccf120a7a3b6310b1544f91`.
+  The local retry is queued behind the existing qualification lane. The
+  CPU comparison and the separate sustained 0/+3-second test remain open.
 - **Paired fMP4 fixture admission.** The candidate's unpaced whole-object
   uploader admits up to 2,500,000 bytes per object at the maintained
   1,250,000 bytes/s contributor setting. All 159 retained UHD fragments per
@@ -3645,8 +3665,15 @@ retain the complete source and binary identities.
   `74e1340` uses a 30-second observation and excludes the equal-egress
   option. The preflight seal is
   `69b861d55aac01a047acdd85af87fba857d4f4d2ec3e9765e4fdc8a74f7b2126`.
-  The check covers code and ledger identities. Playback and fixture-byte
-  verification for an exact-candidate UHD engine comparison remain open.
+  A private test adapter then exercised both fMP4 lab paths with synthetic
+  data and preserved the original strict scorer. The launcher offline
+  audit verified the fixture producer, both retained copy proofs, and
+  refusal of altered evidence. It requires read-only held media, separate
+  writable scratch, fresh cap calibration and native Chrome smoke. The
+  serial launcher seal is
+  `bc7729caaad4fff60db904dbd37ad338e96d874a11a9c3a4c7f0b3d724419e17`.
+  Playback and fixture-byte verification for the exact-candidate UHD
+  engine comparison remain open.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
