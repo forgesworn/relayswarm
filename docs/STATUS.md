@@ -187,15 +187,25 @@ retain the complete source and binary identities.
   playlist. The host verified process and scratch cleanup. The terminal
   seal is
   `07476c5e3a40a5ae0afeef7985424c4ec20b25f2103ee8a6b93fbf2a159f307c`.
-  The matched native Sapflow and stock FFmpeg plain fMP4 trial is running
-  separately. Physical-device and other browser coverage remain open.
+  Physical-device and other browser coverage remain open.
 - **Paired fMP4 fixture admission.** The candidate's unpaced whole-object
   uploader admits up to 2,500,000 bytes per object at the maintained
   1,250,000 bytes/s contributor setting. All 159 retained UHD fragments per
   packager exceed that limit. The smallest Sapflow and stock FFmpeg UHD
   fragments measure 5,977,762 and 5,975,232 bytes respectively. The staged
-  240p/360p comparison retains the maintained signed peer delivery and
-  automatic quality switch assertions. Its admission controls passed offline.
+  240p/360p comparison admitted 45 two-second media objects per rendition
+  and packager. The exact-candidate stock arm accepted signed peer fragments
+  at both levels and downshifted and upshifted under Chrome bandwidth control.
+  The Sapflow arm rendered from origin with zero fatal errors in its three
+  seats. Its low-rendition contributor stopped serving before the receiver's
+  first peer-fragment check timed out. Its five-second policy validity
+  interval expired about 1.48 seconds before the next accepted renewal.
+  The demo withdrew upload consent and restored peer reception when policy
+  returned. The upload allowance remained available and the receiver formed
+  two links. The cause of the delayed policy response remains open. The host
+  verified process, container and scratch cleanup.
+  The paired trial remains open with terminal seal
+  `0861b244114d8b2c0c16e50a8ca893614764809e0c5f5519c1941e3ae63ddbae`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -219,6 +229,10 @@ retain the complete source and binary identities.
   passed. It requires a separately sealed `74e1340` payload, signed Ubuntu
   images and verified release of the serial lane. Its source manifest seal
   is `f4671051aa1abbad5f91a5af03539c532b2bf50d0ed85c0d06310fe38f7cd0a1`.
+  The successor watcher is armed behind the V12 delay controller. It
+  verifies both terminal seals and lane availability before provisioning.
+  Nine offline handoff tests passed. Its source manifest seal is
+  `50cfa2e47645e55b3ef4487fbc4141f7bbec17a38fd0b5d314eed6642ca97050`.
   Playback and fixture-byte verification for the exact-candidate UHD
   engine comparison remain open.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
@@ -241,9 +255,11 @@ retain the complete source and binary identities.
   `com.android.application` plugin marker, before packaging. Its terminal
   seal is
   `19e3cebe652b812335e7557eab23ba954be0a8477838bd2d304b88c46baa866b`.
-  All three attempts verified scratch cleanup. A bounded SDK/R8 retry is
-  queued behind the other qualification jobs. Android APK build, JNI
-  execution and physical-device playback remain open.
+  Those attempts verified scratch cleanup. The two-worker SDK retry then
+  completed the R8 command and failed the output inventory check before
+  APK assembly. It verified scratch cleanup. Its terminal seal is
+  `e76ef78e284228535f1a5044b2aa86d796144c3d4fafb956bfb2254d3ce3bd61`.
+  Android APK build, JNI execution and physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
@@ -258,6 +274,11 @@ retain the complete source and binary identities.
   all 108,347 bytes of a signed object from two independent Chrome holders
   on runtime `74e1340`. The Swift client fetched zero origin bytes. The
   macOS arm64 loopback run exercised native framing-2 WebRTC object transfer.
+  The separate signed-HLS playback run installed the pinned dependencies
+  offline, then exceeded the process-observation deadline before Chrome
+  started. The terminal receipt confirms cleanup and keeps signed-HLS
+  playback open. Its seal is
+  `d46fdc47a53d5aa9d8204c145ee225325b0c7c912d52470cbe3311e9682a6917`.
 
 ## Live delivery qualification (8 December 2026)
 
