@@ -3967,17 +3967,18 @@ started at 720p and moved to 2160p on Auto.
 
 | Packager | Whole-room origin change per pair | Origin change for the same accepted objects per pair |
 |----------|-----------------------------------|-----------------------------------------------------|
-| Sapflow | 6,437,843 B more | 229,376 B less |
-| Stock FFmpeg | 6,550,019 B more | 114,688 B less |
+| Sapflow | 6,437,843 B more | 229,376 B less (0.111%) |
+| Stock FFmpeg | 6,550,019 B more | 114,688 B less (0.055%) |
 
-The donor's origin bytes were identical within each pair. The delayed
-audience started at sequence 9 instead of 11 and accepted one additional
-UHD segment within the window. That shift added about 6.67 MB of origin
-traffic per pair outside the common accepted objects. Verified peer bytes
-reached the audience in all four 11-second arms, with a net decrease in both
-Sapflow pairs and mixed results in the stock pairs. The strict whole-room
-savings gate failed in every pair. Exact tool identities, segment hashes
-and browser receipts are in the hosted archive.
+The donor's origin bytes and request count stayed the same within each pair.
+The delayed audience started at sequence 9 instead of 11, accepted one
+additional UHD segment and made 21 origin media requests instead of 20. That
+shift added about 6.67 MB of origin traffic per pair outside the common
+accepted objects. The delayed audiences received 193,142–246,210 fewer
+verified peer bytes in the two Sapflow pairs. With stock FFmpeg, the audience
+received 1,785,474 fewer in one repeat and 1,231,243 more in the other.
+The whole-room savings gate failed in every pair. The archive records the
+tool identities, segment hashes and browser receipts.
 [Hosted adaptive delay receipts](https://github.com/forgesworn/relayswarm/actions/runs/48338591400/artifacts/16303096748)
 
 ### Capped peer delivery at the eight-second live target
