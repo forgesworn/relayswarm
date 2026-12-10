@@ -46,6 +46,14 @@ retain the complete source and binary identities.
   reached their expected terminal states. The receipts retain the original
   errors, exact fixture and tool hashes, and verified cleanup. Exact-candidate
   replay and concurrent hosted playback remain open.
+- **P04 browser admission.** On `74e1340`, two macOS arm64 Chrome 158
+  contexts used the loaded WASM and native WebRTC link to verify 1 MiB
+  across four synthetic objects. Three same-identity renewals preserved the
+  link. Uploads and reservations stayed flat while admission was pending.
+  Revocation closed both channels. The next object arrived over HTTP with
+  zero peer bytes.
+  The receipt pins the served assets and verifies teardown. Field capacity
+  and separate-network admission remain open.
 - **P08 live advertisement ordering.** The focused suite on `74e1340` passed
   69 cases and skipped one. On loopback it exercised same-second restart,
   persist-before-publish ordering, expiry, and HTTP media service after a
@@ -120,8 +128,15 @@ retain the complete source and binary identities.
   package inventory hash. Source, the media fixture, Chrome, Node, npm and
   the other recorded software fields matched. The earlier
   inventory was retained as a digest, so individual changed packages remain
-  unknown. The host verified cleanup after each attempt. The sustained
-  +3-second comparison remains open.
+  unknown. The next run matched the complete diagnostic inventory, source,
+  provisioning and fixture hashes. Native Chrome verified 12,288 bytes in
+  each direction in both the two- and four-vCPU masks, and the shaped
+  interface and namespace teardown checks passed. The four-vCPU process
+  witness counted 13 matching Chrome processes in the two expected browser
+  namespaces. All 13 reported the intended mask, but the witness could not
+  identify exactly two browser roots. Five-minute playback rooms did not
+  start. The +3-second watcher recorded the closed headroom gate. The host
+  verified cleanup for both jobs.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
