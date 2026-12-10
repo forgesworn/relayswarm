@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
+import { cadenceFeature, disableFeaturePrefix, playwrightDisableFeaturesSwitch as stockDisableFeatures } from "./support/chrome-video-cadence.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { playbackNativeTraceMarker, startPlaybackNativeMediaTrace } from "./support/playback-native-media-trace.mjs";
 
@@ -20,7 +21,6 @@ const primaryRole = "donor", additionalRole = "audience";
 const engines = ["sapflow", "ffmpeg"];
 const order = [["sapflow", 1], ["sapflow", 2], ["ffmpeg", 2], ["ffmpeg", 1]];
 const compareCadence = values["compare-begin-frame-cadence"] === true;
-const cadenceFeature = "OnBeginFrameThrottleVideo";
 const cadenceModes = ["stock", "unthrottled"];
 const cadenceOrder = engines.flatMap(engine => cadenceModes.map(mode => [engine, 2, mode]));
 const cadenceWindowStartMs = 1000;
@@ -28,14 +28,6 @@ const cadenceFirstFrameToleranceSeconds = frameSeconds + 0.001;
 const cadenceGate = { minimumStockRateHz: 25, minimumRateRatio: 1.5, maximumIntervalRatio: 0.75 };
 const viewport = { width: 1280, height: 1440 };
 const browserArgs = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
-// Playwright 1.63.0 uses one switch. A second switch can shadow its entire list.
-const disableFeaturePrefix = "--disable-features=";
-const stockDisableFeatures = disableFeaturePrefix + [
-  "AvoidUnnecessaryBeforeUnloadCheckSync", "DestroyProfileOnBrowserClose", "DialMediaRouteProvider", "GlobalMediaControls",
-  "HttpsUpgrades", "LensOverlay", "MediaRouter", "PaintHolding", "ThirdPartyStoragePartitioning",
-  "BlockOriginHeaderModificationOnRedirect", "Translate", "AutoDeElevate", "OptimizationHints",
-  "msForceBrowserSignIn", "msEdgeUpdateLaunchServicesPreferredVersion",
-].join(",");
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const digest = createHash("sha256");
 for await (const data of createReadStream(values.chrome)) digest.update(data);

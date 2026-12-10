@@ -18,7 +18,7 @@ const sha256 = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(valu
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const noFailures = rows => Array.isArray(rows) && rows.length === 0;
 
-function fixtureCatalogue(fixture, packager) {
+export function fixtureCatalogue(fixture, packager) {
   const renditions = fixture.publications?.[packager];
   if (!Array.isArray(renditions) || renditions.length !== LADDER.length) return null;
   const objects = [];
@@ -55,7 +55,7 @@ function inspectCadence(viewer, cutoff) {
     droppedFrames: last.droppedFrames - late.droppedFrames } : null };
 }
 
-function readAppendedMedia(viewer, http, objects, start, cutoff) {
+export function readAppendedMedia(viewer, http, objects, start, cutoff) {
   const { mounts, dropped, dropSegments } = viewer.acquisitionHorizon ?? {};
   const { accepted, acceptedBefore, acceptedAfter } = http.matchedMedia ?? {};
   if (!objects || mounts !== 1 || dropped !== 0 || dropSegments?.omitted !== 0 || dropSegments.detached !== false ||
