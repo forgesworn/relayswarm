@@ -18,7 +18,6 @@ const windowMs = 20_000, frameSeconds = 1 / 30;
 const primaryRole = "donor", additionalRole = "audience";
 const engines = ["sapflow", "ffmpeg"];
 const order = [["sapflow", 1], ["sapflow", 2], ["ffmpeg", 2], ["ffmpeg", 1]];
-const epoch = () => performance.timeOrigin + performance.now();
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const digest = createHash("sha256");
 for await (const data of createReadStream(values.chrome)) digest.update(data);
@@ -251,8 +250,12 @@ async function runArm(clip, activePlayers, arm) {
     const starts = await Promise.all(pages.map(({ page }) => page.evaluate(() => window.frozenPlaybackSample().witness?.at ?? null)));
     assert.ok(starts.slice(0, activePlayers).every(Number.isFinite) && starts.slice(activePlayers).every(at => at === null));
     const lastStart = Math.max(...starts.filter(Number.isFinite));
-    await pause(Math.max(0, lastStart + windowMs - epoch()));
-    const samples = await Promise.all(pages.map(({ page }) => page.evaluate(() => window.frozenPlaybackSample())));
+    const samples = await Promise.all(pages.map(({ page }) => page.evaluate(async cutoff => {
+      // Use the same clock as the page's playback witness to avoid an early sample.
+      const remaining = () => cutoff - (performance.timeOrigin + performance.now());
+      while (remaining() > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining())));
+      return window.frozenPlaybackSample();
+    }, lastStart + windowMs)));
     const trace = await stopTrace();
     arm.nativeTrace = trace;
     arm.playbackMediaBytes = bytesServed - expectedBytes;
