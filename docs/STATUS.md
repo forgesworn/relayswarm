@@ -71,6 +71,17 @@ retain the complete source and binary identities.
   checkpoints 4.49 s and 5.13 s before sender EOF. Each arm's signed old and
   first fresh segments matched its raw comparison bytes. Both replays
   cleaned up.
+- **Exact-candidate 1080p30 recovery.** A separate replay ran the same
+  matched cut through the broadcaster and player from `74e1340` on macOS
+  arm64 Chrome 158. The harness tested native Sapflow and an external stock
+  FFmpeg origin through the candidate's shared origin mirror. Both original
+  viewers reached 20 s of visible playback before the cut and held 8.62 s
+  and 7.42 s of native playable buffer at the pre-cut checkpoint. The
+  3.9 s sender exit-to-relaunch intervals differed by 1.84 ms. Both viewers
+  recovered without dropped frames or stalls. The old and first fresh
+  signed segments matched the raw capture bytes in each arm. The served
+  WASM and hls.js worker matched the pinned asset digests. This loopback
+  evidence covers origin playback, and the run verified cleanup.
 - **2160p30 adaptive playback.** In 30 s Linux arm64 origin-only rooms on
   `27c1e2f`, both packagers played 720p and 2160p with software decoding. All
   four Chrome seats missed the zero-drop gate. The first counter increases
@@ -90,8 +101,9 @@ retain the complete source and binary identities.
   the guest booted. The next attempt built the payload, but the aggregate
   provenance check rejected a difference in source, software, provisioning
   or fixture identity before boot. Its cleanup discarded the new provenance,
-  so the specific field remains unresolved. The host verified cleanup after
-  all three attempts. The sustained +3-second comparison remains open.
+  so the specific field remains unresolved. The first diagnostic retry
+  stopped during provisioning with an empty provision log. The host verified
+  cleanup after each attempt. The sustained +3-second comparison remains open.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
