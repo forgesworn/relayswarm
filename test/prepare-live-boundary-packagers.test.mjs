@@ -8,7 +8,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { captureRendition, fixtureDigest, loadLiveAudiencePackagerFixture,
-  spoolAsset, verifyPackagedAudio } from "./support/prepare-live-boundary-packagers.mjs";
+  packagedAudioResult, spoolAsset, verifyPackagedAudio } from "./support/prepare-live-boundary-packagers.mjs";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 const initFile = "000000000000_init.mp4";
@@ -125,6 +125,45 @@ test("AAC verification rejects interior data, coverage, clock and trim defects",
   assert.throws(() => verifyPackagedAudio(input, shortTail), /last access unit does not cover/u);
   sapflow[1].audio.packets.pop();
   assert.throws(() => verifyPackagedAudio(input, sapflow), /missing interior access units/u);
+});
+
+test("AAC rejection retains effective source matches and distinguishes absent probe durations from explicit zero", () => {
+  const { input, stock } = audioExample();
+  delete stock[0].audio.packets[23].duration;
+  stock[1].audio.packets.at(-1).duration = 0;
+  const result = packagedAudioResult(input, stock);
+  assert.equal(result.ok, false);
+  assert.equal(result.evidence.failure.sequence, 7);
+  assert.equal(result.evidence.failure.packetIndex, 23);
+  assert.equal(result.evidence.failure.stream.timeBase, "1/48000");
+  assert.equal(result.evidence.durationExamples.missing.nextDtsDeltaSeconds, 0.021);
+  assert.equal(result.evidence.durationExamples.zero.nextDtsDeltaSeconds, null);
+  assert.deepEqual(result.evidence.durations,
+    { reportedPositive: 187, missing: 1, zero: 1, invalid: 0, nextDtsInferenceAvailable: 1 });
+  assert.equal(result.evidence.firstMatch.sourceIndex, 0);
+  assert.equal(result.evidence.lastMatch.sourceIndex, 188);
+  assert.equal(result.evidence.matchedAccessUnits, 189);
+});
+
+test("AAC rejection distinguishes a missing at-key access unit, a safe pre-key omission and an unknown profile", () => {
+  const { input, sapflow } = audioExample();
+  input.firstVideoPacketPosition = "543";
+  input.audio.packets[1].pos = "500";
+  sapflow[0].audio.packets.shift();
+  const missing = packagedAudioResult(input, sapflow);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.evidence.videoOffsetSeconds, -0.021);
+  assert.equal(missing.evidence.firstMatch.sourceIndex, 2);
+  assert.equal(missing.evidence.interiorStart, 1);
+  assert.equal(missing.evidence.sourceEdges.find(row => row.index === 1).position, "500");
+  assert.equal(missing.evidence.firstVideoPacketPosition, "543");
+
+  delete sapflow[1].audio.stream.profile;
+  const unknown = packagedAudioResult(input, sapflow);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.evidence.failure.sequence, 8);
+  assert.equal(unknown.evidence.failure.stream.profile, null);
+  assert.equal(unknown.evidence.lastMatch.sourceIndex, 187);
 });
 
 test("packaged AAC opt-in requires the live audience profile before checking tools", () => {

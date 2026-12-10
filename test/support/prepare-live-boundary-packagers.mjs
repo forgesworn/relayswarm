@@ -138,7 +138,7 @@ async function inspectAudienceInput(level, path, ffprobe, sourceSeconds, signal,
   const scale = sourceSeconds / audienceSeconds;
   assert.ok(size > 0 && size < scale * (level.name === "uhd" ? 240 : 32) * MiB, "Audience FLV is outside the fixture byte limit");
   const streamsFields = "index,codec_type,codec_name,width,height,sample_rate" + (verifyAudio ? "," + audioStreamEntries : "");
-  const packetFields = "stream_index,flags,dts_time,pts_time,data_hash,size" + (verifyAudio ? "," + audioPacketEntries + audioSideDataEntries : "");
+  const packetFields = "stream_index,flags,dts_time,pts_time,data_hash,size" + (verifyAudio ? ",pos," + audioPacketEntries + audioSideDataEntries : "");
   const { stdout } = await run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-show_packets", "-show_data_hash", "sha256",
     "-show_entries", `format=format_name,duration:stream=${streamsFields}:packet=${packetFields}`,
     "-of", "json", path], { signal, timeout: 20_000 * scale, maxBuffer: 4 * MiB * scale });
@@ -168,7 +168,7 @@ async function inspectAudienceInput(level, path, ffprobe, sourceSeconds, signal,
   assert.equal(new Set(keyframes.map(frame => frame.sha256)).size, keyframes.length, "Ambiguous audience source key packets");
   return { ...level, path, sha256: await fileHash(path, signal), keyframes, videoHashes,
     audioSha256: hash(audioPackets.map(packetHash).join("\n")), audioTimeline: audioPackets.map(packet => packet.dts_time),
-    ...(verifyAudio && { audio: { stream: audio, packets: audioPackets } }) };
+    ...(verifyAudio && { audio: { stream: audio, packets: audioPackets }, firstVideoPacketPosition: videoPackets[0].pos }) };
 }
 
 async function audienceInputs(path, expectedHash, tools, scratch, sourceSeconds, signal, verifyAudio) {
@@ -424,16 +424,33 @@ async function readSpooledAsset(directory, name, { size, sha256 }, signal) {
   return bytes;
 }
 
-function aacTrack({ stream, packets }) {
+function aacStreamMetadata(stream) {
+  return { index: stream?.index ?? null, id: stream?.id ?? null, codec: stream?.codec_name ?? null,
+    profile: stream?.profile ?? null, sampleRate: stream?.sample_rate ?? null, channels: stream?.channels ?? null,
+    timeBase: stream?.time_base ?? null, extradataSha256: stream?.extradata_hash ?? null };
+}
+
+function aacPacketMetadata(packet, index) {
+  return { index, dts: packet?.dts ?? null, pts: packet?.pts ?? null, duration: packet?.duration ?? null,
+    position: packet?.pos ?? null, flags: packet?.flags ?? null, sha256: packet?.data_hash ?? null };
+}
+
+function aacTimeBase(stream) {
+  return Number(/^1\/(\d{1,7})$/u.exec(stream?.time_base)?.[1]);
+}
+
+function aacTrack({ stream, packets }, sequence, location) {
+  Object.assign(location, { sequence, packetIndex: null, sourceIndex: null });
   assert.ok(stream?.codec_name === "aac" && stream.profile === "LC" && stream.sample_rate === "48000" &&
     (stream.channels === 1 || stream.channels === 2), "Expected one 48 kHz AAC-LC track");
-  const timeBase = /^1\/(\d{1,7})$/u.exec(stream.time_base)?.[1];
-  assert.ok(Number(timeBase) > 0, "Invalid AAC time base");
+  const timeBase = aacTimeBase(stream);
+  assert.ok(timeBase > 0, "Invalid AAC time base");
   const extradataSha256 = packetHash({ data_hash: stream.extradata_hash });
   return {
     config: { profile: stream.profile, sampleRate: Number(stream.sample_rate), channels: stream.channels,
       timeBase: stream.time_base, extradataSha256 },
-    packets: packets.map(packet => {
+    packets: packets.map((packet, packetIndex) => {
+      location.packetIndex = packetIndex;
       const { dts, pts, duration } = packet;
       assert.ok(Number.isSafeInteger(dts) && Number.isSafeInteger(pts) && Number.isSafeInteger(duration) &&
         duration > 0 && typeof packet.flags === "string",
@@ -441,30 +458,39 @@ function aacTrack({ stream, packets }) {
       const skip = (packet.side_data_list ?? []).filter(row => row.side_data_type === "Skip Samples");
       assert.ok(skip.length <= 1 && skip.every(row => [row.skip_samples, row.discard_padding]
         .every(count => Number.isSafeInteger(count) && count >= 0)), "Invalid AAC trim metadata");
-      return { dtsSeconds: dts / timeBase, ptsSeconds: pts / timeBase, durationSeconds: duration / timeBase,
+      return { sequence, packetIndex, dtsSeconds: dts / timeBase, ptsSeconds: pts / timeBase, durationSeconds: duration / timeBase,
         sha256: packetHash(packet), discard: packet.flags.includes("D"),
         skipSamples: skip[0]?.skip_samples ?? 0, discardPadding: skip[0]?.discard_padding ?? 0 };
     }),
   };
 }
 
-export function verifyPackagedAudio(input, segments) {
-  const source = aacTrack(input.audio);
+function aacWindow(input, segments) {
   const firstGop = segments[0].sequence - packagerFirstSequence;
   const finalGop = segments.at(-1).sequence - packagerFirstSequence;
   const windowStart = input.keyframes[firstGop].dtsSeconds;
   const windowEnd = input.keyframes[finalGop + 1].dtsSeconds;
-  const videoOffsetSeconds = segments[0].videoDtsSeconds - windowStart;
-  const media = segments.map(({ sequence, audio }) => ({ sequence, ...aacTrack(audio) }));
+  return { windowStart, windowEnd, videoOffsetSeconds: segments[0].videoDtsSeconds - windowStart };
+}
+
+export function verifyPackagedAudio(input, segments, location = {}) {
+  const source = aacTrack(input.audio, null, location);
+  const { windowStart, windowEnd, videoOffsetSeconds } = aacWindow(input, segments);
+  const media = segments.map(({ sequence, audio }) => ({ sequence, ...aacTrack(audio, sequence, location) }));
   const config = media[0].config;
+  Object.assign(location, { sequence: media[0].sequence, packetIndex: null, sourceIndex: null });
   assert.ok(config.channels === source.config.channels, "Packaged AAC channel count differs from the shared input");
   const packets = media.flatMap(segment => {
+    location.sequence = segment.sequence;
     assert.deepEqual(segment.config, config, `AAC configuration changed at sequence ${segment.sequence}`);
     assert.ok(segment.packets.length > 0, `No AAC in sequence ${segment.sequence}`);
     return segment.packets;
   });
-  assert.ok(source.packets.every((row, index, all) => row.ptsSeconds === row.dtsSeconds && (!index ||
-    Math.abs(row.dtsSeconds - all[index - 1].dtsSeconds - aacAccessUnitSeconds) <= audioClockToleranceSeconds)),
+  Object.assign(location, { sequence: null, packetIndex: null });
+  const invalidSourceIndex = source.packets.findIndex((row, index, all) => row.ptsSeconds !== row.dtsSeconds || (index !== 0 &&
+    Math.abs(row.dtsSeconds - all[index - 1].dtsSeconds - aacAccessUnitSeconds) > audioClockToleranceSeconds));
+  location.packetIndex = invalidSourceIndex < 0 ? null : invalidSourceIndex;
+  assert.equal(invalidSourceIndex, -1,
   "The source AAC access units must form a regular, unambiguous clock");
   const interiorStart = source.packets.findIndex(row => row.dtsSeconds >= windowStart);
   const afterWindow = source.packets.findIndex(row => row.dtsSeconds >= windowEnd);
@@ -476,6 +502,7 @@ export function verifyPackagedAudio(input, segments) {
   const firstSourceIndex = source.packets.findIndex(row => row.sha256 === first.sha256 &&
     Math.abs(first.dtsSeconds - videoOffsetSeconds - row.dtsSeconds) <= audioClockToleranceSeconds);
   const endSourceIndex = firstSourceIndex + packets.length;
+  Object.assign(location, { sequence: first.sequence, packetIndex: first.packetIndex, sourceIndex: firstSourceIndex });
   assert.ok(firstSourceIndex >= 0 && firstSourceIndex <= interiorStart && endSourceIndex >= interiorEnd &&
     endSourceIndex <= afterWindow, "Packaged AAC is missing interior access units or extends beyond the capture boundary");
 
@@ -483,6 +510,7 @@ export function verifyPackagedAudio(input, segments) {
   const trim = [];
   for (const [index, packet] of packets.entries()) {
     const sourceIndex = firstSourceIndex + index;
+    Object.assign(location, { sequence: packet.sequence, packetIndex: packet.packetIndex, sourceIndex });
     const expected = source.packets[sourceIndex];
     assert.equal(packet.sha256, expected.sha256, `Changed, missing or reordered AAC access unit at source index ${sourceIndex}`);
     const error = Math.max(Math.abs(packet.dtsSeconds - videoOffsetSeconds - expected.dtsSeconds),
@@ -527,10 +555,96 @@ export function verifyPackagedAudio(input, segments) {
   };
 }
 
+function inspectAacFailure(input, segments, location) {
+  const { windowStart, windowEnd, videoOffsetSeconds } = aacWindow(input, segments);
+  const sourceTimeBase = aacTimeBase(input.audio.stream);
+  const sourcePackets = input.audio.packets;
+  const indexByHash = new Map();
+  for (const [index, packet] of sourcePackets.entries()) {
+    const matches = indexByHash.get(packet.data_hash) ?? [];
+    matches.push(index);
+    indexByHash.set(packet.data_hash, matches);
+  }
+  const firstAtOrAfter = at => sourcePackets.findIndex(row => Number.isSafeInteger(row.dts) && row.dts / sourceTimeBase >= at);
+  const interiorStart = firstAtOrAfter(windowStart), afterWindow = firstAtOrAfter(windowEnd);
+  const interiorEnd = afterWindow < 0 ? null : afterWindow - Number(sourcePackets[afterWindow].dts / sourceTimeBase > windowEnd);
+  const intro = Array.from(new Set([0, interiorStart - 1, interiorStart, interiorStart + 1, afterWindow - 2, afterWindow - 1, afterWindow]))
+    .filter(index => index >= 0 && index < sourcePackets.length);
+  let first, last, firstMatch, lastMatch, matchedAccessUnits = 0;
+  const durations = { reportedPositive: 0, missing: 0, zero: 0, invalid: 0, nextDtsInferenceAvailable: 0 };
+  const durationExamples = {};
+  const streams = new Map();
+  for (const [segmentIndex, { sequence, audio }] of segments.entries()) {
+    const stream = aacStreamMetadata(audio.stream);
+    const key = JSON.stringify(stream);
+    const summary = streams.get(key) ?? { stream, firstSequence: sequence, fragments: 0 };
+    summary.fragments++;
+    streams.set(key, summary);
+    const timeBase = aacTimeBase(audio.stream);
+    for (const [packetIndex, packet] of audio.packets.entries()) {
+      const summary = { sequence, ...aacPacketMetadata(packet, packetIndex) };
+      first ??= summary;
+      last = summary;
+      const duration = packet.duration;
+      const kind = duration == null ? "missing" : duration === 0 ? "zero" :
+        Number.isSafeInteger(duration) && duration > 0 ? "reportedPositive" : "invalid";
+      durations[kind]++;
+      if (kind !== "reportedPositive") {
+        const nextSegment = segments[segmentIndex + 1];
+        const next = audio.packets[packetIndex + 1] ?? (aacTimeBase(nextSegment?.audio.stream) === timeBase
+          ? nextSegment.audio.packets[0] : undefined);
+        const nextDtsDeltaSeconds = Number.isSafeInteger(packet.dts) && Number.isSafeInteger(next?.dts) && timeBase > 0
+          ? (next.dts - packet.dts) / timeBase : null;
+        if (nextDtsDeltaSeconds !== null) durations.nextDtsInferenceAvailable++;
+        durationExamples[kind] ??= { ...summary, nextDtsDeltaSeconds };
+      }
+      const matches = indexByHash.get(packet.data_hash);
+      const sourceIndex = matches?.find(index => {
+        const source = sourcePackets[index];
+        return [source.dts, source.pts, packet.dts, packet.pts].every(Number.isSafeInteger) &&
+          Math.abs(source.dts / sourceTimeBase + videoOffsetSeconds - packet.dts / timeBase) <= audioClockToleranceSeconds &&
+          Math.abs(source.pts / sourceTimeBase + videoOffsetSeconds - packet.pts / timeBase) <= audioClockToleranceSeconds;
+      });
+      if (sourceIndex !== undefined) {
+        const match = { ...summary, sourceIndex };
+        firstMatch ??= match;
+        lastMatch = match;
+        matchedAccessUnits++;
+      }
+    }
+  }
+  const failedSegment = segments.find(segment => segment.sequence === location.sequence);
+  const failedTrack = location.sequence === null ? input.audio : failedSegment?.audio;
+  return { windowStartSeconds: windowStart, windowEndSeconds: windowEnd, videoOffsetSeconds, sourceAccessUnits: sourcePackets.length,
+    interiorStart, interiorEnd, afterWindow, firstVideoPacketPosition: input.firstVideoPacketPosition ?? null,
+    sourceStream: aacStreamMetadata(input.audio.stream),
+    sourceEdges: intro.map(index => aacPacketMetadata(sourcePackets[index], index)),
+    streams: [...streams.values()].slice(0, 4), streamVariants: streams.size,
+    first: first ?? null, last: last ?? null, firstMatch: firstMatch ?? null, lastMatch: lastMatch ?? null,
+    matchedAccessUnits, durations, durationExamples,
+    failure: { ...location, stream: aacStreamMetadata(failedTrack?.stream),
+      audioTrackCandidates: failedTrack?.tracks?.map(aacStreamMetadata),
+      expectedSourcePacket: Number.isSafeInteger(location.sourceIndex) && location.sourceIndex >= 0 && location.sourceIndex < sourcePackets.length
+        ? aacPacketMetadata(sourcePackets[location.sourceIndex], location.sourceIndex) : null,
+      packet: failedTrack && location.packetIndex !== null
+        ? aacPacketMetadata(failedTrack.packets[location.packetIndex], location.packetIndex) : null },
+  };
+}
+
+export function packagedAudioResult(input, segments) {
+  const location = {};
+  try {
+    return verifyPackagedAudio(input, segments, location);
+  } catch (error) {
+    if (error.code !== "ERR_ASSERTION") throw error;
+    return { ok: false, error: error.message, evidence: inspectAacFailure(input, segments, location) };
+  }
+}
+
 function probeSegment(probe, initialisation, bytes, verifyAudio) {
   const fields = "packet=flags,dts_time,pts_time,data_hash" + (verifyAudio
-    ? `,stream_index,${audioPacketEntries}${audioSideDataEntries}:stream=index,codec_type,codec_name,sample_rate,${audioStreamEntries}` : "");
-  const stdout = execFileSync(probe, ["-v", "error", ...(verifyAudio ? ["-show_streams"] : ["-select_streams", "v:0"]),
+    ? `,stream_index,${audioPacketEntries}${audioSideDataEntries}:stream=index,id,codec_type,codec_name,sample_rate,${audioStreamEntries}` : "");
+  const stdout = execFileSync(probe, ["-v", "error", ...(verifyAudio ? ["-probesize", String(9 * MiB), "-show_streams"] : ["-select_streams", "v:0"]),
     "-show_packets", "-show_data_hash", "sha256", "-show_entries", fields, "-of", "json", "pipe:0"],
   { input: Buffer.concat([initialisation, bytes]), encoding: "utf8", timeout: 5000, maxBuffer: MiB });
   return JSON.parse(stdout);
@@ -586,16 +700,11 @@ async function verifySegments(arm, probe, signal, verifyAudio) {
         const tracks = result.streams?.filter(stream => stream.codec_type === "audio");
         const stream = tracks?.length === 1 ? tracks[0] : null;
         audioSegments.push({ sequence: segment.sequence, videoDtsSeconds,
-          audio: { stream, packets: result.packets.filter(packet => packet.stream_index === stream?.index) } });
+          audio: { stream, tracks, packets: result.packets.filter(packet => packet.stream_index === stream?.index) } });
       }
     }
     if (audioSegments) {
-      try {
-        audioResults.push({ name: input.name, ...verifyPackagedAudio(input, audioSegments) });
-      } catch (error) {
-        if (error.code !== "ERR_ASSERTION") throw error;
-        audioResults.push({ name: input.name, ok: false, error: error.message });
-      }
+      audioResults.push({ name: input.name, ...packagedAudioResult(input, audioSegments) });
     }
   }
   return audioResults;
