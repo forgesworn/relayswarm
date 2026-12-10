@@ -3563,8 +3563,12 @@ retain the complete source and binary identities.
   Java native methods across the three expected ABIs. A separate Kotlin 2.2
   consumer compiled against that AAR and Android API 35. The maintained
   packaging scripts then built and verified private Apple XCFramework and
-  Android AAR archives from exact `74e1340`. Independent consumer replay
-  using those archives, Android APK build and device playback remain open.
+  Android AAR archives from exact `74e1340`. A separate macOS arm64 SwiftPM
+  consumer of those Apple archives matched the committed vectors and link
+  traces and verified a 263,144-byte range transfer. A separate consumer of
+  that Android AAR compiled against API 35 using Kotlin 2.2 language and API
+  settings and emitted Java 11 bytecode. Android APK build, JNI execution and
+  physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
