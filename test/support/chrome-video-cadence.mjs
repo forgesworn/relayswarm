@@ -15,6 +15,11 @@ const headlessAuxiliaryArgs = [
   "--hide-scrollbars", "--mute-audio",
   "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ];
+// Chrome adds the Linux platform defaults after Playwright launches the process.
+export const linuxHeadlessDisplayArgs = Object.freeze([
+  "--disable-gpu", "--headless", "--noerrdialogs", "--ozone-override-screen-size=800,600", "--ozone-platform=headless",
+]);
+const displaySwitch = /^--?(?:disable-gpu|headless|noerrdialogs|ozone-override-screen-size|ozone-platform)(?:=|$)/u;
 
 export function liveCadenceDisplayLaunchOptions(args, displayMode) {
   if (displayMode === undefined) return { headless: true, args };
@@ -44,17 +49,19 @@ export function inspectLiveCadenceLaunch(argv, cadence, displayMode) {
   const temporaryProfileArgs = args.filter(arg => arg.startsWith("--user-data-dir=")).length;
   const automationEnabled = args.filter(arg => arg === "--enable-automation").length === 1;
   const hasEnableOverride = args.some(arg => arg.startsWith("--enable-features=") && arg.includes(cadenceFeature));
-  const headless = args.filter(arg => /^--?headless(?:=|$)/u.test(arg));
-  const displayMatches = displayMode === undefined || (displayMode === "headless" && headless.length === 1 && headless[0] === "--headless") ||
-    (displayMode === "headed" && headless.length === 0);
+  const displayArgs = displayMode === undefined ? [] : args.filter(arg => displaySwitch.test(arg)).sort();
+  const displayMatches = displayMode === undefined || (displayMode === "headless" &&
+    displayArgs.length === linuxHeadlessDisplayArgs.length && displayArgs.every((arg, index) => arg === linuxHeadlessDisplayArgs[index])) ||
+    (displayMode === "headed" && displayArgs.length === 0);
   const verified = ["stock", "unthrottled"].includes(cadence) && automationEnabled && temporaryProfileArgs === 1 &&
     disabled.length === 2 && shadowedMatches && effectiveMatches && !hasEnableOverride && displayMatches;
   // The executable is independently hashed from /proc. Keep the exact order of
   // the other arguments and redact the per-launch profile before hashing.
   const effectiveIndex = args.lastIndexOf(disabled.at(-1));
-  const otherArgs = args.filter((arg, index) => index !== effectiveIndex && (displayMode === undefined || arg !== "--headless"))
+  const otherArgs = args.filter((arg, index) => index !== effectiveIndex && !displayArgs.includes(arg))
     .map(arg => arg.startsWith("--user-data-dir=") ? "--user-data-dir=<temporary>" : arg);
   return { cadence, ...display, status: verified ? "verified" : "mismatch", automationEnabled, temporaryProfileArgs,
+    ...(displayMode !== undefined && { displayArgs: displayMatches ? displayArgs : null }),
     disableFeatureSwitchCount: disabled.length,
     shadowedDisabledFeatures: shadowedMatches ? playwrightDisabledFeatures : null,
     disabledFeatures: effectiveMatches ? expectedLast.slice(disableFeaturePrefix.length).split(",") : null,

@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { readLivePlaybackArm, sameLivePublication } from "../live-audience-delay-report.mjs";
 import { LAG_TOLERANCE_MS, readPeerEgress, SUSTAINED_LIVE_WINDOW_MS } from "../live-engine-comparison-report.mjs";
 import { compareMatchedMedia } from "../playback-qualification-media.mjs";
-import { cadenceFeature, liveDisabledFeatures, playwrightDisabledFeatures } from "./chrome-video-cadence.mjs";
+import { cadenceFeature, linuxHeadlessDisplayArgs, liveDisabledFeatures, playwrightDisabledFeatures } from "./chrome-video-cadence.mjs";
 import { fixtureCatalogue, readAppendedMedia } from "./software-decoder-thread-comparison.mjs";
 
 const PACKAGERS = ["sapflow", "ffmpeg"], SETTINGS = ["stock", "unthrottled"], ROLES = ["donor", "audience"];
@@ -37,7 +37,8 @@ function launchWitness(egress, role, setting, identity, displayMode) {
   const witness = egress?.adaptiveChromeCadence?.[role];
   const expected = setting === "stock" ? liveDisabledFeatures : [...liveDisabledFeatures, cadenceFeature];
   return witness?.status === "verified" && witness.cadence === setting && witness.automationEnabled === true &&
-    (displayMode === null || witness.displayMode === displayMode) &&
+    (displayMode === null || (witness.displayMode === displayMode &&
+      same(witness.displayArgs, displayMode === "headless" ? linuxHeadlessDisplayArgs : []))) &&
     witness.disableFeatureSwitchCount === 2 && witness.temporaryProfileArgs === 1 && sha256(witness.otherArgsSha256) &&
     same(witness.disabledFeatures, expected) && same(witness.shadowedDisabledFeatures, playwrightDisabledFeatures) &&
     egress.browserSha256?.[role] === identity.chromeSha256 && egress.browserVersions?.[role] === identity.browserVersion
@@ -259,7 +260,8 @@ export function summarizeAdaptiveChromeCadence({ fixture, order, receipts = {}, 
     issues.push("Source, browser, Linux host profile or hls.js differs across runs");
   }
   const args = new Set(runs.flatMap(run => Object.values(run.argsByRole)));
-  if (args.size !== 1 || args.has(null)) issues.push("Chrome command lines differ beyond the scoped feature change and temporary profile");
+  if (args.size !== 1 || args.has(null)) issues.push(display ? "Chrome command lines differ beyond the validated display mode and temporary profile" :
+    "Chrome command lines differ beyond the scoped feature change and temporary profile");
   const byId = new Map(runs.map(run => [run.id, run]));
   const pairs = PACKAGERS.flatMap(packager => [1, 2].map(repeat => ({ packager, repeat,
     ...comparePair(byId.get(`${packager}-${control}-${repeat}`), byId.get(`${packager}-${treatment}-${repeat}`), catalogues[packager], display) })));

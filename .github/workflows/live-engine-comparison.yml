@@ -642,6 +642,7 @@ jobs:
             fi
             node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
+          import { writeFile } from "node:fs/promises";
           import { liveDisableFeaturesSwitch, observeLiveCadenceLaunch } from "./test/support/chrome-video-cadence.mjs";
           import { launchPeerEgressRoom } from "./test/support/peer-egress-browser-room.mjs";
 
@@ -649,19 +650,21 @@ jobs:
           for (const displayMode of ["headless", "headed"]) {
             const signal = AbortSignal.timeout(60_000);
             const room = await launchPeerEgressRoom({ executablePath: "/opt/google/chrome/chrome", displayMode,
-              signal, loopbackUrls: [], browserArgs: [liveDisableFeaturesSwitch("stock"), "--enable-automation"] });
+              signal, loopbackUrls: [], witnessBrowserBinary: true,
+              browserArgs: [liveDisableFeaturesSwitch("stock"), "--enable-automation"] });
             try {
-              const launches = await Promise.all(Object.values(room.browsers).map(browser =>
-                observeLiveCadenceLaunch(browser, "stock", displayMode)));
-              for (const launch of launches) {
-                assert.equal(launch.status, "verified", `Chrome ${displayMode} launch witness did not match.`);
-                witnesses.push(launch.otherArgsSha256);
-              }
+              witnesses.push(...await Promise.all(Object.entries(room.browsers).map(async ([role, browser]) => ({
+                role, browserVersion: room.browserVersions[role], chromeSha256: room.browserSha256[role],
+                ...await observeLiveCadenceLaunch(browser, "stock", displayMode),
+              }))));
             } finally {
               assert.equal((await room.close()).ok, true, `Chrome ${displayMode} preflight cleanup failed.`);
             }
           }
-          assert.equal(new Set(witnesses).size, 1, "Chrome arguments differed across display modes.");
+          await writeFile("artifacts/sapflow-playback/chrome-display-preflight.json", JSON.stringify(witnesses, null, 2) + "\n");
+          for (const witness of witnesses) assert.equal(witness.status, "verified", `Chrome ${witness.displayMode} launch witness did not match.`);
+          assert.equal(new Set(witnesses.map(witness => witness.chromeSha256)).size, 1, "Chrome builds differed across display modes.");
+          assert.equal(new Set(witnesses.map(witness => witness.otherArgsSha256)).size, 1, "Chrome arguments differed across display modes.");
           NODE
           fi
           scratch=$(mktemp -d "$RUNNER_TEMP/relayswarm-sustained-adaptive.XXXXXXXX")

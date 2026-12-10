@@ -309,12 +309,15 @@ compare headless and headed Chrome in two five-minute pairs per packager, with
 the order reversed in the second pair. All rooms run on the same Ubuntu runner
 with the same stock Chrome executable and default video throttling. Both modes
 run with an isolated, owned Xvfb display and two visible origin-only viewers at
-the eight-second live target. The report checks matching accepted objects and
+the eight-second live target. The launch witness records Chrome's built-in
+Linux headless display switches and checks that the other arguments match.
+The report checks matching accepted objects and
 decoder identity, comparable measured live lag, and playback quality across the
 full window. Native compositor timing covers the final 15 seconds.
 
-The workflow retains `chrome-cadence-*.json` receipts and the
-`chrome-cadence-report.json` summary. For a local trial, use the workflow's
+The workflow retains `chrome-display-preflight.json`, the
+`chrome-cadence-*.json` room receipts and the `chrome-cadence-report.json`
+summary. For a local trial, use the workflow's
 five-minute `test/playback-qualification-browser.mjs` command with
 `--adaptive-chrome-cadence stock` and `--adaptive-chrome-display headless` or
 `--adaptive-chrome-display headed`. The local test requires Linux network

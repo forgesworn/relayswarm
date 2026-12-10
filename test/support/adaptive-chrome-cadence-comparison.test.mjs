@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { summarizeAdaptiveChromeCadence } from "./adaptive-chrome-cadence-comparison.mjs";
-import { cadenceFeature, liveDisabledFeatures, playwrightDisabledFeatures } from "./chrome-video-cadence.mjs";
+import { cadenceFeature, inspectLiveCadenceLaunch, linuxHeadlessDisplayArgs, liveDisabledFeatures, liveDisableFeaturesSwitch,
+  playwrightDisabledFeatures, playwrightDisableFeaturesSwitch } from "./chrome-video-cadence.mjs";
 import { fixtureDigest } from "./prepare-live-boundary-packagers.mjs";
 
 const order = ["sapflow-stock-1", "sapflow-unthrottled-1", "ffmpeg-unthrottled-1", "ffmpeg-stock-1",
@@ -134,6 +135,7 @@ function displayCampaign(drops = 0) {
       viewer.chromeCadence = cadence(viewer.role, row.cutoffEpochMs, false);
       Object.assign(row.egress.adaptiveChromeCadence[viewer.role], {
         cadence: "stock", displayMode: mode, disabledFeatures: [...liveDisabledFeatures],
+        displayArgs: mode === "headless" ? [...linuxHeadlessDisplayArgs] : [],
       });
     }
     receipts[displayId] = receipt;
@@ -256,4 +258,21 @@ test("display results require both seats to witness the assigned stock Chrome mo
   assert.equal(invalid.comparison.headedMinusHeadlessDrops, null);
   assert.equal(invalid.dropsBySetting.headless.inWindow, 8);
   assert.deepEqual(invalid.strictPlaybackBySetting, { headless: false, headed: true });
+});
+
+test("validates Chrome's built-in Linux headless arguments before comparing the remaining command line", () => {
+  const argv = ["chrome", playwrightDisableFeaturesSwitch, liveDisableFeaturesSwitch("stock"),
+    "--enable-automation", "--user-data-dir=/tmp/pw-profile", "--window-size=1360,1550"];
+  const headed = inspectLiveCadenceLaunch(argv, "stock", "headed");
+  const headlessArgv = [...argv, "--headless", "--noerrdialogs", "--ozone-platform=headless",
+    "--ozone-override-screen-size=800,600", "--disable-gpu"];
+  const headless = inspectLiveCadenceLaunch(headlessArgv, "stock", "headless");
+  assert.equal(headed.status, "verified");
+  assert.equal(headless.status, "verified");
+  assert.equal(headless.otherArgsSha256, headed.otherArgsSha256);
+  assert.equal(inspectLiveCadenceLaunch(headlessArgv.slice(0, -1), "stock", "headless").status, "mismatch");
+  assert.equal(inspectLiveCadenceLaunch([...headlessArgv, "--disable-gpu"], "stock", "headless").status, "mismatch");
+  assert.equal(inspectLiveCadenceLaunch([...argv, "--ozone-platform=x11"], "stock", "headed").status, "mismatch");
+  assert.notEqual(inspectLiveCadenceLaunch([...headlessArgv, "--window-size=1200,1200"], "stock", "headless").otherArgsSha256,
+    headed.otherArgsSha256);
 });
