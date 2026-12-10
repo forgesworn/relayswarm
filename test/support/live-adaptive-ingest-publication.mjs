@@ -59,7 +59,7 @@ export async function createLiveAdaptiveIngestPublication({ scratch, inputs, chr
     assert.equal(witness?.size, count, "The commitment must authenticate the exact fragment size.");
     assert.equal(witness.sha256, object.sha256, "The committed object differs from the live packager output.");
     assert.equal(digest.digest("hex"), object.sha256, "The served body differs from the live packager output.");
-    signed.set(path, { ...object, commitmentId: event.id });
+    signed.set(path, { ...object, streamEventId: streamEvent.id, commitmentId: event.id });
     return true;
   }
 
@@ -114,11 +114,14 @@ export async function createLiveAdaptiveIngestPublication({ scratch, inputs, chr
   async function finish() {
     assert.ok(browser, "Both packager renditions must advance far enough to start playback.");
     const playback = await browser;
-    const current = ["low", "high"].every((stage, level) => {
-      const row = signed.get(playback.rendered[stage]?.object.path);
-      return row?.level === level;
+    const stillAdvancing = ["low", "high"].every((stage, level) => {
+      const rendered = playback.rendered[stage];
+      const row = signed.get(rendered?.object.path);
+      return row?.level === level && row.streamEventId === playback.eventId &&
+        rendered.last.atEpochMs + 2 < windows.at(-1).publishedAtEpochMs;
     });
-    return { ok: playback.ok && current, publishedWindows: windows, playback, signedObjects: [...signed.values()] };
+    return { ok: playback.ok && stillAdvancing, stillAdvancing,
+      publishedWindows: windows, playback, signedObjects: [...signed.values()] };
   }
 
   function close() {
