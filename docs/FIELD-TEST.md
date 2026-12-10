@@ -107,6 +107,12 @@ these timings do not identify the cause of a network timeout.
 
 ## Qualify live playback with both FFmpeg builds
 
+This profile qualifies playback with two actual FFmpeg executables. For native
+Sapflow ingest and packaging, use the [paired Sapflow and stock FFmpeg fixture](BROADCASTING.md#compare-native-sapflow-with-stock-ffmpeg).
+It needs one stock FFmpeg executable and uses a shared pre-encoded input. Its
+fixed 720p loopback result covers packaging and origin playback. Apply the
+field criteria in this guide separately.
+
 Use a trusted, clean Linux checkout with Node, the repository dependencies,
 Chrome and jq. For the calibrated five-minute comparison, also install
 Python 3, iproute2, util-linux and iperf3 3.16 or later. Run as a normal user

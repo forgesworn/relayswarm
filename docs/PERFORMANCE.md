@@ -29,10 +29,10 @@ options consistently and uses the committed WASM on the browser thread.
 
 With the repository dependencies, Chrome and FFmpeg with `libx264` installed,
 run the smoke used in CI or collect more samples on one reference machine.
-For qualification, run each media case with both FFmpeg builds. Pass each
-exact executable with `--ffmpeg` and give it a separate `--resultsDir`. See
-[the paired launcher](#run-comparisons-with-both-ffmpeg-builds) for the standard
-smoke and live profiles.
+For the FFmpeg-based qualification, run each media case with both FFmpeg
+builds. Pass each exact executable with `--ffmpeg` and give it a separate
+`--resultsDir`. See [the paired launcher](#run-comparisons-with-both-ffmpeg-builds)
+for the standard smoke and live profiles.
 
 ```sh
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
@@ -233,6 +233,19 @@ broadcaster processes. It audits the running executables through Linux `/proc`,
 kills the initial broadcaster parent and requires both original Chrome viewers
 at 360p and 720p to decode fresh video and audio after restart. Find the receipts
 at `stock/broadcast-parent-recovery.json` and `in-house/broadcast-parent-recovery.json`.
+
+### Compare native and stock packaging
+
+For Sapflow, pair the native packager with stock FFmpeg on the same compressed
+H.264/AAC input. See the [fixed 720p paired browser recipe](BROADCASTING.md#compare-native-sapflow-with-stock-ffmpeg).
+The pinned experimental workflow also defines `sapflow_adaptive_delivery` and
+`sapflow_sustained_adaptive` profiles. Those replay packager-specific outputs
+from shared input through the same player and calibrated peer link. For a
+delivery result, keep the raw browser receipts for each packager and the
+common fixture manifest, then check strict playback, verified peer delivery,
+and both matched-media and whole-room HTTP. Replaying packaged output measures
+delivery and playback. The 720p live ingest recipe measures packaging and the
+broadcaster path. See the [pinned playback workflow](https://github.com/forgesworn/relayswarm/blob/e6db1f10f2ea30eee619773f97e41a2505e55417/.github/workflows/live-engine-comparison.yml).
 
 ### Live audience-delay comparison
 

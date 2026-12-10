@@ -5290,6 +5290,12 @@ these timings do not identify the cause of a network timeout.
 
 ## Qualify live playback with both FFmpeg builds
 
+This profile qualifies playback with two actual FFmpeg executables. For native
+Sapflow ingest and packaging, use the [paired Sapflow and stock FFmpeg fixture](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/BROADCASTING.md#compare-native-sapflow-with-stock-ffmpeg).
+It needs one stock FFmpeg executable and uses a shared pre-encoded input. Its
+fixed 720p loopback result covers packaging and origin playback. Apply the
+field criteria in this guide separately.
+
 Use a trusted, clean Linux checkout with Node, the repository dependencies,
 Chrome and jq. For the calibrated five-minute comparison, also install
 Python 3, iproute2, util-linux and iperf3 3.16 or later. Run as a normal user
@@ -8254,7 +8260,7 @@ This guide describes the v0.2.1 broadcaster workflow, persistent publisher state
 
 ## Local source and dependencies
 
-Use Node 24 and ffmpeg with libx264 and AAC. RTMPS input/forwarding additionally requires a DNS hostname and FFmpeg major version 5 or later built with GnuTLS, or major version 8 or later built with OpenSSL. Install the source dependencies and the pinned MediaMTX router:
+Use Node 24. The local encoding workflow below requires FFmpeg with libx264 and AAC. RTMPS input/forwarding additionally requires a DNS hostname and FFmpeg major version 5 or later built with GnuTLS, or major version 8 or later built with OpenSSL. Install the source dependencies and the pinned MediaMTX router:
 
 ```sh
 npm ci
@@ -8414,8 +8420,62 @@ publication time and cache use.
 
 The Sapflow event URL requires an explicit HTTP port on `127.0.0.1` or
 `[::1]`. RelaySwarm caps a source snapshot at 512 MiB and its cache at
-1 GiB and 1,024 files. Use the FFmpeg workflow for local rendition encoding
-or RTMPS forwarding.
+1 GiB and 1,024 files. The native path uses Sapflow to package compressed
+input. Local rendition encoding and RTMPS forwarding use the FFmpeg workflow.
+
+### Compare native Sapflow with stock FFmpeg
+
+The paired 720p browser runner lives on the separate, published experiment
+branch at `e6db1f10f2ea30eee619773f97e41a2505e55417`. Use the source command
+above to run the broadcaster. To run the fixture, set up a separate worktree
+from the RelaySwarm repository.
+
+```sh
+git fetch origin refs/heads/experiment/sapflow-uhd-paired-20261209 &&
+git worktree add --detach ../relayswarm-sapflow-qualification e6db1f10f2ea30eee619773f97e41a2505e55417 &&
+cd ../relayswarm-sapflow-qualification &&
+npm ci
+```
+
+Use Node 24, Python 3, one Chrome executable, stock FFmpeg and its FFprobe.
+Set `SAPFLOW_SOURCE` to the absolute path to a clean Sapflow checkout at
+`4518a19cb274a528d02ef588bc0521d071cbc537` and build with its pinned Rust
+1.94.1 and lockfile. Set `FIXTURE_SOURCE` to a local `forgesworn.dev` checkout
+containing `6335ec480ada5cf0e9716654dd53112fa41d5f3c`. Set `RESULTS` to an
+absolute path for a new private directory, and `STOCK_FFMPEG`, `STOCK_FFPROBE`
+and `CHROME_PATH` to absolute executable paths.
+
+```sh
+(
+  cd "$SAPFLOW_SOURCE" &&
+    cargo build --locked -j 2 -p sapflow --bin sapflow &&
+    cargo build --locked -j 2 -p sapflow-rtmp --example rtmp-publish
+) &&
+mkdir -m 700 "$RESULTS" &&
+python3 test/support/prepare-sapflow-browser-input.py \
+  --source-checkout "$FIXTURE_SOURCE" --output "$RESULTS/input.flv" \
+  > "$RESULTS/input.json" &&
+node test/sapflow-broadcast-qualification.mjs \
+  --sapflow "$SAPFLOW_SOURCE/target/debug/sapflow" \
+  --rtmp-publish "$SAPFLOW_SOURCE/target/debug/examples/rtmp-publish" \
+  --ffmpeg "$STOCK_FFMPEG" --ffprobe "$STOCK_FFPROBE" \
+  --input "$RESULTS/input.flv" --chrome "$CHROME_PATH" \
+  --receipt "$RESULTS/broadcast-pair.json"
+```
+
+The preparer checks the Git blobs and the FLV SHA-256
+`016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b`.
+Keep `input.json`, `broadcast-pair.json` and the Sapflow build record (source,
+toolchain, build profile and binary digests). The browser receipt records the
+RelaySwarm revision, input and binary SHA-256 values, stock tool and Chrome
+versions, and a verdict for each arm. Both arms package the same compressed
+AVC/AAC into fMP4 and verify signed media and visible Chrome playback with audio.
+Sapflow receives loopback RTMP through the pinned sender and uses
+`--sapflow-origin`; stock FFmpeg reads the same file at real-time speed into
+the reference publisher. The additional sender-reconnect check exercises the
+native arm. The paired scope is fixed 720p loopback origin playback and
+stream-copy packaging. Use separate tests for encoding, parent-crash recovery,
+peer savings and field acceptance. See the [pinned experiment workflow](https://github.com/forgesworn/relayswarm/blob/e6db1f10f2ea30eee619773f97e41a2505e55417/.github/workflows/live-engine-comparison.yml).
 
 ## Optional RTMPS forwarding
 
@@ -8459,9 +8519,10 @@ RTC/fake-media fixture flags. One FFmpeg executable drives its synthetic
 producer, supervised HLS pipeline and startup failure diagnostic. Both fixtures
 default to `ffmpeg` on `PATH` for smoke checks and accept `--ffmpeg PATH`.
 
-On Linux, run both broadcaster journeys against stock and in-house FFmpeg from
-a clean checkout with the pinned MediaMTX router installed. Take the in-house
-SHA-256 from its independent build receipt. Choose a new results directory.
+On Linux, qualify the FFmpeg-backed broadcaster by running both broadcaster
+journeys against stock and in-house FFmpeg executables from a clean checkout
+with the pinned MediaMTX router installed. Take the in-house SHA-256 from its
+independent build receipt. Choose a new results directory.
 
 ```sh
 node scripts/qualify-broadcast-ffmpeg-builds.mjs --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
@@ -9330,10 +9391,10 @@ options consistently and uses the committed WASM on the browser thread.
 
 With the repository dependencies, Chrome and FFmpeg with `libx264` installed,
 run the smoke used in CI or collect more samples on one reference machine.
-For qualification, run each media case with both FFmpeg builds. Pass each
-exact executable with `--ffmpeg` and give it a separate `--resultsDir`. See
-[the paired launcher](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md#run-comparisons-with-both-ffmpeg-builds) for the standard
-smoke and live profiles.
+For the FFmpeg-based qualification, run each media case with both FFmpeg
+builds. Pass each exact executable with `--ffmpeg` and give it a separate
+`--resultsDir`. See [the paired launcher](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PERFORMANCE.md#run-comparisons-with-both-ffmpeg-builds)
+for the standard smoke and live profiles.
 
 ```sh
 npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first-read-delay-ms 1000 --warm-ahead both
@@ -9534,6 +9595,19 @@ broadcaster processes. It audits the running executables through Linux `/proc`,
 kills the initial broadcaster parent and requires both original Chrome viewers
 at 360p and 720p to decode fresh video and audio after restart. Find the receipts
 at `stock/broadcast-parent-recovery.json` and `in-house/broadcast-parent-recovery.json`.
+
+### Compare native and stock packaging
+
+For Sapflow, pair the native packager with stock FFmpeg on the same compressed
+H.264/AAC input. See the [fixed 720p paired browser recipe](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/BROADCASTING.md#compare-native-sapflow-with-stock-ffmpeg).
+The pinned experimental workflow also defines `sapflow_adaptive_delivery` and
+`sapflow_sustained_adaptive` profiles. Those replay packager-specific outputs
+from shared input through the same player and calibrated peer link. For a
+delivery result, keep the raw browser receipts for each packager and the
+common fixture manifest, then check strict playback, verified peer delivery,
+and both matched-media and whole-room HTTP. Replaying packaged output measures
+delivery and playback. The 720p live ingest recipe measures packaging and the
+broadcaster path. See the [pinned playback workflow](https://github.com/forgesworn/relayswarm/blob/e6db1f10f2ea30eee619773f97e41a2505e55417/.github/workflows/live-engine-comparison.yml).
 
 ### Live audience-delay comparison
 
