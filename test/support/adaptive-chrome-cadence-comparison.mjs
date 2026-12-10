@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { readLivePlaybackArm, sameLivePublication } from "../live-audience-delay-report.mjs";
 import { LAG_TOLERANCE_MS, readPeerEgress, SUSTAINED_LIVE_WINDOW_MS } from "../live-engine-comparison-report.mjs";
 import { compareMatchedMedia } from "../playback-qualification-media.mjs";
-import { cadenceFeature, linuxHeadlessDisplayArgs, liveDisabledFeatures, playwrightDisabledFeatures } from "./chrome-video-cadence.mjs";
+import { cadenceFeature, linuxHeadedDisplayArgs, linuxHeadlessDisplayArgs, liveDisabledFeatures, playwrightDisabledFeatures } from "./chrome-video-cadence.mjs";
 import { fixtureCatalogue, readAppendedMedia } from "./software-decoder-thread-comparison.mjs";
 
 const PACKAGERS = ["sapflow", "ffmpeg"], SETTINGS = ["stock", "unthrottled"], ROLES = ["donor", "audience"];
@@ -38,7 +38,7 @@ function launchWitness(egress, role, setting, identity, displayMode) {
   const expected = setting === "stock" ? liveDisabledFeatures : [...liveDisabledFeatures, cadenceFeature];
   return witness?.status === "verified" && witness.cadence === setting && witness.automationEnabled === true &&
     (displayMode === null || (witness.displayMode === displayMode &&
-      same(witness.displayArgs, displayMode === "headless" ? linuxHeadlessDisplayArgs : []))) &&
+      same(witness.displayArgs, displayMode === "headless" ? linuxHeadlessDisplayArgs : linuxHeadedDisplayArgs))) &&
     witness.disableFeatureSwitchCount === 2 && witness.temporaryProfileArgs === 1 && sha256(witness.otherArgsSha256) &&
     same(witness.disabledFeatures, expected) && same(witness.shadowedDisabledFeatures, playwrightDisabledFeatures) &&
     egress.browserSha256?.[role] === identity.chromeSha256 && egress.browserVersions?.[role] === identity.browserVersion

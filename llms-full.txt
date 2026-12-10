@@ -6585,8 +6585,8 @@ compare headless and headed Chrome in two five-minute pairs per packager, with
 the order reversed in the second pair. All rooms run on the same Ubuntu runner
 with the same stock Chrome executable and default video throttling. Both modes
 run with an isolated, owned Xvfb display and two visible origin-only viewers at
-the eight-second live target. The launch witness records Chrome's built-in
-Linux headless display switches and checks that the other arguments match.
+the eight-second live target. The launch witness records Chrome's Linux
+headless and X11 display switches and checks that the other arguments match.
 The report checks matching accepted objects and
 decoder identity, comparable measured live lag, and playback quality across the
 full window. Native compositor timing covers the final 15 seconds.

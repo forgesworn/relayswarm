@@ -21,8 +21,9 @@ export const linuxHeadlessDisplayArgs = Object.freeze([
   "--headless", "--noerrdialogs", "--ozone-override-screen-size=800,600", "--ozone-platform=headless",
   "--use-angle=swiftshader-webgl", "--use-gl=angle",
 ]);
+export const linuxHeadedDisplayArgs = Object.freeze(["--ozone-platform=x11"]);
 const displaySwitch = /^--?(disable-gpu|headless|noerrdialogs|ozone-override-screen-size|ozone-platform|screen-info|use-angle|use-gl)(?:=|$)/u;
-const safeDisplayArgs = new Set([...linuxHeadlessDisplayArgs, "--disable-gpu", "--ozone-platform=x11"]);
+const safeDisplayArgs = new Set([...linuxHeadlessDisplayArgs, ...linuxHeadedDisplayArgs, "--disable-gpu"]);
 
 export function liveCadenceDisplayLaunchOptions(args, displayMode) {
   if (displayMode === undefined) return { headless: true, args };
@@ -53,9 +54,9 @@ export function inspectLiveCadenceLaunch(argv, cadence, displayMode) {
   const automationEnabled = args.filter(arg => arg === "--enable-automation").length === 1;
   const hasEnableOverride = args.some(arg => arg.startsWith("--enable-features=") && arg.includes(cadenceFeature));
   const displayArgs = displayMode === undefined ? [] : args.filter(arg => displaySwitch.test(arg)).sort();
-  const displayMatches = displayMode === undefined || (displayMode === "headless" &&
-    displayArgs.length === linuxHeadlessDisplayArgs.length && displayArgs.every((arg, index) => arg === linuxHeadlessDisplayArgs[index])) ||
-    (displayMode === "headed" && displayArgs.length === 0);
+  const expectedDisplay = displayMode === "headless" ? linuxHeadlessDisplayArgs : displayMode === "headed" ? linuxHeadedDisplayArgs : null;
+  const displayMatches = displayMode === undefined || (expectedDisplay !== null &&
+    displayArgs.length === expectedDisplay.length && displayArgs.every((arg, index) => arg === expectedDisplay[index]));
   const verified = ["stock", "unthrottled"].includes(cadence) && automationEnabled && temporaryProfileArgs === 1 &&
     disabled.length === 2 && shadowedMatches && effectiveMatches && !hasEnableOverride && displayMatches;
   // The executable is independently hashed from /proc. Keep the exact order of
