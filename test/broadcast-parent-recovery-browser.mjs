@@ -108,9 +108,10 @@ async function encoderWriters(generation = null) {
     const command = await ifPresent(() => readFile(`/proc/${pid}/cmdline`, "utf8"));
     if (!live(first) || !command) return null;
     const args = command.split("\0");
-    const low = args.find((arg) => arg.startsWith(`${media}/run-`) && arg.endsWith("/low/index.m3u8"));
-    const run = low?.slice(media.length + 1, -"/low/index.m3u8".length);
-    if (!run || (generation && run !== generation) || !args.includes(join(media, run, "high/index.m3u8"))) return null;
+    const stagedLow = "/.encoder/low/index.m3u8";
+    const low = args.find((arg) => arg.startsWith(`${media}/run-`) && arg.endsWith(stagedLow));
+    const run = low?.slice(media.length + 1, -stagedLow.length);
+    if (!run || (generation && run !== generation) || !args.includes(join(media, run, ".encoder", "high", "index.m3u8"))) return null;
     const selectedExecutable = await isSelectedEncoder(exe, executable);
     const current = await processIdentity(Number(pid));
     return sameProcess(first, current) && live(current)
@@ -145,7 +146,7 @@ async function stableIdentities() {
 async function generationFiles(run) {
   const snapshot = {};
   for (const { name } of levels) {
-    const directory = join(media, run, name);
+    const directory = join(media, run, ".encoder", name);
     const files = (await readdir(directory)).sort();
     assert.ok(files.includes("index.m3u8") && files.some((file) => /^segment-\d+\.ts$/u.test(file)), "Retired generation must contain original output");
     snapshot[name] = await Promise.all(files.map(async (file) => {
