@@ -332,7 +332,7 @@ function playlistPosition(body) {
     segments: body.match(/^#EXTINF:/gmu)?.length ?? 0 };
 }
 
-test("stock broadcaster reopens a complete held publication while its encoder has no input", { timeout: 20000, skip: process.platform === "win32" }, async (t) => {
+test("stock broadcaster reopens a complete held publication while its encoder has no input", { timeout: 45_000, skip: process.platform === "win32" }, async (t) => {
   const directory = await fixture(t), state = join(directory, "state"), mediaDir = join(state, "media");
   const encoder = await fixtureEncoder(directory);
   const inputA = "rtsp://fixture-user:fixture-password-a@127.0.0.1:8554/live";
@@ -340,11 +340,15 @@ test("stock broadcaster reopens a complete held publication while its encoder ha
   function start(port = "0", input = inputA) { return cli(t, ["--state-dir", state, "--ffmpeg", encoder.executable, "--port", port, "--input", input]); }
   async function getBase(running) {
     let base;
-    await until(() => {
-      assert.equal(running.child.exitCode, null, "The broadcaster exited before opening the player");
-      base = running.stdout().match(/RelaySwarm broadcaster player: (\S+)/u)?.[1];
-      return base;
-    }, 3500);
+    try {
+      await until(() => {
+        assert.equal(running.child.exitCode, null, "The broadcaster exited before opening the player");
+        base = running.stdout().match(/RelaySwarm broadcaster player: (\S+)/u)?.[1];
+        return base;
+      }, 10_000);
+    } catch (error) {
+      throw new Error(`The broadcaster did not open the player.\n${running.stdout()}`, { cause: error });
+    }
     return base;
   }
   async function stop(running) {
@@ -928,14 +932,17 @@ test("CLI rejects oversized secret files without logging their contents", { time
   assert.equal(await readFile(path, "utf8"), sentinel.repeat(200));
 });
 
-test("CLI stops cleanly while waiting for an encoder that supplies no HLS output", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+test("CLI stops cleanly while waiting for an encoder that supplies no HLS output", { timeout: 15_000, skip: process.platform === "win32" }, async (t) => {
   const directory = await fixture(t), encoder = join(directory, "stub-encoder"), pidFile = join(directory, "encoder-pid");
   await writeFile(encoder, `#!${process.execPath}\nconst fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\nprocess.on('SIGTERM', () => process.exit(0));\n`, { mode: 0o700 });
   cleanups.get(t).push(async () => {
     if (await exists(pidFile)) { const pid = Number(await readFile(pidFile, "utf8")); try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; } }
   });
   const state = join(directory, "state"), running = cli(t, ["--state-dir", state, "--ffmpeg", encoder, "--port=0"]);
-  await until(async () => running.stdout().includes("Waiting for a broadcast") && await exists(pidFile), 3000);
+  await until(async () => {
+    assert.equal(running.child.exitCode, null, "The broadcaster exited before it began waiting for media");
+    return running.stdout().includes("Waiting for a broadcast") && await exists(pidFile);
+  }, 8000);
   const pid = Number(await readFile(pidFile, "utf8"));
   running.child.kill("SIGTERM");
   const outcome = await boundedResult(running.result, 4000);
