@@ -8387,10 +8387,11 @@ Its ordinary publisher handles range requests and signs media commitments
 against the local playlist. The last complete publication stays available
 during an upstream outage. After a restart with the same event and verified
 publisher state, the broadcaster can reopen that snapshot with the same
-publisher identity and media sequence. The signed stream advertisement stays
-`ended` until a new complete segment is published. It returns to `ended`
-after six target durations without an advance, at the next one-second check.
-Operator status shows the source state, last publication time and cache use.
+publisher identity and media sequence. The signed advertisement at
+`/stream.json` stays `ended` until a new complete segment is published.
+It returns to `ended` after six target durations without an advance, at the
+next one-second check. Operator status shows the source state, last
+publication time and cache use.
 
 The Sapflow event URL requires an explicit HTTP port on `127.0.0.1` or
 `[::1]`. RelaySwarm caps a source snapshot at 512 MiB and its cache at

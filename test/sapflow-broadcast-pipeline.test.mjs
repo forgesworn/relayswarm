@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,8 +63,14 @@ test("Sapflow publication holds a complete snapshot across a partial refresh and
   await assert.rejects(pipeline.ready({ timeoutMs: 70 }), /startup deadline/u);
   await assert.rejects(startSapflowBroadcastPipeline(options), /exclusive lease/u);
 
+  const masterPath = join(mediaDir, "master.m3u8");
+  await mkdir(masterPath);
   source = media(firstPrefix, 7, false).replace("#EXT-X-MEDIA-SEQUENCE:7", "#EXT-X-MEDIA-SEQUENCE:6")
     .replace("#EXTINF:2.00000,", "#EXT-X-GAP\n#EXTINF:2.00000,\ngap.mp4\n#EXTINF:2.00000,");
+  await until(() => pipeline.metrics().hls.state === "publication-error", "did not observe the interrupted master publication");
+  assert.match(await localMedia(), /#EXT-X-MEDIA-SEQUENCE:7\b/u);
+  assert.equal(pipeline.hasFreshPublication(), false);
+  await rmdir(masterPath);
   await pipeline.ready({ timeoutMs: 2000 });
   assert.equal(pipeline.hasFreshPublication(), true);
   const original = await localMedia();

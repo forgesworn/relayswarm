@@ -160,7 +160,7 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
   const abort = new AbortController();
   const { signal } = abort;
   let sourceValidated = false, publications = 0, status = present && master ? "holding-publication" : "waiting-for-media", closing;
-  let lastCompletePublication = null;
+  let pendingPublication = null, lastCompletePublication = null;
 
   function hasFreshPublication() {
     if (signal.aborted || lastCompletePublication === null) return false;
@@ -222,14 +222,19 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
           retainedFiles.observePublished(present?.files ?? []);
         }
         const publishedAt = Date.now();
+        pendingPublication = {
+          atMs: publicationNow(),
+          freshnessMs: FRESHNESS_TARGET_DURATIONS * 1000 * next.targetDuration,
+        };
         for (const name of pinned) cached.get(name).retainedAt = publishedAt;
         publications++; lastPublishedAt = new Date(publishedAt).toISOString();
       }
       if (master !== nextMaster) { await replaceFile(masterPath, nextMaster); master = nextMaster; }
-      if (advanced) lastCompletePublication = {
-        atMs: publicationNow(),
-        freshnessMs: FRESHNESS_TARGET_DURATIONS * 1000 * next.targetDuration,
-      };
+      // Retry a failed master rename without treating restored media as an advance.
+      if (pendingPublication) {
+        lastCompletePublication = pendingPublication;
+        pendingPublication = null;
+      }
       sourceValidated = true;
     }
     status = hasFreshPublication() ? "publishing" : "holding-publication";
