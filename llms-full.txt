@@ -3516,7 +3516,12 @@ retain the complete source and binary identities.
 - **1080p30 live ingest.** In a separate macOS loopback test on `3c90fef`, both
   packagers played the same AVC/AAC input across an RTMP sender interruption.
   Stock FFmpeg met the playback gates. Sapflow missed the strict gate with
-  one drop at the recovery checkpoint. The final frame trace counted two.
+  one drop at the recovery checkpoint. The final frame trace counted two at
+  the discontinuity, with about 3.9 s of playable media buffered. Both
+  packagers emitted the same first fresh video packet sequence. The last old
+  segments started with the same keyframe and contained 4 video packets in
+  Sapflow and 28 in stock FFmpeg. The sender cuts left different media at the
+  splice, so the run leaves the cause of the two drops unresolved.
 - **2160p30 adaptive playback.** In 30 s Linux arm64 origin-only rooms on
   `27c1e2f`, both packagers played 720p and 2160p with software decoding. All
   four Chrome seats missed the zero-drop gate. The first counter increases
@@ -3532,8 +3537,9 @@ retain the complete source and binary identities.
   Identical native build inputs were confirmed for the Apple and Android
   archives in the earlier hosted build. Its Apple archive passed SwiftPM
   vectors and a verified range transfer, and its Android AAR contained all 25
-  Java native methods across the three expected ABIs. Final-revision native
-  package checks and device playback remain open.
+  Java native methods across the three expected ABIs. A separate Kotlin 2.2
+  consumer compiled against that AAR and Android API 35. Android APK build,
+  final-revision native package checks and device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Local source replay.** A serial 14-file run on `065f89b`, which adds
   fixture corrections to the same runtime, passed 2,228 tests, skipped two
