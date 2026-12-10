@@ -3535,6 +3535,13 @@ retain the complete source and binary identities.
   Java native methods across the three expected ABIs. Final-revision native
   package checks and device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
+- **Local source replay.** A serial 14-file run on `065f89b`, which adds
+  fixture corrections to the same runtime, passed 2,228 tests, skipped two
+  and failed none. It exercised both JavaScript and WASM loader paths.
+- **P10 Swift interoperability.** RelaySwarmKit `f312c0a` received and verified
+  all 108,347 bytes of a signed object from two independent Chrome holders
+  on runtime `74e1340`. The Swift client fetched zero origin bytes. The
+  macOS arm64 loopback run exercised native framing-2 WebRTC object transfer.
 
 ## Live delivery qualification (8 December 2026)
 
