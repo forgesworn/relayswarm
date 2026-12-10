@@ -108,6 +108,15 @@ Scaling preserves aspect ratio and pads to the fixed frame shape. Each rendition
 
 The HLS worker and optional forwarding worker retry independently, with bounded exponential delay. Each HLS process generation uses a distinct segment directory and a persisted discontinuity sequence. Variant/master publication uses atomic file replacement. A directory watch on the current generation starts publication when ffmpeg renames a playlist into place; a 250 ms interval remains the fallback. Source loss leaves the last published playlists available while workers reconnect; old HTTP availability does not establish fresh media or successful decoder recovery. Inspect publication age in operator status.
 
+In the current source checkout, the stock FFmpeg workflow copies complete
+segments out of encoder staging before publishing either rendition. Public
+copies can outlive the encoder’s deletion tail. Each retired copy is
+protected for its segment duration plus the longest playlist duration that
+listed it. The copy spool is capped at 512 files and 256 MiB. With the same
+input and verified publisher state, a restart can reopen both saved
+renditions during a source outage. The signed HTTP advertisement stays
+`ended` while the broadcaster holds that recovered snapshot.
+
 Live discovery follows both renditions of the supervised broadcast. If either
 rendition goes 12 seconds without advancing, the broadcaster publishes a signed
 `ended` update at its next one-second check. When both renditions have fresh

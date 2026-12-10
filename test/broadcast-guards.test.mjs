@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { verifyEvent } from "nostr-tools/pure";
 import { startBroadcastPipeline, broadcastEncoderArgs, broadcastForwardArgs } from "../src/broadcast-pipeline.mjs";
 import { startDemoServer } from "../demo/server.mjs";
 
@@ -370,11 +371,18 @@ test("stock broadcaster reopens a complete held publication while its encoder ha
       assert.equal(await response.text(), bytes.slice(0, 7));
       return { playlist, bytes };
     }));
-    return { swarmId, streamId: streamEvent.id, master, renditions };
+    return { swarmId, streamId: streamEvent.id, publisherKey: streamEvent.pubkey, master, renditions };
+  }
+  async function signedStatus(base, publisherKey) {
+    const event = await (await get(base, "/stream.json")).json();
+    assert.equal(event.pubkey, publisherKey);
+    assert.equal(verifyEvent(event), true);
+    return event.tags.find(([name]) => name === "status")?.[1];
   }
 
   const initial = start(), base = await getBase(initial);
   const original = await playback(base);
+  assert.equal(await signedStatus(base, original.publisherKey), "live");
   for (const { playlist, bytes } of original.renditions) assert.equal(bytes, `bounded position fixture ${playlistPosition(playlist).sequence}`);
   const token = (await readFile(join(state, "operator-token"), "utf8")).trim();
   const lastPublishedAt = new Date(Math.max(...await Promise.all(["low", "high"].map(async level =>
@@ -385,6 +393,7 @@ test("stock broadcaster reopens a complete held publication while its encoder ha
   const restarted = start(new URL(base).port);
   assert.equal(await getBase(restarted), base);
   assert.deepEqual(await playback(base), original);
+  assert.equal(await signedStatus(base, original.publisherKey), "ended");
   const status = async () => (await (await get(base, "/operator/status", { authorization: `Bearer ${token}` })).json()).broadcast;
   const held = await status();
   assert.equal(held.hls.state, "holding-publication");
@@ -393,7 +402,7 @@ test("stock broadcaster reopens a complete held publication while its encoder ha
   assert.equal(held.lastPublishedAt, lastPublishedAt);
 
   await writeFile(encoder.mode, "publish");
-  await until(async () => (await status()).hls.state === "publishing", 4000);
+  await until(async () => await signedStatus(base, original.publisherKey) === "live", 5000);
   const resumed = await playback(base);
   assert.equal(resumed.streamId, original.streamId);
   for (const [index, { playlist }] of resumed.renditions.entries()) {
