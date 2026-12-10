@@ -44,7 +44,12 @@ retain the complete source and binary identities.
   `27c1e2f`, both packagers played 720p and 2160p with software decoding. All
   four Chrome seats missed the zero-drop gate. The first counter increases
   occurred at 720p with 1.78–3.87 s of playable media buffered. The native
-  audience traces leave the cause of the renderer pull gaps unresolved.
+  audience traces leave the cause of the renderer pull gaps unresolved. In a
+  separate five-minute macOS origin-only test on `6eff301`, both packagers
+  cleared the strict gate with software decoding. With VideoToolbox, stock
+  FFmpeg cleared the gate and the Sapflow audience dropped one frame. All
+  eight viewer windows rendered UHD for more than 99% of the run without
+  stalls or fatal errors. Each packager and decoder combination ran once.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
