@@ -116,8 +116,11 @@ retain the complete source and binary identities.
   FFmpeg cleared the gate and the Sapflow audience dropped one frame. All
   eight viewer windows rendered UHD for more than 99% of the run without
   stalls or fatal errors. Each packager and decoder combination ran once.
-- **Linux headroom preflight.** Both CPU masks opened the sealed fixture and
-  passed the runner output probe. The disposable Ubuntu guest loaded veth
+- **Linux headroom preflight.** The paired CPU and playback comparison
+  uses benchmark revision `2b08c12` and the retained Sapflow and stock FFmpeg
+  fixture. The linked +3-second comparison uses revision `9d946d0`, which
+  adds the serving-start witness. Both CPU masks opened the sealed fixture
+  and passed the runner output probe. The disposable Ubuntu guest loaded veth
   and TBF. In both masks iproute2 failed while changing root mount
   propagation inside the chroot. The guest was reaped, and the +3-second
   run stopped at the headroom gate before opening Chrome.
