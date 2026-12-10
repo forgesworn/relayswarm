@@ -803,6 +803,14 @@ The bounded audience verified 122,142,720 peer bytes and accepted that
 sequence, so the pair failed the full-cohort match. Bounded delivery used
 62,701,568 more origin bytes for the common objects. Median mixed delivery
 took 1.68 s under the ordinary setting and 0.83 s under the bounded setting.
+
+The two arms each started 149 peer transfers against one admitted holder.
+Successful range payloads flowed at a median 1.204 MB/s in both.
+The median time available from Core start fell from 1,703 ms to 839 ms.
+At UHD sequence 80 the ordinary setting accepted four verified 458,752-byte
+ranges and the bounded setting accepted two. Both audiences finished with
+zero stalls. The shorter window completed mixed objects sooner, with fewer
+verified peer bytes available to displace origin traffic in this pair.
 The overall cross-setting origin gate remained red.
 [Hosted playlist-refresh receipts](https://github.com/forgesworn/relayswarm/actions/runs/48440438625/artifacts/16357822268)
 
