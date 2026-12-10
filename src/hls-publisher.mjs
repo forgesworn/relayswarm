@@ -7,6 +7,7 @@ import { publisherManifestPath, publisherSwarmId, publisherStreamEvent, validate
 
 import { createPublisherAdvertisement, verifyPublisherAdvertisement } from "./publisher-advertisement.mjs";
 import { parseHlsMaster, parseHlsMedia, hlsInteger } from "./hls-media-catalogue.mjs";
+import { createLiveMediaRetention } from "./hls-live-media-retention.mjs";
 
 const PREFIX = "/media/";
 const MAX_PLAYLIST = 256 * 1024;
@@ -29,7 +30,7 @@ const assetKey = (record) => JSON.stringify([record.path, record.rangeStart, rec
 
 export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", secretKey, swarmId, streamEvent: restoredStreamEvent,
   now = Date.now, maxCacheEntries = 512, maxConcurrent = 8, allowEncryptedMedia = false, commitmentSecretKey, delegation,
-  revokedDelegationIds = [], delegationRevocations = [], pieceCommitments = false } = {}) {
+  revokedDelegationIds = [], delegationRevocations = [], pieceCommitments = false, retainLiveMedia = false } = {}) {
   const externalAuthor = !secretKey && !!restoredStreamEvent && !!commitmentSecretKey && !!delegation;
   secretKey = externalAuthor ? null : Uint8Array.from(secretKey ?? generateSecretKey());
   const signingKey = commitmentSecretKey ? Uint8Array.from(commitmentSecretKey) : secretKey;
@@ -37,6 +38,7 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
   delegation = delegation ? structuredClone(delegation) : undefined;
   if (typeof allowEncryptedMedia !== "boolean") throw new PublisherError("Invalid encrypted-media policy.");
   if (typeof pieceCommitments !== "boolean") throw new PublisherError("Invalid piece commitment policy.");
+  if (typeof retainLiveMedia !== "boolean") throw new PublisherError("Invalid live media retention policy.");
   const root = await realpath(resolve(mediaDir));
   const manifestPath = publisherManifestPath(manifest);
   const streamEvent = restoredStreamEvent ? validatePublisherStreamEvent(restoredStreamEvent, secretKey, manifestPath, { allowExternalAuthor: externalAuthor }) : publisherStreamEvent(secretKey, manifestPath, now);
@@ -56,6 +58,8 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
   const metrics = { requests: 0, cacheHits: 0, hashCacheHits: 0, hashReads: 0, hashesComputed: 0, commitmentsSigned: 0,
     renewals: 0, cacheEvictions: 0, changedReads: 0, playlistRetries: 0, busyRejected: 0, inFlight: 0, peakInFlight: 0, commitmentJoins: 0 };
   let snapshot, pendingRefresh;
+  const retainedMedia = retainLiveMedia
+    ? createLiveMediaRetention({ localFile, stamp, maxEntries: MAX_FRAGMENTS }) : null;
   function retain(map, key, value) {
     map.delete(key); map.set(key, value);
     while (map.size > maxCacheEntries) { map.delete(map.keys().next().value); metrics.cacheEvictions++; }
@@ -175,6 +179,7 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
         }
         for (const key of commitments.keys()) if (!next.contexts.has(key.slice(3))) { commitments.delete(key); metrics.cacheEvictions++; }
         for (const key of hashes.keys()) if (!next.authorisedAssets.has(key)) { hashes.delete(key); metrics.cacheEvictions++; }
+        if (retainedMedia && next !== snapshot) await retainedMedia.observe(next);
         snapshot = next;
         return snapshot;
       }
@@ -333,6 +338,13 @@ export async function createHlsPublisher({ mediaDir, manifest = "master.m3u8", s
       }
       if (!catalogue.assets.has(path)) throw new PublisherError("Unknown media.", 404);
       return localFile(path);
+    },
+    async openRetiredMedia(path) {
+      if (!retainedMedia?.has(path)) return null;
+      // The path could have been relisted, including as a key, since the
+      // caller saw the earlier catalogue's 404.
+      await refresh();
+      return retainedMedia.open(path);
     },
     async commitment(input) {
       metrics.requests++;

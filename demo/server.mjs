@@ -118,7 +118,7 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   if (operatorToken && operatorTokenFile) throw new Error("Supply only one operator token source.");
   const token = operatorTokenFile ? await readOperatorTokenFile(operatorTokenFile) : operatorToken;
   const state = publisherState ? await loadPublisherState(publisherState, { manifest }) : {};
-  const publisher = await createHlsPublisher({ mediaDir, manifest, ...state, allowEncryptedMedia, pieceCommitments, commitmentSecretKey, delegation, revokedDelegationIds, delegationRevocations });
+  const publisher = await createHlsPublisher({ mediaDir, manifest, ...state, allowEncryptedMedia, pieceCommitments, commitmentSecretKey, delegation, revokedDelegationIds, delegationRevocations, retainLiveMedia: true });
   const playlistReload = createBlockingPlaylistReload({ publisher, enabled: blockingPlaylistReload });
   const hlsWorkerUrl = new URL(import.meta.resolve("hls.js/dist/hls.worker.js"));
   const [page, css, coreWasm, bundle, hlsWorker, hlsPackage, hlsLicense] = await Promise.all([
@@ -204,9 +204,15 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
           await sendPlaylistResponse(response, bytes, { range, head: request.method === "HEAD", signal: cancellation.signal });
           return;
         }
-        const path = await publisher.media(url.pathname);
+        let path;
+        try { path = await publisher.media(url.pathname); }
+        catch (error) {
+          if (!(error instanceof PublisherError) || error.status !== 404) throw error;
+          handle = await publisher.openRetiredMedia(url.pathname);
+          if (!handle) throw error;
+        }
         if (response.destroyed || request.aborted) return;
-        handle = await open(path, "r");
+        handle ??= await open(path, "r");
         if (response.destroyed || request.aborted) return;
         const stat = await handle.stat();
         if (response.destroyed || request.aborted) return;

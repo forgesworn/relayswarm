@@ -2,7 +2,7 @@ import { Agent, get as httpGet, request as httpRequest } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm, realpath, chmod } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rename, rm, realpath, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import WebSocket from "ws";
@@ -62,6 +62,90 @@ test("demo serves exact HTTP ranges and matching signed commitments without expo
   const core = await fetch(`${demo.base}/relayswarm-core.wasm`);
   assert.equal(core.headers.get("content-type"), "application/wasm");
   assert.ok(WebAssembly.validate(new Uint8Array(await core.arrayBuffer())));
+});
+
+test("demo serves an unchanged retired live segment without signing it", { timeout: 10000 }, async (t) => {
+  const monotonicNow = performance.now.bind(performance);
+  let elapsedMs = 0;
+  t.mock.method(performance, "now", () => monotonicNow() + elapsedMs);
+  const names = ["old.m4s", "expires.m4s", "next.m4s", "later.m4s", "last.m4s"];
+  const playlist = (sequence, ...lines) => ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES",
+    "#EXT-X-TARGETDURATION:2", `#EXT-X-MEDIA-SEQUENCE:${sequence}`, ...lines, ""].join("\n");
+  const first = ['#EXT-X-MAP:URI="old-init.mp4"', ...names.slice(0, 2).flatMap(name => ["#EXTINF:2,", name])];
+  const onward = ['#EXT-X-MAP:URI="init.mp4"', ...names.slice(2).flatMap(name => ["#EXTINF:2,", name])];
+  const initial = playlist(20, ...first, "#EXT-X-DISCONTINUITY", ...onward);
+  const shorter = playlist(21, first[0], ...first.slice(3), "#EXT-X-DISCONTINUITY", ...onward);
+  const rotated = playlist(22, "#EXT-X-DISCONTINUITY-SEQUENCE:1", ...onward);
+  let directory;
+  const demo = await start(t, {}, async options => {
+    directory = options.mediaDir;
+    await writeFile(join(directory, "index.m3u8"), initial);
+    for (const name of names) await writeFile(join(directory, name), "abcdefgh");
+    for (const name of ["old-init.mp4", "init.mp4"]) await writeFile(join(directory, name), "ijklmnop");
+    return startDemoServer(options);
+  });
+  const request = (path, options) => fetch(`${demo.base}${path}`, options);
+  async function expectPlaylist(text) {
+    const response = await request("/media/index.m3u8");
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), text);
+  }
+  const oldSegment = "/media/old.m4s", oldInit = "/media/old-init.mp4", headers = { range: "bytes=2-5" };
+  const commitment = `/commitment?${new URLSearchParams({ path: oldSegment, level: "0", sequence: "20", cc: "0" })}`;
+  await expectPlaylist(initial);
+  const listed = await request(commitment);
+  assert.equal(listed.status, 200);
+  assert.equal(JSON.parse((await listed.json()).content).size, 8);
+
+  for (const updated of [shorter, rotated]) {
+    const pending = join(directory, "index.next");
+    await writeFile(pending, updated);
+    await rename(pending, join(directory, "index.m3u8"));
+    await expectPlaylist(updated);
+  }
+  async function expectRetiredRange(path, bytes = "cdef") {
+    const response = await request(path, { headers });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("content-range"), "bytes 2-5/8");
+    assert.equal(await response.text(), bytes);
+  }
+  await expectRetiredRange(oldSegment);
+  await expectRetiredRange(oldInit, "klmn");
+  assert.equal((await request(commitment)).status, 404);
+  assert.equal((await request("/media/shared.ts")).status, 404);
+
+  // The HTTP route must stream the authorised file handle itself.
+  const openRetiredMedia = demo.publisher.openRetiredMedia.bind(demo.publisher);
+  let openedHandle, streamedHandle, closed;
+  const observeOpen = t.mock.method(demo.publisher, "openRetiredMedia", async path => {
+    openedHandle = await openRetiredMedia(path);
+    assert.ok(openedHandle);
+    closed = once(openedHandle, "close");
+    const stream = openedHandle.createReadStream;
+    openedHandle.createReadStream = function (options) {
+      streamedHandle = this;
+      return stream.call(this, options);
+    };
+    return openedHandle;
+  });
+  await expectRetiredRange(oldSegment);
+  assert.ok(openedHandle);
+  assert.equal(streamedHandle, openedHandle);
+  await closed;
+  observeOpen.mock.restore();
+
+  const replacement = join(directory, "old.next");
+  await writeFile(replacement, "12345678");
+  await rename(replacement, join(directory, "old.m4s"));
+  assert.equal((await request(oldSegment, { headers })).status, 404);
+
+  const expiring = "/media/expires.m4s";
+  elapsedMs = 10_500; // Exceeds the final listing's 8 s plus one segment.
+  await expectRetiredRange(expiring);
+  elapsedMs = 12_000; // The longest observed playlist (10 s) plus one segment (2 s).
+  assert.equal((await request(expiring, { headers })).status, 404);
+  assert.equal((await request(oldInit, { headers })).status, 404);
+  assert.equal(await readFile(join(directory, "expires.m4s"), "utf8"), "abcdefgh");
 });
 
 test("demo refuses insecure remote bindings and invalid external configuration", async () => {

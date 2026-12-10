@@ -72,7 +72,8 @@ function encryptedContext(key, sequence) {
 }
 export function parseHlsMedia(text, path, level, { mediaType = "main", allowEncryptedMedia = false, previousCatalogue } = {}) {
   const records = [], assets = new Set(), keys = new Set();
-  let sequence = 0, discontinuity = 0, range, duration = false, partIndex = 0, key = null, map = null, skipSeen = false, mediaSeen = false;
+  const mediaLines = lines(text);
+  let sequence = 0, discontinuity = 0, range, duration = null, partIndex = 0, key = null, map = null, skipSeen = false, mediaSeen = false;
   let previousSegment, previousPart;
   const add = (record) => {
     records.push(record); assets.add(record.path);
@@ -88,7 +89,7 @@ export function parseHlsMedia(text, path, level, { mediaType = "main", allowEncr
     return { path: mediaPath, playlist: path, mediaType, level, sequence, discontinuity, part,
       ...(rangeText ? byteRange(rangeText, mediaPath, previous) : { rangeStart: null, rangeEnd: null }), encryption: encryptedContext(key, sequence), map };
   };
-  for (const line of lines(text)) {
+  for (const line of mediaLines) {
     if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) { if (mediaSeen || skipSeen) fail("Late media sequence."); sequence = hlsInteger(line.slice(22)); }
     else if (line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) { if (mediaSeen || skipSeen) fail("Late discontinuity sequence."); discontinuity = hlsInteger(line.slice(30)); }
     else if (line === "#EXT-X-DISCONTINUITY") discontinuity++;
@@ -135,16 +136,21 @@ export function parseHlsMedia(text, path, level, { mediaType = "main", allowEncr
       }
       const part = record(attrs.URI, attrs.BYTERANGE, index); part.keyIv = key?.iv ?? null;
       add(part); previousPart = part;
-    } else if (line.startsWith("#EXTINF:")) { if (duration || !(Number(line.slice(8).split(",")[0]) > 0)) fail("Invalid segment duration."); duration = true; }
-    else if (line.startsWith("#EXT-X-BYTERANGE:")) { if (range) fail("Invalid byte range."); range = line.slice(17); }
+    } else if (line.startsWith("#EXTINF:")) {
+      const value = Number(line.slice(8).split(",")[0]);
+      if (duration !== null || !Number.isFinite(value) || value <= 0) fail("Invalid segment duration.");
+      duration = value;
+    } else if (line.startsWith("#EXT-X-BYTERANGE:")) { if (range) fail("Invalid byte range."); range = line.slice(17); }
     else if (!line.startsWith("#")) {
-      if (!duration) fail("Media URI has no duration.");
-      const segment = record(line, range, null); segment.keyIv = key?.iv ?? null;
-      add(segment); previousSegment = segment; previousPart = undefined; sequence = hlsInteger(sequence + 1); partIndex = 0; range = null; duration = false; mediaSeen = true;
+      if (duration === null) fail("Media URI has no duration.");
+      const segment = record(line, range, null); segment.keyIv = key?.iv ?? null; segment.duration = duration;
+      add(segment); previousSegment = segment; previousPart = undefined; sequence = hlsInteger(sequence + 1); partIndex = 0; range = null; duration = null; mediaSeen = true;
     }
   }
-  if (range || duration || !records.length) fail("Incomplete media playlist.");
+  if (range || duration !== null || !records.length) fail("Incomplete media playlist.");
   // A key may be published over HTTP only and never double as a peer object.
   for (const keyPath of keys) if (assets.has(keyPath) || keyPath === path) fail("Encryption keys cannot be media assets.");
-  return { records, assets, keys };
+  const completeLive = mediaLines.some((line) => /^#EXT-X-TARGETDURATION:[1-9][0-9]*$/u.test(line)) &&
+    !mediaLines.some((line) => /^#EXT-X-(?:ENDLIST$|GAP$|PLAYLIST-TYPE:|SKIP:|PART(?:-INF)?:|PRELOAD-HINT:)/u.test(line));
+  return { records, assets, keys, completeLive };
 }
