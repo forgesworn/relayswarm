@@ -170,7 +170,13 @@ retain the complete source and binary identities.
   the original timed blocks. The offline launch kit seal is
   `d1d631792d0268a81f9719b1715dee43d3c02829bccf120a7a3b6310b1544f91`.
   The local retry is queued behind the existing qualification lane. The
-  CPU comparison and the separate sustained 0/+3-second test remain open.
+  separate sustained 0/+3-second controller was armed behind that exact
+  CPU process. It requires two complete blocks with strict four-CPU
+  playback in both packagers and a byte-for-byte replay of the paced
+  receipts. The controller retains the four five-minute rooms per packager
+  and the matched donor cap on delay candidate `9d946d0`. Its arm seal is
+  `8578b6a96191ce67ca329eb0837ec139adf2e274843a4fd87c35d3b7e44806e6`.
+  Both measurements remain open.
 - **P03 wider HLS with stock FFmpeg fixtures.** Chrome 158 on macOS arm64
   loopback passed on exact candidate `74e1340`. Eight signed-context tests
   passed. The 240p/360p fMP4 receiver accepted verified peer fragments at
@@ -208,6 +214,11 @@ retain the complete source and binary identities.
   writable scratch, fresh cap calibration and native Chrome smoke. The
   serial launcher seal is
   `bc7729caaad4fff60db904dbd37ad338e96d874a11a9c3a4c7f0b3d724419e17`.
+  An offline Ubuntu arm64 adapter preserves the same 10 Mbit/s donor cap
+  and strict scorer. The exact-source provisioner and three adapter checks
+  passed. It requires a separately sealed `74e1340` payload, signed Ubuntu
+  images and verified release of the serial lane. Its source manifest seal
+  is `f4671051aa1abbad5f91a5af03539c532b2bf50d0ed85c0d06310fe38f7cd0a1`.
   Playback and fixture-byte verification for the exact-candidate UHD
   engine comparison remain open.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
