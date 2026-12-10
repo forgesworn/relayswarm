@@ -37,6 +37,20 @@ retain the complete source and binary identities.
   process cleanup. Both 720p pages counted zero drops. The stock 360p page
   counted three. The different fixtures and viewer counts limit the timing
   evidence to recovery within each run.
+- **P02 MSE recovery.** Clean `27ec3fd` passed all five cases in both arms on
+  macOS arm64 Chrome 158. The replay used separately packaged 720p30 fMP4 from
+  the same input. The first video keyframe matched in each of the twelve
+  corresponding segments. Corrupting a fragment's track ID triggered a real
+  append failure. Playback advanced after repair for VOD and a stationary
+  live playlist. Repeated corruption, cancellation and lack of progress
+  reached their expected terminal states. The receipts retain the original
+  errors, exact fixture and tool hashes, and verified cleanup. Exact-candidate
+  replay and concurrent hosted playback remain open.
+- **P08 live advertisement ordering.** The focused suite on `74e1340` passed
+  69 cases and skipped one. On loopback it exercised same-second restart,
+  persist-before-publish ordering, expiry, and HTTP media service after a
+  sidecar write failure. Delegated signing and external relay operation
+  retain their separate evidence.
 - **1080p30 live ingest.** In a separate macOS loopback test on `3c90fef`, both
   packagers played the same AVC/AAC input across an RTMP sender interruption.
   Stock FFmpeg met the playback gates. Sapflow missed the strict gate with
