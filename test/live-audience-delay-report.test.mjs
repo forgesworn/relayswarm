@@ -400,22 +400,31 @@ test("audience horizon probe changes the treatment buffer and captures ABR withi
     let now = 10;
     const handlers = new Map();
     const window = { playbackQualificationBounds: { publicationEpochMs: 1000, cutoffEpochMs: 1100 } };
-    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience, recordLadder: true },
+    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window,
+      config: { capAudience, recordLadder: true, sustained: capAudience },
       performance: { timeOrigin: 1000, now: () => now } });
     const hls = { config: { maxBufferLength: 20, maxMaxBufferLength: 30, liveSyncDuration: 11, unrelated: 7 },
       autoLevelEnabled: true, bandwidthEstimate: 35_000_000,
       levels: [{ width: 1280, height: 720 }, { width: 3840, height: 2160, maxBitrate: 30_000_000, averageBitrate: 25_000_000 }],
       on: (event, record) => handlers.set(event, data => record(event, data)) };
-    window.observeQualificationStartup(hls, { FRAG_LOADING: "loading", FRAG_LOAD_EMERGENCY_ABORTED: "emergency", ERROR: "error" });
+    window.observeQualificationStartup(hls, { FRAG_LOADING: "loading", FRAG_LOADED: "loaded", FRAG_BUFFERED: "buffered",
+      FRAG_LOAD_EMERGENCY_ABORTED: "emergency", ERROR: "error" });
     assert.deepEqual(hls.config, { maxBufferLength: capAudience ? 6 : 20, maxMaxBufferLength: capAudience ? 6 : 30,
       liveSyncDuration: 11, unrelated: 7 });
     const frag = { type: "main", sn: 1, level: 1, cc: 0, start: 4, stats: { loading: { start: 9.5 } } };
     handlers.get("loading")({ frag });
     handlers.get("emergency")({ frag });
     handlers.get("emergency")({ frag, part: {} });
+    now = 11;
+    handlers.get("loaded")?.({ frag });
+    now = 12;
+    hls.bandwidthEstimate = 34_000_000;
+    handlers.get("buffered")?.({ frag: { ...frag } });
+    handlers.get("buffered")?.({ frag: { ...frag, stats: { ...frag.stats } } });
     now = 101;
     handlers.get("loading")({ frag });
     handlers.get("emergency")({ frag });
+    handlers.get("loaded")?.({ frag });
     const result = window.playbackQualificationAudienceHorizon();
     assert.equal(result.initial.maxMaxBufferLength, capAudience ? 6 : 30);
     assert.equal(result.loads.length, 1);
@@ -427,6 +436,17 @@ test("audience horizon probe changes the treatment buffer and captures ABR withi
     assert.equal(result.emergencyAborts.length, 1);
     assert.equal(result.emergencyAborts[0].sequence, frag.sn);
     assert.equal(result.dropSegments, undefined);
+    if (capAudience) {
+      assert.equal(result.bandwidthEventsOmitted, 0);
+      assert.deepEqual(structuredClone(result.bandwidthEvents.map(row =>
+        [row.stage, row.atEpochMs, row.bandwidthEstimateBps, row.loadedAtEpochMs, row.sameFragment])), [
+        ["loaded", 1011, 35_000_000, undefined, undefined],
+        ["buffered", 1012, 34_000_000, 1011, false],
+        ["buffered", 1012, 34_000_000, null, null],
+      ]);
+    } else {
+      assert.equal(result.bandwidthEvents, undefined);
+    }
   }
 });
 

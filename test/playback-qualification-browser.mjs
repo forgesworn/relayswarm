@@ -203,7 +203,7 @@ const receiptBase = {
       hostCpuPressure: "System-wide Linux CPU pressure sampled during the room window. Cumulative microseconds report waiting for CPU time and do not identify a process.",
     }),
     ...(decoderThreadTrial && { softwareDecoderThreads }),
-    ...(singleAdaptiveOriginTrial && {
+    ...((singleAdaptiveOriginTrial || sustainedAdaptive) && {
       frameCadence: "In-window frame callback samples of Chromium's native decoded and dropped counters, submitted frames and media time. These counters do not measure individual decoder deadlines." }),
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
@@ -576,7 +576,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   });
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live),
     diagnoseDrops: frameDropDiagnostics, strictLiveWindow: adaptivePackager !== undefined,
-    ...(singleAdaptiveOriginTrial && { recordFrameCadence: true }) });
+    recordFrameCadence: singleAdaptiveOriginTrial || sustainedAdaptive });
   const url = new URL(base);
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));

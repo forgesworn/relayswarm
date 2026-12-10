@@ -4,6 +4,8 @@ export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDr
   const limit = sustained ? 384 : 96, loads = [], emergencyAborts = [];
   let player, initial, startupProbeConfig = null, mounts = 0, dropped = 0, fatalErrors = 0;
   const appendLimit = 384, rangeLimit = 16, rows = [];
+  const bandwidthEvents = [];
+  let bandwidthEventsOmitted = 0;
   let dropBounds, omitted = 0, detached = false;
   const finite = value => Number.isFinite(value) ? value : null;
   const config = hls => ({ maxBufferLength: hls.config.maxBufferLength, maxMaxBufferLength: hls.config.maxMaxBufferLength,
@@ -61,6 +63,30 @@ export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDr
         emergencyAborts.push({ atEpochMs, sequence: frag.sn, level: frag.level, discontinuity: frag.cc });
       });
     }
+    if (sustained && recordLadder) {
+      const loadedStats = new WeakMap(), loadedFragments = new WeakMap();
+      const watch = (event, stage) => hls.on(event, (_event, { frag, part }) => {
+        const atEpochMs = performance.timeOrigin + performance.now();
+        if (player !== hls || atEpochMs < publicationEpochMs || atEpochMs > cutoffEpochMs ||
+            part || frag?.type !== "main" || frag.gap || !Number.isSafeInteger(frag.sn)) return;
+        if (bandwidthEvents.length >= 2 * limit) { bandwidthEventsOmitted++; return; }
+        const stats = frag.stats;
+        const row = { stage, atEpochMs, sequence: frag.sn, level: frag.level, discontinuity: frag.cc,
+          bandwidthEstimateBps: finite(hls.bandwidthEstimate), fragmentEstimateBps: finite(stats?.bwEstimate) };
+        if (stage === "loaded") {
+          loadedFragments.set(frag, row);
+          if (stats && typeof stats === "object") loadedStats.set(stats, row);
+        } else {
+          const loaded = loadedStats.get(stats);
+          row.loadedAtEpochMs = loaded?.atEpochMs ?? null;
+          row.sameFragment = loaded ? loadedFragments.get(frag) === loaded : null;
+        }
+        bandwidthEvents.push(row);
+      });
+      // The ABR controller registers its event listeners before this observer.
+      watch(events.FRAG_LOADED, "loaded");
+      watch(events.FRAG_BUFFERED, "buffered");
+    }
     hls.on(events.FRAG_LOADING, (_event, { frag, part }) => {
       const atEpochMs = performance.timeOrigin + performance.now();
       if (player !== hls || atEpochMs < publicationEpochMs || atEpochMs > cutoffEpochMs ||
@@ -85,6 +111,7 @@ export function installLiveAudienceHorizon({ capAudience, recordLadder, recordDr
   window.playbackQualificationAudienceHorizon = () => ({ mounts, dropped, initial, terminal: player ? config(player) : null, loads,
     ...(startupProbe !== undefined && { startupProbe: { requested: startupProbe, config: startupProbeConfig } }),
     ...(player && recordLadder && { ladder: player.levels.map(({ width, height }) => [width, height]), fatalErrors, emergencyAborts }),
+    ...(sustained && recordLadder && { bandwidthEvents, bandwidthEventsOmitted }),
     ...(dropBounds && { dropSegments: { ...dropBounds, rows, omitted, detached } }),
   });
 }
