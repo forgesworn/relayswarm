@@ -193,6 +193,13 @@ Local media counters provide diagnostics for that comparison. See the
 [production delivery checklist](PRODUCTION-READINESS.md#delivery-checklist)
 and [field test guide](FIELD-TEST.md#collect-comparable-receipts).
 
+### Compare Sapflow and stock FFmpeg
+
+Qualify RelaySwarm's native ingest and H.264/AAC packaging by running matching
+cases on Sapflow and stock FFmpeg. Keep the exact Sapflow source and executable
+identities and the FFmpeg executable digest with the receipts. Follow the
+[Sapflow live playback procedure](FIELD-TEST.md#sapflow-live-playback-qualification).
+
 ### Run comparisons with both FFmpeg builds
 
 Use a clean source checkout on a trusted Linux host with `jq` and install

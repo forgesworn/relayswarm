@@ -304,6 +304,23 @@ packager. The report checks the exact browser launch, accepted and appended
 media, and measured live lag. It counts drops across the full room window
 and measures native compositor cadence in the final 15 seconds.
 
+Set `sapflow_uhd_frozen_cadence=display` in **Live HLS comparison reports** to
+compare headless and headed Chrome in two five-minute pairs per packager, with
+the order reversed in the second pair. All rooms run on the same Ubuntu runner
+with the same stock Chrome executable and default video throttling. Both modes
+run with an isolated, owned Xvfb display and two visible origin-only viewers at
+the eight-second live target. The report checks matching accepted objects and
+decoder identity, comparable measured live lag, and playback quality across the
+full window. Native compositor timing covers the final 15 seconds.
+
+The workflow retains `chrome-cadence-*.json` receipts and the
+`chrome-cadence-report.json` summary. For a local trial, use the workflow's
+five-minute `test/playback-qualification-browser.mjs` command with
+`--adaptive-chrome-cadence stock` and `--adaptive-chrome-display headless` or
+`--adaptive-chrome-display headed`. The local test requires Linux network
+namespaces, `xvfb-run` and `xauth`. The comparison measures Chrome display-mode
+behaviour during synthetic HLS playback on that Ubuntu virtual display.
+
 Set `sapflow_uhd_frozen_cadence=burst` to trace stock Chrome in four
 five-minute plain HLS rooms, one per packager and traced role. The page
 detects the first fixed one-second interval with at least eight observed

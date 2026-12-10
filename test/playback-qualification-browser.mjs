@@ -74,6 +74,7 @@ const { values } = parseArgs({ options: {
   "adaptive-peer-repair": { type: "string" },
   "adaptive-startup-probe": { type: "string" },
   "adaptive-chrome-cadence": { type: "string" },
+  "adaptive-chrome-display": { type: "string" },
   "adaptive-chrome-burst": { type: "string" },
   "live-audience-horizon": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
@@ -124,6 +125,7 @@ const startupProbe = values["adaptive-startup-probe"];
 const startupProbeTrial = startupProbe !== undefined;
 const chromeCadence = values["adaptive-chrome-cadence"];
 const chromeCadenceTrial = chromeCadence !== undefined;
+const chromeDisplayMode = values["adaptive-chrome-display"];
 const chromeBurstRole = values["adaptive-chrome-burst"];
 const chromeBurstTrial = chromeBurstRole !== undefined;
 const chromeTimingTrial = chromeCadenceTrial || chromeBurstTrial;
@@ -148,6 +150,8 @@ assert.ok(!decoderThreadTrial || (adaptiveFrameDiagnostics && equalPeerEgress &&
 assert.ok(!startupProbeTrial || (adaptiveFrameDiagnostics && equalPeerEgress && repeats === 1 && measuredAdaptiveProbe === undefined),
   "An adaptive startup probe trial requires one calibrated adaptive origin room with frame-drop diagnostics.");
 assert.ok(!chromeCadenceTrial || ["stock", "unthrottled"].includes(chromeCadence), "--adaptive-chrome-cadence expects stock or unthrottled.");
+assert.ok(chromeDisplayMode === undefined || (["headless", "headed"].includes(chromeDisplayMode) && chromeCadence === "stock"),
+  "--adaptive-chrome-display expects headless or headed with --adaptive-chrome-cadence stock.");
 assert.ok(!chromeBurstTrial || ["donor", "audience"].includes(chromeBurstRole), "--adaptive-chrome-burst expects donor or audience.");
 assert.ok(!chromeTimingTrial || (sustained && adaptiveFrameDiagnostics && equalPeerEgress && repeats === 1 && measuredAdaptiveProbe === undefined),
   "Chrome frame timing requires one sustained calibrated adaptive origin room with frame-drop diagnostics.");
@@ -209,7 +213,8 @@ const receiptBase = {
   kind: "relayswarm-playback-qualification",
   startedAt: new Date().toISOString(),
   source: { commit: git(["rev-parse", "HEAD"]), dirty: Boolean(git(["status", "--porcelain"])) },
-  environment: { platform: platform(), kernel: release(), arch: arch(), browser: `${values.headed ? "headed" : "headless"} Chromium`, viewport: VIEWPORT,
+  environment: { platform: platform(), kernel: release(), arch: arch(),
+    browser: `${values.headed || chromeDisplayMode === "headed" ? "headed" : "headless"} Chromium`, viewport: VIEWPORT,
     topology: "single host, loopback origin and Nostr relay, no configured TURN",
     isolation: "new demo server, browser context and media cache per mode; same fixture and browser across modes",
     accounting: "CDP media response bodies include bytes observed on unfinished requests. Room capture samples all roles before teardown, after the last observation. Excludes headers, signalling and TURN.",
@@ -745,7 +750,9 @@ function validateViewer(result, mode, warmAhead, live, engine) {
     assert.ok(result.firstFrameMs <= startupTimeoutMs, result.role + " missed its first-frame deadline");
     assert.equal(result.nativeErrors.length, 0, result.role + " had native media errors");
   }
-  if (values.headed) assert.ok(hasUsableVideoVisibility(result.visibility), result.role + " did not keep the video fully in the viewport at both visibility samples");
+  if (values.headed || chromeDisplayMode === "headed") {
+    assert.ok(hasUsableVideoVisibility(result.visibility), result.role + " did not keep the video fully in the viewport at both visibility samples");
+  }
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
   if (measuredAdaptiveProbe !== undefined) {
@@ -956,7 +963,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
         ? liveDisableFeaturesSwitch(cadence) : arg), "--enable-automation"] : browserArgs;
       const args = decoderThreadTrial ? [...browserArgs, "--enable-automation",
         ...(softwareDecoderThreads === "auto" ? [] : [`--video-threads=${softwareDecoderThreads}`])] : cadenceArgs;
-      peerRoom = await comparison.peerEgress.launch({ executablePath: values.chrome, browserArgs: args, signal,
+      peerRoom = await comparison.peerEgress.launch({ executablePath: values.chrome, browserArgs: args, signal, displayMode: chromeDisplayMode,
         witnessBrowserBinary: adaptiveDelivery, loopbackUrls: tracker ? [server.base, tracker.url] : [server.base] });
       // Take the initial profile readback before any browser navigation can dial.
       row.egress = { before: await peerRoom.snapshot(), browserVersions: peerRoom.browserVersions,
@@ -971,7 +978,7 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
       }
       if (chromeTimingTrial) {
         const readings = await comparison.peerEgress.settle(viewers.map(({ role }) =>
-          () => observeLiveCadenceLaunch(peerRoom.browsers[role], cadence)), 2000);
+          () => observeLiveCadenceLaunch(peerRoom.browsers[role], cadence, chromeDisplayMode)), 2000);
         row.egress.adaptiveChromeCadence = Object.fromEntries(viewers.map(({ role }, index) => [role,
           readings[index].status === "fulfilled" ? readings[index].value : { status: "unavailable", cadence }]));
         const launches = Object.values(row.egress.adaptiveChromeCadence);
@@ -1203,6 +1210,7 @@ const liveRun = liveEngineComparison ? {
       ...(measuredAdaptiveProbe !== undefined && { measuredAdaptiveProbe }),
       ...(startupProbeTrial && { startupProbe }),
       ...(chromeCadenceTrial && { chromeCadence, chromeCadenceTailMs: CHROME_CADENCE_TAIL_MS }),
+      ...(chromeDisplayMode !== undefined && { chromeDisplayMode }),
       ...(chromeBurstTrial && { chromeBurstRole }),
       ...(peerRepairTrial && { peerRepair, peerRepairSequence: PEER_REPAIR_SEQUENCE }),
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + engineDelaySeconds },

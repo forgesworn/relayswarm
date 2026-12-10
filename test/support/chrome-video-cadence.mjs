@@ -11,13 +11,31 @@ export const playwrightDisabledFeatures = Object.freeze([
 ]);
 export const playwrightDisableFeaturesSwitch = disableFeaturePrefix + playwrightDisabledFeatures.join(",");
 export const liveDisabledFeatures = Object.freeze(["WebRtcHideLocalIpsWithMdns"]);
+const headlessAuxiliaryArgs = [
+  "--hide-scrollbars", "--mute-audio",
+  "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+];
+
+export function liveCadenceDisplayLaunchOptions(args, displayMode) {
+  if (displayMode === undefined) return { headless: true, args };
+  return {
+    headless: displayMode === "headless",
+    ignoreDefaultArgs: headlessAuxiliaryArgs,
+    // Playwright filters caller arguments too. Chrome treats the empty values
+    // as valueless switches, and the independent Blink settings can be reordered.
+    args: [...args, "--hide-scrollbars=", "--mute-audio=",
+      "--blink-settings=availableHoverTypes=2,primaryHoverType=2,availablePointerTypes=4,primaryPointerType=4",
+      "--window-size=1360,1550"],
+  };
+}
 
 export function liveDisableFeaturesSwitch(cadence) {
   return disableFeaturePrefix + [...liveDisabledFeatures, ...(cadence === "unthrottled" ? [cadenceFeature] : [])].join(",");
 }
 
-export function inspectLiveCadenceLaunch(argv, cadence) {
-  if (!Array.isArray(argv) || argv.some(arg => typeof arg !== "string")) return { status: "unavailable", cadence };
+export function inspectLiveCadenceLaunch(argv, cadence, displayMode) {
+  const display = displayMode === undefined ? {} : { displayMode };
+  if (!Array.isArray(argv) || argv.some(arg => typeof arg !== "string")) return { status: "unavailable", cadence, ...display };
   const args = argv.slice(1);
   const disabled = args.filter(arg => arg === "--disable-features" || arg.startsWith(disableFeaturePrefix));
   const expectedLast = liveDisableFeaturesSwitch(cadence);
@@ -26,28 +44,31 @@ export function inspectLiveCadenceLaunch(argv, cadence) {
   const temporaryProfileArgs = args.filter(arg => arg.startsWith("--user-data-dir=")).length;
   const automationEnabled = args.filter(arg => arg === "--enable-automation").length === 1;
   const hasEnableOverride = args.some(arg => arg.startsWith("--enable-features=") && arg.includes(cadenceFeature));
+  const headless = args.filter(arg => /^--?headless(?:=|$)/u.test(arg));
+  const displayMatches = displayMode === undefined || (displayMode === "headless" && headless.length === 1 && headless[0] === "--headless") ||
+    (displayMode === "headed" && headless.length === 0);
   const verified = ["stock", "unthrottled"].includes(cadence) && automationEnabled && temporaryProfileArgs === 1 &&
-    disabled.length === 2 && shadowedMatches && effectiveMatches && !hasEnableOverride;
+    disabled.length === 2 && shadowedMatches && effectiveMatches && !hasEnableOverride && displayMatches;
   // The executable is independently hashed from /proc. Keep the exact order of
-  // every other argument and redact only the per-launch profile before hashing.
+  // the other arguments and redact the per-launch profile before hashing.
   const effectiveIndex = args.lastIndexOf(disabled.at(-1));
-  const otherArgs = args.filter((_, index) => index !== effectiveIndex)
+  const otherArgs = args.filter((arg, index) => index !== effectiveIndex && (displayMode === undefined || arg !== "--headless"))
     .map(arg => arg.startsWith("--user-data-dir=") ? "--user-data-dir=<temporary>" : arg);
-  return { cadence, status: verified ? "verified" : "mismatch", automationEnabled, temporaryProfileArgs,
+  return { cadence, ...display, status: verified ? "verified" : "mismatch", automationEnabled, temporaryProfileArgs,
     disableFeatureSwitchCount: disabled.length,
     shadowedDisabledFeatures: shadowedMatches ? playwrightDisabledFeatures : null,
     disabledFeatures: effectiveMatches ? expectedLast.slice(disableFeaturePrefix.length).split(",") : null,
     otherArgsSha256: createHash("sha256").update(JSON.stringify(otherArgs)).digest("hex") };
 }
 
-export async function observeLiveCadenceLaunch(browser, cadence) {
+export async function observeLiveCadenceLaunch(browser, cadence, displayMode) {
   let session;
   try {
     session = await browser.newBrowserCDPSession();
     const command = await session.send("Browser.getBrowserCommandLine");
-    return inspectLiveCadenceLaunch(command.arguments, cadence);
+    return inspectLiveCadenceLaunch(command.arguments, cadence, displayMode);
   } catch {
-    return { status: "unavailable", cadence };
+    return inspectLiveCadenceLaunch(undefined, cadence, displayMode);
   } finally {
     await session?.detach().catch(() => {});
   }

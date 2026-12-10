@@ -7,11 +7,12 @@ import { createReadStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { liveCadenceDisplayLaunchOptions } from "./chrome-video-cadence.mjs";
 
 const self = fileURLToPath(import.meta.url);
 const loopback = "127.0.0.1";
@@ -79,7 +80,7 @@ export async function bridge(listener, target) {
 }
 
 async function worker(input) {
-  const { path, routes, executablePath, browserArgs, witnessBrowserBinary, uid } = JSON.parse(input);
+  const { path, routes, executablePath, browserArgs, witnessBrowserBinary, displayMode, uid } = JSON.parse(input);
   assert.equal(process.getuid(), uid, "Worker must run as the non-root runner user");
   assert.ok(uid > 0);
   const { chromium } = await import("playwright-core");
@@ -89,8 +90,8 @@ async function worker(input) {
   let browser;
   try {
     for (const { port, path } of routes) proxies.push(await bridge(tcp(port), { path }));
-    browser = await chromium.launchServer({ executablePath, host: loopback, port: 0, headless: true, timeout: 15_000,
-      args: browserArgs });
+    browser = await chromium.launchServer({ executablePath, host: loopback, port: 0, timeout: 15_000,
+      ...liveCadenceDisplayLaunchOptions(browserArgs, displayMode) });
     const endpoint = new URL(browser.wsEndpoint());
     proxies.push(await bridge({ path }, tcp(Number(endpoint.port))));
     // The private WebSocket nonce is exchanged only over the parent pipe.
@@ -147,8 +148,13 @@ async function createNetwork(names, owned, signal) {
 function startSeat(namespace, options) {
   const uid = process.getuid(), gid = process.getgid();
   assert.ok(uid > 0 && gid > 0, "Invoke this controller without sudo as the normal runner user");
+  const command = [process.execPath, self, "--worker", JSON.stringify({ ...options, uid })];
+  // Create a private display and its Xauthority after setpriv clears the
+  // caller's environment. The browser and Xvfb share the owned namespace.
+  if (options.displayMode !== undefined) command.unshift("env", `TMPDIR=${dirname(options.path)}`, "xvfb-run", "-a",
+    "--server-args=-screen 0 1600x1700x24 -nolisten tcp");
   const child = spawn("sudo", ["-n", "ip", "netns", "exec", namespace, "setpriv", "--reuid", String(uid), "--regid", String(gid),
-    "--init-groups", "--reset-env", "--no-new-privs", process.execPath, self, "--worker", JSON.stringify({ ...options, uid })],
+    "--init-groups", "--reset-env", "--no-new-privs", ...command],
   { stdio: ["pipe", "pipe", "pipe"] });
   const lines = createInterface({ input: child.stdout });
   let stderr = "";
@@ -157,7 +163,7 @@ function startSeat(namespace, options) {
   child.stdin.on("error", () => {});
   // Child stderr can contain local paths or browser arguments. Keep only a
   // bounded hint about startup prerequisites in the portable receipt.
-  const failureHint = () => ["Operation not permitted", "Permission denied", "No such file or directory", "Cannot find package", "Executable doesn't exist", "Failed to launch"].find(value => stderr.includes(value));
+  const failureHint = () => ["Operation not permitted", "Permission denied", "No such file or directory", "Cannot find package", "Executable doesn't exist", "Failed to launch", "Xvfb failed to start", "xauth command not found"].find(value => stderr.includes(value));
   const closed = new Promise(resolve => child.once("close", (code, signal) => resolve({ code, signal })));
   async function endpoint(signal) {
     const ready = AbortSignal.any([signal, AbortSignal.timeout(23_000)]);
@@ -187,9 +193,10 @@ function loopbackPort(value) {
   return Number(url.port);
 }
 
-export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal, witnessBrowserBinary }) {
+export async function launchPeerEgressRoom({ executablePath, browserArgs, loopbackUrls, signal, witnessBrowserBinary, displayMode }) {
   assert.equal(process.platform, "linux", "Linux network namespaces are required.");
   assert.ok(process.getuid() > 0, "Run the owned browser fixture as the normal runner user.");
+  assert.ok(displayMode === undefined || displayMode === "headless" || displayMode === "headed", "Expected headless or headed Chrome.");
   const ports = [...new Set(loopbackUrls.map(loopbackPort))];
   const token = randomBytes(5).toString("hex");
   const names = Object.fromEntries(Object.keys(peerAddresses).map(role => [role, `rs-browser-${token}-${role[0]}`]));
@@ -264,7 +271,7 @@ export async function launchPeerEgressRoom({ executablePath, browserArgs, loopba
     const { chromium } = await import("playwright-core");
     const started = await Promise.allSettled(Object.entries(names).map(async ([role, namespace]) => {
       const path = join(root, `${role}.sock`);
-      const seat = startSeat(namespace, { path, routes, executablePath, browserArgs, witnessBrowserBinary });
+      const seat = startSeat(namespace, { path, routes, executablePath, browserArgs, witnessBrowserBinary, displayMode });
       seats.push({ ...seat, role });
       const { endpointPath, namespaceInode, browserSha256: digest } = await seat.endpoint(startSignal);
       namespaceInodes[role] = namespaceInode;

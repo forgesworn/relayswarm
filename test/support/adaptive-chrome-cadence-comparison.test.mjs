@@ -118,6 +118,30 @@ function campaign({ drops = 0 } = {}) {
   return { fixture, order, receipts };
 }
 
+function displayCampaign(drops = 0) {
+  const input = campaign({ drops });
+  const receipts = {};
+  const displayOrder = input.order.map(id => {
+    const mode = id.includes("-unthrottled-") ? "headed" : "headless";
+    const displayId = id.replace(/-(?:stock|unthrottled)-/u, `-${mode}-`);
+    const receipt = input.receipts[id];
+    receipt.plan.chromeCadence = "stock";
+    receipt.plan.chromeDisplayMode = mode;
+    receipt.environment.adaptiveChromeCadence = "stock";
+    receipt.environment.browser = `${mode} Chromium`;
+    const row = receipt.trials[0];
+    for (const viewer of row.viewers) {
+      viewer.chromeCadence = cadence(viewer.role, row.cutoffEpochMs, false);
+      Object.assign(row.egress.adaptiveChromeCadence[viewer.role], {
+        cadence: "stock", displayMode: mode, disabledFeatures: [...liveDisabledFeatures],
+      });
+    }
+    receipts[displayId] = receipt;
+    return displayId;
+  });
+  return { fixture: input.fixture, order: displayOrder, receipts, display: true };
+}
+
 test("keeps strict quality separate from like-for-like drop and native tail evidence", () => {
   const scored = summarizeAdaptiveChromeCadence(campaign({ drops: 2 }));
   assert.equal(scored.comparable, true);
@@ -199,4 +223,37 @@ test("requires measured lag parity in both roles while retaining strict and raw 
   assert.equal(missing.pairs[0].viewers[0].lag, null);
   assert.equal(missing.comparable, false);
   assert.equal(missing.verifiedDropReduction, false);
+});
+
+test("compares two stock Chrome display modes without requiring a native cadence change", () => {
+  const scored = summarizeAdaptiveChromeCadence(displayCampaign(2));
+  assert.equal(scored.kind, "relayswarm-adaptive-chrome-display-comparison");
+  assert.equal(scored.comparable, true);
+  assert.equal(scored.verifiedDropReduction, true);
+  assert.equal(scored.dropOutcome, "reduced");
+  assert.deepEqual(scored.strictPlaybackBySetting, { headless: false, headed: true });
+  assert.equal(scored.comparison.headedMinusHeadlessDrops, -8);
+  assert.equal(scored.runs[0].viewers[0].native.cadence.pullRateHz, 30);
+  assert.equal(scored.runs[1].viewers[0].native.cadence.pullRateHz, 30);
+  assert.equal(scored.pairs[0].headless, "sapflow-headless-1");
+  assert.equal(scored.pairs[0].headed, "sapflow-headed-1");
+  assert.deepEqual(scored.pairs[0].viewers[1].headedMinusHeadlessTailDropBounds, [-2, -2]);
+  const clean = summarizeAdaptiveChromeCadence(displayCampaign());
+  assert.equal(clean.strictPlayback, true);
+  assert.equal(clean.dropOutcome, "no-headless-drops");
+  assert.equal(clean.verifiedDropReduction, false);
+});
+
+test("display results require both seats to witness the assigned stock Chrome mode", () => {
+  const input = displayCampaign(2);
+  const headed = input.receipts["sapflow-headed-1"].trials[0];
+  const headless = input.receipts["ffmpeg-headless-1"].trials[0];
+  headed.egress.adaptiveChromeCadence.audience.displayMode = "headless";
+  headless.egress.adaptiveChromeCadence.donor.disabledFeatures.push(cadenceFeature);
+  const invalid = summarizeAdaptiveChromeCadence(input);
+  assert.equal(invalid.comparable, false);
+  assert.equal(invalid.verifiedDropReduction, false);
+  assert.equal(invalid.comparison.headedMinusHeadlessDrops, null);
+  assert.equal(invalid.dropsBySetting.headless.inWindow, 8);
+  assert.deepEqual(invalid.strictPlaybackBySetting, { headless: false, headed: true });
 });

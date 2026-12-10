@@ -16,15 +16,15 @@ The October entries record earlier deployed pilots.
   pairs on one encode, reversing arm order. In a stock FFmpeg run, the first
   pair saved 16,629,760 origin body bytes and passed the quality gates. The
   reverse pair saved 4,276,224 bytes and failed the strict quality gate after
-  one dropped frame in a plain-HLS donor. The two-build FFmpeg launcher
-  requires both FFmpeg executables and the expected SHA-256 from the in-house
-  build record. The native Sapflow trials below pair our H.264/AAC ingest and
-  packaging path with stock FFmpeg. Paired playback acceptance remains open.
+  one dropped frame in a plain-HLS donor. Qualification of our native media
+  path pairs Sapflow H.264/AAC ingest and packaging with stock FFmpeg. Paired
+  playback acceptance remains open.
   [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371) ·
-  [Paired launcher](https://github.com/forgesworn/relayswarm/pull/155)
-  The later capped UHD runs on both builds recorded origin savings, with
-  the strict gate still open after donor frame drops and a publication
-  mismatch. [Capped UHD evidence](STATUS.md#capped-uhd-delivery-9-december-2026)
+  [Native Sapflow test procedure](FIELD-TEST.md#sapflow-live-playback-qualification)
+  The separate capped UHD runs on stock and team-built FFmpeg recorded origin
+  savings. Donor frame drops and a publication mismatch kept the strict gate
+  open. [FFmpeg build comparison launcher](https://github.com/forgesworn/relayswarm/pull/155) ·
+  [Capped UHD evidence](STATUS.md#capped-uhd-delivery-9-december-2026)
   In the policy-only comparison, matched origin media and audience peer
   bytes were identical under the legacy and size-scoped policies in all
   four pairs. The candidate never changed a selection decision in that

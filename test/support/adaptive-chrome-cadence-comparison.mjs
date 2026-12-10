@@ -12,6 +12,8 @@ import { fixtureCatalogue, readAppendedMedia } from "./software-decoder-thread-c
 const PACKAGERS = ["sapflow", "ffmpeg"], SETTINGS = ["stock", "unthrottled"], ROLES = ["donor", "audience"];
 const SCHEDULE = ["sapflow-stock-1", "sapflow-unthrottled-1", "ffmpeg-unthrottled-1", "ffmpeg-stock-1",
   "ffmpeg-stock-2", "ffmpeg-unthrottled-2", "sapflow-unthrottled-2", "sapflow-stock-2"];
+const DISPLAY_SETTINGS = ["headless", "headed"];
+const DISPLAY_SCHEDULE = SCHEDULE.map(id => id.replace("-stock-", "-headless-").replace("-unthrottled-", "-headed-"));
 const LADDER = [["hd", 1280, 720], ["uhd", 3840, 2160]];
 const WINDOW_MS = SUSTAINED_LIVE_WINDOW_MS, TAIL_MS = 15_000;
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -31,10 +33,11 @@ function validFixture(fixture) {
     }) && fixture.inputs[0].audioSha256 === fixture.inputs[1].audioSha256;
 }
 
-function launchWitness(egress, role, setting, identity) {
+function launchWitness(egress, role, setting, identity, displayMode) {
   const witness = egress?.adaptiveChromeCadence?.[role];
   const expected = setting === "stock" ? liveDisabledFeatures : [...liveDisabledFeatures, cadenceFeature];
   return witness?.status === "verified" && witness.cadence === setting && witness.automationEnabled === true &&
+    (displayMode === null || witness.displayMode === displayMode) &&
     witness.disableFeatureSwitchCount === 2 && witness.temporaryProfileArgs === 1 && sha256(witness.otherArgsSha256) &&
     same(witness.disabledFeatures, expected) && same(witness.shadowedDisabledFeatures, playwrightDisabledFeatures) &&
     egress.browserSha256?.[role] === identity.chromeSha256 && egress.browserVersions?.[role] === identity.browserVersion
@@ -140,8 +143,9 @@ function inspectViewer(viewer, http, arm, objects, issues) {
     stalls: view.stalls, stalledMs: view.stalledMs, fatalErrors: view.fatalErrors, lag: view.lag };
 }
 
-function inspectRun(id, receipt, fixture, objects) {
+function inspectRun(id, receipt, fixture, objects, display) {
   const [packager, setting] = id.split("-");
+  const displayMode = display ? setting : null, cadenceSetting = display ? "stock" : setting;
   const { source, environment, media, playbackPackager, plan, trials, summary } = receipt ?? {};
   const row = trials?.[0], issues = [];
   const identity = { commit: source?.commit, chromeSha256: environment?.chromeSha256, browserVersion: environment?.browserVersion,
@@ -149,7 +153,7 @@ function inspectRun(id, receipt, fixture, objects) {
   const started = Date.parse(receipt?.startedAt), finished = Date.parse(receipt?.finishedAt);
   if (receipt?.v !== 1 || receipt.kind !== "relayswarm-adaptive-chrome-cadence-trial" || !Number.isFinite(started) ||
       !Number.isFinite(finished) || started >= finished || source?.dirty !== false || !/^[a-f0-9]{40}$/u.test(identity.commit) ||
-      !sha256(identity.chromeSha256) || environment?.browser !== "headless Chromium" || environment.platform !== "linux" ||
+      !sha256(identity.chromeSha256) || environment?.browser !== `${displayMode ?? "headless"} Chromium` || environment.platform !== "linux" ||
       ![identity.viewport?.width, identity.viewport?.height].every(value => count(value) && value > 0) ||
       ![identity.browserVersion, identity.kernel, identity.arch].every(value => typeof value === "string" && value.length > 0)) {
     issues.push("Missing exact clean runner, Linux host profile or Chrome provenance");
@@ -161,14 +165,15 @@ function inspectRun(id, receipt, fixture, objects) {
       media.encoderBinarySha256 !== fixture.tools?.ffmpeg?.sha256 || !same(media.objects, objects)) {
     issues.push("Fixture identity differs from shared preparation");
   }
-  if (plan?.chromeCadence !== setting || environment?.adaptiveChromeCadence !== setting || plan.chromeCadenceTailMs !== TAIL_MS ||
+  if (plan?.chromeCadence !== cadenceSetting || environment?.adaptiveChromeCadence !== cadenceSetting ||
+      (display && plan?.chromeDisplayMode !== displayMode) || plan.chromeCadenceTailMs !== TAIL_MS ||
       plan.repeats !== 1 || plan.sustained !== true || plan.adaptiveDelivery !== true || plan.observationMs !== WINDOW_MS ||
       plan.profile !== "equal-peer-egress" || !same(plan.engines, ["origin"]) || plan.packagerOrigin !== packager ||
       plan.warmAhead !== false || plan.originMedia !== "unpaced" || !ROLES.every(role => plan.targetLatencySeconds?.[role] === 8) ||
       !same(plan.audienceForwardBufferSeconds, [6, 6]) || !Array.isArray(trials) || trials.length !== 1 ||
       row?.trial !== 1 || row.engine !== "origin" || row.delaySeconds !== 0 || !empty(receipt.failures) || !empty(row.failures) ||
       summary?.execution?.ok !== true) issues.push("The fixed 300-second adaptive origin-only experiment was not completed");
-  const argsByRole = Object.fromEntries(ROLES.map(role => [role, launchWitness(row?.egress, role, setting, identity)]));
+  const argsByRole = Object.fromEntries(ROLES.map(role => [role, launchWitness(row?.egress, role, cadenceSetting, identity, displayMode)]));
   if (Object.values(argsByRole).some(args => args === null)) issues.push("Chrome launch switch or per-seat browser identity differs");
   const arm = row ? readLivePlaybackArm(row, WINDOW_MS, issues, "room") : null;
   const start = arm?.publication.publicationEpochMs, cutoff = arm?.cutoffEpochMs;
@@ -193,37 +198,39 @@ function expectedCadence(control, treatment) {
   return rhythm(control.cadence, [27, 33], [31, 36]) && rhythm(treatment.cadence, [54, 66], [15, 19]);
 }
 
-function comparePair(stock, unthrottled, objects) {
-  const comparablePublication = Boolean(stock.arm && unthrottled.arm && sameLivePublication(stock.arm.publication, unthrottled.arm.publication));
+function comparePair(control, treatment, objects, display) {
+  const comparablePublication = Boolean(control.arm && treatment.arm && sameLivePublication(control.arm.publication, treatment.arm.publication));
   const sizes = objects?.map(object => object[2]);
-  const matched = stock.arm && unthrottled.arm && sizes ? compareMatchedMedia(stock.row.roomHttp, unthrottled.row.roomHttp, ROLES, sizes) : null;
+  const matched = control.arm && treatment.arm && sizes ? compareMatchedMedia(control.row.roomHttp, treatment.row.roomHttp, ROLES, sizes) : null;
   const measuredOrigin = matched?.status === "complete" &&
-    compareMatchedMedia(unthrottled.row.roomHttp, stock.row.roomHttp, ROLES, sizes).status === "complete";
+    compareMatchedMedia(treatment.row.roomHttp, control.row.roomHttp, ROLES, sizes).status === "complete";
+  const first = control.setting, second = treatment.setting;
   const viewers = ROLES.map(role => {
-    const a = stock.viewers.find(viewer => viewer.role === role), b = unthrottled.viewers.find(viewer => viewer.role === role);
+    const a = control.viewers.find(viewer => viewer.role === role), b = treatment.viewers.find(viewer => viewer.role === role);
     const commonUhd = a?.exposure?.appended.filter(([id, ranges]) => objects[id][0] === 1 &&
       b?.exposure?.appended.some(([other, intervals]) => id === other && same(ranges, intervals))).length ?? 0;
     const lag = a?.lag && b?.lag ? { p50DifferenceMs: b.lag.p50Ms - a.lag.p50Ms, p95DifferenceMs: b.lag.p95Ms - a.lag.p95Ms } : null;
     return { role, commonUhd, sameMedia: commonUhd > 0 && same(a.exposure, b.exposure),
-      sameDecoder: Boolean(a?.decoder && same(a.decoder, b?.decoder)), lag, cadenceContrast: expectedCadence(a?.native, b?.native),
-      stockDrops: a?.frames.inWindow ?? null, unthrottledDrops: b?.frames.inWindow ?? null,
-      stockCutoffUncertainDrops: a?.frames.cutoffUncertain ?? null, unthrottledCutoffUncertainDrops: b?.frames.cutoffUncertain ?? null,
-      stockTail: a?.frames.tail ?? null, unthrottledTail: b?.frames.tail ?? null };
+      sameDecoder: Boolean(a?.decoder && same(a.decoder, b?.decoder)), lag,
+      ...(!display && { cadenceContrast: expectedCadence(a?.native, b?.native) }),
+      [`${first}Drops`]: a?.frames.inWindow ?? null, [`${second}Drops`]: b?.frames.inWindow ?? null,
+      [`${first}CutoffUncertainDrops`]: a?.frames.cutoffUncertain ?? null, [`${second}CutoffUncertainDrops`]: b?.frames.cutoffUncertain ?? null,
+      [`${first}Tail`]: a?.frames.tail ?? null, [`${second}Tail`]: b?.frames.tail ?? null };
   });
   const comparableLag = viewers.every(({ lag }) => lag && Object.values(lag).every(delta => Math.abs(delta) <= LAG_TOLERANCE_MS));
-  const comparable = !stock.issues.length && !unthrottled.issues.length && comparablePublication && comparableLag && measuredOrigin === true &&
+  const comparable = !control.issues.length && !treatment.issues.length && comparablePublication && comparableLag && measuredOrigin === true &&
     viewers.every(viewer => viewer.sameMedia && viewer.sameDecoder);
-  return { stock: stock.id, unthrottled: unthrottled.id, comparable, comparablePublication, comparableLag, measuredOrigin: measuredOrigin === true,
-    roomOriginBodyDeltaBytes: stock.arm && unthrottled.arm ? unthrottled.arm.roomHttp.originBodyBytes - stock.arm.roomHttp.originBodyBytes : null,
+  return { [first]: control.id, [second]: treatment.id, comparable, comparablePublication, comparableLag, measuredOrigin: measuredOrigin === true,
+    roomOriginBodyDeltaBytes: control.arm && treatment.arm ? treatment.arm.roomHttp.originBodyBytes - control.arm.roomHttp.originBodyBytes : null,
     matchedOriginBodyDeltaBytes: matched?.matchedDeltaBytes ?? null, viewers };
 }
 
-function addDropDeltas(viewer, comparable) {
-  const { stockDrops, unthrottledDrops, stockCutoffUncertainDrops, unthrottledCutoffUncertainDrops, stockTail, unthrottledTail } = viewer;
-  const exact = comparable && stockCutoffUncertainDrops === 0 && unthrottledCutoffUncertainDrops === 0;
-  return { ...viewer, unthrottledMinusStockDrops: exact ? unthrottledDrops - stockDrops : null,
-    unthrottledMinusStockTailDropBounds: exact ? [unthrottledTail.dropsAtLeast - stockTail.dropsAtMost,
-      unthrottledTail.dropsAtMost - stockTail.dropsAtLeast] : null };
+function addDropDeltas(viewer, comparable, [control, treatment], deltaPrefix) {
+  const controlTail = viewer[`${control}Tail`], treatmentTail = viewer[`${treatment}Tail`];
+  const exact = comparable && viewer[`${control}CutoffUncertainDrops`] === 0 && viewer[`${treatment}CutoffUncertainDrops`] === 0;
+  return { ...viewer, [`${deltaPrefix}Drops`]: exact ? viewer[`${treatment}Drops`] - viewer[`${control}Drops`] : null,
+    [`${deltaPrefix}TailDropBounds`]: exact ? [treatmentTail.dropsAtLeast - controlTail.dropsAtMost,
+      treatmentTail.dropsAtMost - controlTail.dropsAtLeast] : null };
 }
 
 function dropSummary(runs, setting) {
@@ -237,13 +244,16 @@ function dropSummary(runs, setting) {
   return { inWindow: totals("inWindow"), terminal: totals("terminal"), cutoffUncertain: totals("cutoffUncertain"), tail };
 }
 
-export function summarizeAdaptiveChromeCadence({ fixture, order, receipts = {} }) {
+export function summarizeAdaptiveChromeCadence({ fixture, order, receipts = {}, display = false }) {
+  const schedule = display ? DISPLAY_SCHEDULE : SCHEDULE, settings = display ? DISPLAY_SETTINGS : SETTINGS;
+  const [control, treatment] = settings;
+  const deltaPrefix = display ? "headedMinusHeadless" : "unthrottledMinusStock";
   const issues = [];
-  if (!same(order, SCHEDULE)) issues.push("The declared counterbalanced execution order differs");
+  if (!same(order, schedule)) issues.push("The declared counterbalanced execution order differs");
   const sharedFixture = validFixture(fixture);
   const catalogues = Object.fromEntries(PACKAGERS.map(packager => [packager, sharedFixture ? fixtureCatalogue(fixture, packager) : null]));
   if (Object.values(catalogues).some(catalogue => !catalogue)) issues.push("Invalid verified 320-second shared source preparation manifest");
-  const runs = SCHEDULE.map(id => inspectRun(id, receipts?.[id], fixture, catalogues[id.split("-")[0]]));
+  const runs = schedule.map(id => inspectRun(id, receipts?.[id], fixture, catalogues[id.split("-")[0]], display));
   if (!runs.every((run, index) => !index || runs[index - 1].finished <= run.started)) issues.push("The arms were not captured in serial counterbalanced order");
   if (!runs.every(run => same(run.identity, runs[0].identity)) || new Set(runs.flatMap(run => run.viewers.map(viewer => viewer.engine))).size !== 1) {
     issues.push("Source, browser, Linux host profile or hls.js differs across runs");
@@ -252,35 +262,37 @@ export function summarizeAdaptiveChromeCadence({ fixture, order, receipts = {} }
   if (args.size !== 1 || args.has(null)) issues.push("Chrome command lines differ beyond the scoped feature change and temporary profile");
   const byId = new Map(runs.map(run => [run.id, run]));
   const pairs = PACKAGERS.flatMap(packager => [1, 2].map(repeat => ({ packager, repeat,
-    ...comparePair(byId.get(`${packager}-stock-${repeat}`), byId.get(`${packager}-unthrottled-${repeat}`), catalogues[packager]) })));
+    ...comparePair(byId.get(`${packager}-${control}-${repeat}`), byId.get(`${packager}-${treatment}-${repeat}`), catalogues[packager], display) })));
   const comparable = !issues.length && pairs.every(pair => pair.comparable);
-  const strictPlaybackBySetting = Object.fromEntries(SETTINGS.map(setting => {
+  const strictPlaybackBySetting = Object.fromEntries(settings.map(setting => {
     const viewers = runs.filter(run => run.setting === setting).flatMap(run => run.viewers);
     return [setting, viewers.some(viewer => viewer.strict === false) ? false :
       viewers.length === 8 && viewers.every(viewer => viewer.strict === true) ? true : null];
   }));
   const qualities = Object.values(strictPlaybackBySetting);
-  const outputPairs = pairs.map(pair => ({ ...pair, viewers: pair.viewers.map(viewer => addDropDeltas(viewer, comparable)) }));
-  const cadenceContrast = comparable ? outputPairs.every(pair => pair.viewers.every(viewer => viewer.cadenceContrast === true)) : null;
-  const dropsBySetting = Object.fromEntries(SETTINGS.map(setting => [setting, dropSummary(runs, setting)]));
-  const deltas = outputPairs.flatMap(pair => pair.viewers.map(viewer => viewer.unthrottledMinusStockDrops));
-  const dropOutcome = deltas.includes(null) ? "unassessed" : dropsBySetting.stock.inWindow === 0 ? "no-stock-drops" :
+  const outputPairs = pairs.map(pair => ({ ...pair, viewers: pair.viewers.map(viewer => addDropDeltas(viewer, comparable, settings, deltaPrefix)) }));
+  const cadenceContrast = comparable && !display ? outputPairs.every(pair => pair.viewers.every(viewer => viewer.cadenceContrast === true)) : null;
+  const dropsBySetting = Object.fromEntries(settings.map(setting => [setting, dropSummary(runs, setting)]));
+  const deltas = outputPairs.flatMap(pair => pair.viewers.map(viewer => viewer[`${deltaPrefix}Drops`]));
+  const cleanControl = dropsBySetting[control].inWindow === 0 && (!display || dropsBySetting[treatment].inWindow === 0);
+  const dropOutcome = deltas.includes(null) ? "unassessed" : cleanControl ? `no-${control}-drops` :
     deltas.every(delta => delta === 0) ? "equal" : deltas.every(delta => delta <= 0) ? "reduced" :
     deltas.every(delta => delta >= 0) ? "increased" : "mixed";
-  return { v: 1, kind: "relayswarm-adaptive-chrome-cadence-comparison", comparable, issues, cadenceContrast, dropOutcome,
-    verifiedDropReduction: cadenceContrast === true && dropOutcome === "reduced",
+  return { v: 1, kind: display ? "relayswarm-adaptive-chrome-display-comparison" : "relayswarm-adaptive-chrome-cadence-comparison",
+    comparable, issues, cadenceContrast, dropOutcome, verifiedDropReduction: (display || cadenceContrast === true) && dropOutcome === "reduced",
     strictPlayback: qualities.includes(false) ? false : qualities.includes(null) ? null : true, strictPlaybackBySetting, dropsBySetting,
-    comparison: { unthrottledMinusStockDrops: deltas.includes(null) ? null : sum(deltas) },
-    scope: "Two seats, Linux headless Chrome, origin-only adaptive 300-second windows. Native compositor cadence is measured in the final 15 seconds. Full-window drop counts do not locate the cause of earlier drops.",
+    comparison: { [`${deltaPrefix}Drops`]: deltas.includes(null) ? null : sum(deltas) },
+    scope: `Two seats, Linux ${display ? "headless and headed" : "headless"} Chrome, origin-only adaptive 300-second windows. Native compositor cadence is measured in the final 15 seconds. Full-window drop counts do not locate the cause of earlier drops.`,
     runs: runs.map(({ arm, row, viewers, ...run }) => ({ ...run, roomOriginBodyBytes: arm?.roomHttp.originBodyBytes ?? null,
       viewers: viewers.map(({ exposure, ...viewer }) => ({ ...viewer, acceptedObjects: exposure?.acceptedIds.length ?? null,
         appendedObjects: exposure?.appended.length ?? null })) })), pairs: outputPairs };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { values } = parseArgs({ options: { "artifact-dir": { type: "string" } } });
+  const { values } = parseArgs({ options: { "artifact-dir": { type: "string" }, display: { type: "boolean", default: false } } });
   const directory = values["artifact-dir"];
   if (!directory) throw new Error("Expected --artifact-dir DIR");
+  const display = values.display, schedule = display ? DISPLAY_SCHEDULE : SCHEDULE;
   const readIssues = [], digests = {};
   async function read(name) {
     const file = `chrome-cadence-${name}.json`;
@@ -293,9 +305,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       return undefined;
     }
   }
-  const [fixture, order, ...arms] = await Promise.all(["fixture", "order", ...SCHEDULE].map(read));
-  const receipts = Object.fromEntries(SCHEDULE.map((id, index) => [id, arms[index]]));
-  const report = summarizeAdaptiveChromeCadence({ fixture, order, receipts });
+  const [fixture, order, ...arms] = await Promise.all(["fixture", "order", ...schedule].map(read));
+  const receipts = Object.fromEntries(schedule.map((id, index) => [id, arms[index]]));
+  const report = summarizeAdaptiveChromeCadence({ fixture, order, receipts, display });
   console.log(JSON.stringify({ ...report, issues: [...readIssues.sort(), ...report.issues],
     sha256: Object.fromEntries(Object.entries(digests).sort()) }, null, 2));
   process.exitCode = report.comparable && !readIssues.length ? 0 : 1;

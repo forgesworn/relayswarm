@@ -6569,6 +6569,23 @@ packager. The report checks the exact browser launch, accepted and appended
 media, and measured live lag. It counts drops across the full room window
 and measures native compositor cadence in the final 15 seconds.
 
+Set `sapflow_uhd_frozen_cadence=display` in **Live HLS comparison reports** to
+compare headless and headed Chrome in two five-minute pairs per packager, with
+the order reversed in the second pair. All rooms run on the same Ubuntu runner
+with the same stock Chrome executable and default video throttling. Both modes
+run with an isolated, owned Xvfb display and two visible origin-only viewers at
+the eight-second live target. The report checks matching accepted objects and
+decoder identity, comparable measured live lag, and playback quality across the
+full window. Native compositor timing covers the final 15 seconds.
+
+The workflow retains `chrome-cadence-*.json` receipts and the
+`chrome-cadence-report.json` summary. For a local trial, use the workflow's
+five-minute `test/playback-qualification-browser.mjs` command with
+`--adaptive-chrome-cadence stock` and `--adaptive-chrome-display headless` or
+`--adaptive-chrome-display headed`. The local test requires Linux network
+namespaces, `xvfb-run` and `xauth`. The comparison measures Chrome display-mode
+behaviour during synthetic HLS playback on that Ubuntu virtual display.
+
 Set `sapflow_uhd_frozen_cadence=burst` to trace stock Chrome in four
 five-minute plain HLS rooms, one per packager and traced role. The page
 detects the first fixed one-second interval with at least eight observed
@@ -10598,6 +10615,13 @@ Local media counters provide diagnostics for that comparison. See the
 [production delivery checklist](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md#delivery-checklist)
 and [field test guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#collect-comparable-receipts).
 
+### Compare Sapflow and stock FFmpeg
+
+Qualify RelaySwarm's native ingest and H.264/AAC packaging by running matching
+cases on Sapflow and stock FFmpeg. Keep the exact Sapflow source and executable
+identities and the FFmpeg executable digest with the receipts. Follow the
+[Sapflow live playback procedure](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#sapflow-live-playback-qualification).
+
 ### Run comparisons with both FFmpeg builds
 
 Use a clean source checkout on a trusted Linux host with `jq` and install
@@ -11111,15 +11135,15 @@ The October entries record earlier deployed pilots.
   pairs on one encode, reversing arm order. In a stock FFmpeg run, the first
   pair saved 16,629,760 origin body bytes and passed the quality gates. The
   reverse pair saved 4,276,224 bytes and failed the strict quality gate after
-  one dropped frame in a plain-HLS donor. The two-build FFmpeg launcher
-  requires both FFmpeg executables and the expected SHA-256 from the in-house
-  build record. The native Sapflow trials below pair our H.264/AAC ingest and
-  packaging path with stock FFmpeg. Paired playback acceptance remains open.
+  one dropped frame in a plain-HLS donor. Qualification of our native media
+  path pairs Sapflow H.264/AAC ingest and packaging with stock FFmpeg. Paired
+  playback acceptance remains open.
   [Hosted comparison](https://github.com/forgesworn/relayswarm/actions/runs/48104347371) ·
-  [Paired launcher](https://github.com/forgesworn/relayswarm/pull/155)
-  The later capped UHD runs on both builds recorded origin savings, with
-  the strict gate still open after donor frame drops and a publication
-  mismatch. [Capped UHD evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#capped-uhd-delivery-9-december-2026)
+  [Native Sapflow test procedure](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#sapflow-live-playback-qualification)
+  The separate capped UHD runs on stock and team-built FFmpeg recorded origin
+  savings. Donor frame drops and a publication mismatch kept the strict gate
+  open. [FFmpeg build comparison launcher](https://github.com/forgesworn/relayswarm/pull/155) ·
+  [Capped UHD evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#capped-uhd-delivery-9-december-2026)
   In the policy-only comparison, matched origin media and audience peer
   bytes were identical under the legacy and size-scoped policies in all
   four pairs. The candidate never changed a selection decision in that
