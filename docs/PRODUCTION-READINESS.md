@@ -49,9 +49,9 @@ The October entries record earlier deployed pilots.
   after a fatal Media Source Extensions reset. The recovery and demo client
   suites passed 134 cases. Hosted Chrome passed the recovery suite with stock
   FFmpeg 8.0.1, including VOD and live media repair. The 10 December
-  checkpoint records the separate native Sapflow and stock FFmpeg replay on
-  `27ec3fd`. Exact-candidate replay and repeated concurrent hosted playback
-  remain open.
+  checkpoint records the native Sapflow and stock FFmpeg replay on `27ec3fd`
+  and its exact-candidate repeat on `74e1340`. Repeated concurrent hosted
+  playback remains open.
   [Recovery draft](https://github.com/forgesworn/relayswarm/pull/167) ·
   [Stock playback job](https://github.com/forgesworn/relayswarm/actions/runs/48211657447/job/147989131839)
 - **P04 admission.** Merged fixes preserve shared request capacity after an

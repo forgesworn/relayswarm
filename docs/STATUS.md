@@ -37,15 +37,17 @@ retain the complete source and binary identities.
   process cleanup. Both 720p pages counted zero drops. The stock 360p page
   counted three. The different fixtures and viewer counts limit the timing
   evidence to recovery within each run.
-- **P02 MSE recovery.** Clean `27ec3fd` passed all five cases in both arms on
-  macOS arm64 Chrome 158. The replay used separately packaged 720p30 fMP4 from
-  the same input. The first video keyframe matched in each of the twelve
-  corresponding segments. Corrupting a fragment's track ID triggered a real
-  append failure. Playback advanced after repair for VOD and a stationary
-  live playlist. Repeated corruption, cancellation and lack of progress
-  reached their expected terminal states. The receipts retain the original
-  errors, exact fixture and tool hashes, and verified cleanup. Exact-candidate
-  replay and concurrent hosted playback remain open.
+- **P02 MSE recovery.** Native Sapflow and stock FFmpeg both passed five cases
+  on `74e1340` in macOS arm64 Chrome 158. The replay reused the separately
+  packaged 720p30 fMP4 from the passing `27ec3fd` run. The first video keyframe
+  matched in each of the twelve corresponding segments. Corrupting a fragment's
+  track ID triggered a real append failure. Playback advanced after repair for
+  VOD and a stationary live playlist. Repeated corruption, cancellation and
+  lack of progress reached their expected terminal states. The first
+  exact-candidate attempt stopped before Chrome because a dependency symlink
+  appeared as an untracked file. The retry fixed that in the disposable clone
+  and verified the served player assets, intact and corrupted media bytes,
+  previous browser errors and cleanup. Concurrent hosted playback remains open.
 - **P04 browser admission.** On `74e1340`, two macOS arm64 Chrome 158
   contexts used the loaded WASM and native WebRTC link to verify 1 MiB
   across four synthetic objects. Three same-identity renewals preserved the
