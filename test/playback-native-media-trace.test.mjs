@@ -132,6 +132,7 @@ test("native burst keeps the role's full pipeline pre-roll and clips to the fixe
   const result = await burstFixture({ input: { burst: lateBurst }, rows: [
     pull(windowStopUs),
     pull(windowBeginUs - 1),
+    { ...frame("VideoFrameSubmitter::SubmitFrame", windowBeginUs + 5000, pts), ph: "X", dur: 123 },
     frame("VideoFrameCompositor::SetCurrentFrame", windowBeginUs + 4000, pts),
     frame("VideoRendererImpl::Render", windowBeginUs + 3000, pts),
     pull(windowBeginUs + 500, 33_333, 11),
@@ -150,8 +151,10 @@ test("native burst keeps the role's full pipeline pre-roll and clips to the fixe
     ["VideoDecoderStream::Decode", 10, 1000],
     ["VideoRendererImpl::Render", 10, 3000],
     ["VideoFrameCompositor::SetCurrentFrame", 10, 4000],
+    ["VideoFrameSubmitter::SubmitFrame", 10, 5000],
   ]);
   assert.equal(result.events[1][4].inputPtsUs, pts);
+  assert.deepEqual(result.events[4][4], { framePtsUs: pts, phase: "X", durationUs: 123 });
 });
 
 test("native burst stops and detaches for absent triggers, missing metadata and invalid anchors", async () => {

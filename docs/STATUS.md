@@ -822,6 +822,15 @@ with at least eight drops, the decoded-frame counter advanced at 30.0 fps
 while submissions averaged 20.3 fps. Retained drop brackets had at least
 5.01 seconds of playable media ahead. The strict playback gate failed.
 
+Of those 95 intervals, 25 matched a zero-drop interval in the other repeat
+for the same packager, fixture, delivery setting, viewer role and exact
+media timestamps. Each pair matched the appended UHD segment and
+discontinuity at both endpoints. The dense and clean intervals
+had median decoded rates of 30.01 and 29.99 fps. Their median submitted
+rates were 20.09 and 30.00 fps. This comparison resolves the difference at
+roughly one-second intervals. Individual decoder output and compositor
+selection deadlines remain unobserved in these receipts.
+
 Bounded delivery saved 120.21–122.01 MB of whole-room origin bodies against
 matched plain HLS controls. Against ordinary RelaySwarm, it saved
 105,562,112 B in Sapflow repeat two and 103,153,664 B and 102,989,824 B in

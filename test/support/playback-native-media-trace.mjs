@@ -51,8 +51,10 @@ function traceRow(event, decodePipeline) {
   if (frameEvents.has(name)) {
     const timestamp = /\btimestamp:(-?\d+)\b/u.exec(args?.frame ?? "");
     if (timestamp) {
-      const details = decodePipeline && name === "VideoRendererImpl::Render"
-        ? { ...spanDetails(event), ...(Number.isSafeInteger(args?.id) && { playerId: args.id }) }
+      const render = name === "VideoRendererImpl::Render";
+      // Pre-submit timing ends inside this span on the submitting thread.
+      const details = decodePipeline && (render || name === "VideoFrameSubmitter::SubmitFrame")
+        ? { ...spanDetails(event), ...(render && Number.isSafeInteger(args?.id) && { playerId: args.id }) }
         : undefined;
       return [...point, { framePtsUs: Number(timestamp[1]), ...details }];
     }

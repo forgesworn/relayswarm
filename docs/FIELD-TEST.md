@@ -305,7 +305,11 @@ drops between visible UHD frames while playable media remains buffered.
 The native receipt keeps two seconds before the detected onset and up
 to eight seconds after it, bounded by the room cutoff. It records trace
 loss explicitly and identifies rooms where the traced viewer had no
-qualifying burst.
+qualifying burst. Submission attempts retain their duration and frame
+presentation timestamp. The submitting thread and span can then associate
+completed pre-submit buffering with a specific frame entering compositor
+submission.
+[Chromium submission trace](https://github.com/chromium/chromium/blob/159.0.8154.58/third_party/blink/renderer/platform/graphics/video_frame_submitter.cc#L957)
 
 ## Use separate devices and networks
 
