@@ -2,8 +2,11 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 const { values, positionals } = parseArgs({ options: {
+  "pages": { type: "string", default: "4" },
   "stock-first": { type: "boolean" }, "transmux-worker": { type: "string" }, "browser-process-comparison": { type: "boolean" },
 }, allowPositionals: true });
+if (!["1", "4"].includes(values.pages)) throw new Error("Expected --pages 1 or 4");
+const pages = Number(values.pages);
 const browserComparison = values["browser-process-comparison"] === true;
 if (browserComparison && (values["stock-first"] || values["transmux-worker"] !== undefined)) {
   throw new Error("The browser process comparison fixes the trial order and keeps the worker enabled");
@@ -15,6 +18,7 @@ const trials = browserComparison ? ["sapflow:shared", "ffmpeg-reference:separate
   (values["stock-first"] ? stockFirst : nativeFirst).map(packager => [packager]);
 const transmuxWorker = browserComparison ? "on" : values["transmux-worker"];
 if (transmuxWorker !== undefined && !["on", "off"].includes(transmuxWorker)) throw new Error("Expected --transmux-worker on or off");
+if (transmuxWorker !== undefined && pages !== 4) throw new Error("The worker and browser process comparisons require four viewers");
 const sha256 = value => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 const fixture = "016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b";
 const firstPacket = "e5c0da9dfbcdd5f95d3107c65d8f7b41f49edf3434e1568f8391be4e07289899";
@@ -54,9 +58,9 @@ const arms = positionals.map((file, index) => {
       viewers.every(({ browserPid }) => Number.isSafeInteger(browserPid) && browserPid > 0) &&
       new Set(viewers.map(({ browserPid }) => browserPid)).size === (browserMode === "shared" ? 1 : 4) &&
       new Set(viewers.map(({ role }) => role)).size === 4 && viewerStarts.every(start => Math.abs(start - startup.startEpochMs) <= 50));
-    const exposure = startup?.concurrentPages === 4 && startup.targetSeconds === 8 && Number.isFinite(startup.startEpochMs) &&
+    const exposure = startup?.concurrentPages === pages && startup.targetSeconds === 8 && Number.isFinite(startup.startEpochMs) &&
       startup.cutoffEpochMs - startup.startEpochMs === 30_000 && liveSequenceStart === 24 && liveSequenceEnd - liveSequenceStart >= 28 &&
-      rooms?.length === 1 && rooms[0].mode === "off" && viewers.length === 4 && workerModeMatches &&
+      rooms?.length === 1 && rooms[0].mode === "off" && viewers.length === pages && workerModeMatches &&
       browserModeMatches && viewers.every(viewer => viewer.visible && viewer.originOnly) &&
       startSpreadMs !== null && startSpreadMs <= (browserMode === undefined ? 250 : 50);
     return { file, packager, startup, liveSequenceStart, liveSequenceEnd, shared, binaries, binaryPins,
@@ -75,10 +79,10 @@ const packagers = [...new Set(nativeFirst)];
 const identity = arms.length === trials.length && arms.every(arm => arm.identity) && same(arms.map(arm => arm.shared)) &&
   packagers.every(packager => same(arms.filter(arm => arm.packager === packager).map(arm => arm.binaryPins)));
 const sameSapflowObjectAsPriorDrop = arms.filter(arm => arm.packager === "sapflow").flatMap(arm => arm.viewers)
-  .filter(viewer => viewer.rendered?.sha256 === priorSapflowObject).length === (browserComparison ? 16 : 8);
+  .filter(viewer => viewer.rendered?.sha256 === priorSapflowObject).length === pages * (browserComparison ? 4 : 2);
 const sameFirstObjectPerPackager = packagers.every(packager => same(arms.filter(arm => arm.packager === packager)
   .flatMap(arm => arm.viewers.map(({ rendered }) => rendered?.sha256))));
-const comparable = identity && sorted && viewers.length === 4 * trials.length && viewers.every(viewer => viewer.media) &&
+const comparable = identity && sorted && viewers.length === pages * trials.length && viewers.every(viewer => viewer.media) &&
   firstPositionSpreadSeconds !== null && firstPositionSpreadSeconds <= 1 / 24 && (!browserComparison || sameFirstObjectPerPackager);
 const strictPlayback = arms.length === trials.length && arms.every(arm => arm.strictPlayback);
 console.log(JSON.stringify({ comparable, strictPlayback, identity, sameSapflowObjectAsPriorDrop, firstPositionSpreadSeconds, arms,

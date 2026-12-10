@@ -6423,11 +6423,13 @@ The test closes its processes and removes its mirror when it completes. The
 prepared FLV can be reused. This single-rendition synthetic test complements
 the separate adaptive, installed-device and public-network cases.
 
-The **Live HLS comparison reports** workflow can run both cases on Ubuntu with
-`sapflow=true`. It builds the same pinned sources and retains the Chrome
-playback receipts.
+The **Live HLS comparison reports** workflow runs these native-path
+diagnostics on Ubuntu with `sapflow=true`. It builds the same pinned sources
+and retains the Chrome playback receipts. Use `sapflow_broadcast=true` for
+the paired broadcaster qualification with Sapflow and stock FFmpeg on the
+same pre-encoded input.
 
-For the three-second audience delay comparison, dispatch with
+For the native-path three-second audience delay diagnostic, dispatch with
 `sapflow_delay=true`. The workflow runs two steady playback pairs, in
 8/11 and 11/8 second order. Donors keep an eight-second live target. The
 receiver in each room uses the target for that arm, including the HTTP-only
@@ -6437,6 +6439,9 @@ identify. The report checks the measured lag and the playback counters
 sampled just after the cutoff. It compares whole-room HTTP response
 bodies and the bodies for complete objects accepted in both arms. It
 retains both pairs and the four underlying playback receipts.
+Use `sapflow_adaptive_delay=true` for the paired adaptive audience-delay
+comparison, or `sapflow_broadcast=true` for the paired single-rendition RTMP
+delivery hold at four- and seven-second live targets.
 
 The same test can be run locally by using `--receiver-live-sync 8` or
 `--receiver-live-sync 11` with distinct receipt paths in the same order.
@@ -6446,9 +6451,9 @@ run order to reproduce the comparison.
 ### Origin-only startup and packager comparison
 
 Use `--origin-startup-pages 1` or `--origin-startup-pages 4` for HTTP-only
-starts at the eight-second live target. The `sapflow_startup=true` workflow
-runs the page counts in 1/4/4/1 order and checks first-media and visibility
-comparability alongside strict playback.
+starts at the eight-second live target. The `sapflow_startup=true` diagnostic
+runs the page counts on Sapflow in 1/4/4/1 order and checks first-media and
+visibility comparability alongside strict playback.
 
 For a packager comparison, hold the page count, input, machine and Chrome
 build fixed. Run Sapflow first, then substitute `--reference-ffmpeg
@@ -6462,13 +6467,14 @@ visible playback at the same publication sequence. Use a fresh receipt path
 for every run and reverse the packager order for the second pair.
 
 Set `sapflow_reference=true` in the hosted workflow to run this comparison
-on one Ubuntu runner with four simultaneous viewers per trial. It runs
-Sapflow, distro FFmpeg, distro FFmpeg, then Sapflow at the eight-second
-live target. The report checks that all viewers started on the same source
-video packet, independently of the zero-drop playback check. If the first
-video frame precedes hls.js's whole-fragment event, the receipt can use an
-earlier video append whose recorded SourceBuffer range covers that frame.
-The four raw receipts and the report are uploaded even when playback fails.
+on one Ubuntu runner, first with four simultaneous viewers and then with
+one. At each page count, it runs Sapflow, distro FFmpeg, distro FFmpeg, then
+Sapflow at the eight-second live target. Each report checks that all viewers
+started on the same source video packet, independently of the zero-drop
+playback check. If the first video frame precedes hls.js's whole-fragment
+event, the receipt can use an earlier video append whose recorded
+SourceBuffer range covers that frame. The raw receipts and both reports are
+uploaded even when playback fails.
 
 Set `sapflow_sustained=true` to repeat the packager order with a five-minute
 observation per trial. Each trial starts a peer-first room and an HTTP-only
