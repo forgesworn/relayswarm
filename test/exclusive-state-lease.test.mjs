@@ -130,20 +130,25 @@ test("guardian preserves bounded stdout and inner exit status while draining an 
 
 // No processes, timers or OS probes: these drive the same controller used by
 // the guardian, including old IPC objects after their numeric PID is reused.
-function groupHarness({ ready = true, holdSends = false } = {}) {
+function groupHarness({ ready = true, holdSends = false, platform } = {}) {
   const child = new EventEmitter(), sent = [], callbacks = [], probes = [], waits = [];
-  let clock = 0, absent = false;
+  let clock = 0, absent = false, probeFailure;
   Object.assign(child, { pid: 4123, connected: true,
     stdout: { destroy() {} }, stderr: { destroy() {} },
     send(message, callback) { sent.push(message); callbacks.push(callback); if (!holdSends) callback(); },
     disconnect() { if (child.connected) { child.connected = false; child.emit("disconnect"); } },
   });
   const group = controlWorkerGroup(child, { configure: { executable: "encoder", args: ["private-value"] },
-    probe(pid) { probes.push(pid); if (absent) throw Object.assign(new Error(), { code: "ESRCH" }); },
+    platform, probe(pid) {
+      probes.push(pid);
+      if (probeFailure) throw probeFailure;
+      if (absent) throw Object.assign(new Error(), { code: "ESRCH" });
+    },
     now: () => clock, pause: () => new Promise((done) => waits.push(done)),
   });
   if (ready) child.emit("message", { type: "ready" });
   return { child, group, sent, callbacks, probes,
+    refuseProbe(error) { probeFailure = error; },
     async tick(ms = 1000) { clock += ms; waits.splice(0).forEach((done) => done()); await Promise.resolve(); },
     exit() { absent = true; child.emit("exit", null, "SIGKILL"); },
     close() { child.emit("close", null, "SIGKILL"); },
@@ -241,6 +246,61 @@ test("a remaining or recycled group is only observed until the original five-sec
   await h.tick(5000);
   await assert.rejects(h.group.closed, /could not be proved/u);
   assert.deepEqual(h.sent.filter((row) => row.type === "signal"), [{ type: "signal", signal: "SIGKILL" }]);
+});
+
+for (const drained of [true, false]) {
+  test(`Darwin transient probe EPERM requires subsequent ESRCH and ${drained ? "accepts witnessed" : "rejects unwitnessed"} drain`, async () => {
+    const h = groupHarness({ platform: "darwin" });
+    if (drained) h.child.emit("message", { type: "draining" });
+    h.refuseProbe(Object.assign(new Error(), { code: "EPERM" }));
+    h.end();
+    assert.deepEqual(h.probes, [h.child.pid]);
+    h.refuseProbe(undefined);
+    await h.tick(20);
+    if (drained) assert.equal((await h.group.closed).statusKnown, false);
+    else await assert.rejects(h.group.closed, /without a drain witness/u);
+    assert.deepEqual(h.probes, [h.child.pid, h.child.pid]);
+    assert.equal(h.sent.some((message) => message.type === "signal"), false);
+  });
+}
+
+test("Darwin persistent probe EPERM fences cleanup at the original deadline", async () => {
+  const h = groupHarness({ platform: "darwin" });
+  const denial = Object.assign(new Error(), { code: "EPERM" });
+  h.child.emit("message", { type: "draining" });
+  h.refuseProbe(denial);
+  h.end();
+  await h.tick(4999);
+  assert.deepEqual(h.probes, [h.child.pid, h.child.pid]);
+  h.refuseProbe(undefined);
+  await h.tick(1);
+  await assert.rejects(h.group.closed, (actual) => actual === denial);
+  assert.equal(h.probes.length, 2);
+});
+
+test("Linux probe EPERM still fences cleanup immediately", async () => {
+  const h = groupHarness({ platform: "linux" });
+  const denial = Object.assign(new Error(), { code: "EPERM" });
+  h.child.emit("message", { type: "draining" });
+  h.refuseProbe(denial);
+  h.end();
+  await assert.rejects(h.group.closed, (actual) => actual === denial);
+  assert.deepEqual(h.probes, [h.child.pid]);
+});
+
+test("Darwin IPC EPERM stays sticky across a transient probe EPERM", async () => {
+  const h = groupHarness({ platform: "darwin", holdSends: true });
+  const denial = Object.assign(new Error("Probe denied"), { code: "EPERM" });
+  const ipc = Object.assign(new Error("IPC denied"), { code: "EPERM" });
+  h.callbacks[0]();
+  h.group.signal("SIGTERM");
+  h.child.emit("message", { type: "draining" });
+  h.refuseProbe(denial);
+  h.end();
+  h.callbacks.at(-1)(ipc);
+  h.refuseProbe(undefined);
+  await h.tick(20);
+  await assert.rejects(h.group.closed, (actual) => actual === ipc);
 });
 
 test("the actual wrapper inherits pipes and reports inner exit before pipe-dependent close", () => {

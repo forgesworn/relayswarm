@@ -21,7 +21,7 @@ export async function stopWorkerGroups(workers, { setTimer = setTimeout, clearTi
 // The wrapper is the live group leader. Only it can signal its own group;
 // the guardian's historical numeric PID is never signalling authority.
 export function controlWorkerGroup(child, { configure, onSpawn = () => {}, onError = () => {},
-  probe = (pid) => process.kill(-pid, 0), now = () => performance.now(),
+  platform = process.platform, probe = (pid) => process.kill(-pid, 0), now = () => performance.now(),
   pause = () => new Promise((done) => setTimeout(done, 20)) } = {}) {
   let live = true, pipeClosed = false, channelClosed = false, configured = false, draining = false, stopping = false;
   let status, uncertain, observing, deadline, settled = false, pendingSends = 0, killRequested = false;
@@ -52,12 +52,19 @@ export function controlWorkerGroup(child, { configure, onSpawn = () => {}, onErr
     if (observing) return;
     observing = (async () => {
       try {
+        let probeDenied;
         while (true) {
-          if (now() >= deadline) throw new Error("Worker process group could not be proved stopped.");
+          if (now() >= deadline) throw probeDenied ?? new Error("Worker process group could not be proved stopped.");
           let absent = false;
+          probeDenied = undefined;
           if (child.pid) {
             try { probe(child.pid); }
-            catch (error) { if (error.code === "ESRCH") absent = true; else throw error; }
+            catch (error) {
+              if (error.code === "ESRCH") absent = true;
+              // Darwin can find a departing group with no signalable members.
+              else if (platform === "darwin" && error.code === "EPERM") probeDenied = error;
+              else throw error;
+            }
           } else if (pipeClosed) absent = true;
           if (absent && pipeClosed && pendingSends === 0) {
             if (uncertain || !draining) throw uncertain ?? new Error("Worker wrapper exited without a drain witness.");
