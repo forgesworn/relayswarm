@@ -666,7 +666,13 @@ jobs:
             done
             report="$output/chrome-cadence-report.json"
             node test/support/adaptive-chrome-cadence-comparison.mjs --artifact-dir "$output" > "$report" || failed=1
-            jq '{comparable, strictPlayback, issues}' "$report"
+            jq '{
+              comparable, cadenceContrast, dropOutcome, strictPlayback, strictPlaybackBySetting, dropsBySetting, issues,
+              armIssues: [.runs[] | select(.issues | length > 0) | {id, issues}],
+              unmatchedPairs: [.pairs[] | select(.comparable == false) |
+                {packager, repeat, comparablePublication, comparableLag, measuredOrigin,
+                 viewers: [.viewers[] | {role, sameMedia, sameDecoder, lag}]}]
+            }' "$report"
           fi
           if [[ "$RUN_SUSTAINED_DELIVERY" == true ]]; then
             fixture="$output/sustained-adaptive-fixture.json"

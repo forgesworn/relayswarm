@@ -51,6 +51,7 @@ function viewer(role, start, cutoff, setting, drops) {
     warmAheadEnabled: false, steadyPeerWindow: false, verifiedPeerBytes: 0, uploadedBytes: 0, pageErrors: [],
     startEpochMs, firstFrameEpochMs: start + 200, firstFrameMs: 160, timeTo4kMs: 2200,
     captureEpochMs: cutoff + 30, targetLatencyMs: 8000, visibleThroughout: true, visibility: { atClick: visibility, atCapture: visibility },
+    liveLagSamples: Array.from({ length: 300 }, (_, index) => ({ atEpochMs: start + 200 + 1000 * index, latencyMs: 8200 })),
     fourKWindow: { horizonMs: 300_000, coveredMs: 300_000, fourKMs: 297_500 },
     stalls: 0, stalledMs: 0, droppedFrames: drops, fatalErrors: 0, totalVideoFrames: 299_980, presentedFrames: 299_980 - drops,
     observationQuality: { lastFrameEpochMs, lastDroppedFrames: drops, terminalDroppedFrames: drops, cutoffUncertainDrops: 0,
@@ -174,4 +175,28 @@ test("a terminal drop outside the last sampled callback stays separate from in-w
   assert.equal(scored.dropsBySetting.stock.terminal, 9);
   assert.equal(scored.verifiedDropReduction, false);
   assert.equal(scored.pairs[0].viewers[1].unthrottledMinusStockTailDropBounds, null);
+});
+
+test("requires measured lag parity in both roles while retaining strict and raw results", () => {
+  const input = campaign({ drops: 2 });
+  const { viewers } = input.receipts["sapflow-unthrottled-1"].trials[0];
+  for (const sample of viewers[1].liveLagSamples) sample.latencyMs += 1000;
+  const boundary = summarizeAdaptiveChromeCadence(input);
+  assert.equal(boundary.comparable, true);
+  assert.equal(boundary.verifiedDropReduction, true);
+  assert.deepEqual(boundary.pairs[0].viewers[1].lag, { p50DifferenceMs: 1000, p95DifferenceMs: 1000 });
+
+  for (const sample of viewers[1].liveLagSamples.slice(-30)) sample.latencyMs++;
+  const mismatch = summarizeAdaptiveChromeCadence(input);
+  assert.equal(mismatch.pairs[0].comparableLag, false);
+  assert.deepEqual(mismatch.pairs[0].viewers[1].lag, { p50DifferenceMs: 1000, p95DifferenceMs: 1001 });
+  assert.equal(mismatch.verifiedDropReduction, false);
+  assert.equal(mismatch.dropsBySetting.stock.inWindow, 8);
+  assert.deepEqual(mismatch.strictPlaybackBySetting, { stock: false, unthrottled: true });
+
+  viewers[0].liveLagSamples = [];
+  const missing = summarizeAdaptiveChromeCadence(input);
+  assert.equal(missing.pairs[0].viewers[0].lag, null);
+  assert.equal(missing.comparable, false);
+  assert.equal(missing.verifiedDropReduction, false);
 });

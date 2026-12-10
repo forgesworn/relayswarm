@@ -6,7 +6,7 @@ export const SUSTAINED_LIVE_ENGINES = ["origin", "relayswarm"];
 export const SUSTAINED_LIVE_MAX_REPEATS = 2;
 export const SUSTAINED_LIVE_WINDOW_MS = 300_000;
 const ROLES = ["donor", "audience"];
-const LAG_TOLERANCE_MS = 1000;
+export const LAG_TOLERANCE_MS = 1000;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
 export function readPeerEgress(row) {

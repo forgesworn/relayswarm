@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { readLivePlaybackArm, sameLivePublication } from "../live-audience-delay-report.mjs";
-import { readPeerEgress, SUSTAINED_LIVE_WINDOW_MS } from "../live-engine-comparison-report.mjs";
+import { LAG_TOLERANCE_MS, readPeerEgress, SUSTAINED_LIVE_WINDOW_MS } from "../live-engine-comparison-report.mjs";
 import { compareMatchedMedia } from "../playback-qualification-media.mjs";
 import { cadenceFeature, liveDisabledFeatures, playwrightDisabledFeatures } from "./chrome-video-cadence.mjs";
 import { fixtureCatalogue, readAppendedMedia } from "./software-decoder-thread-comparison.mjs";
@@ -203,15 +203,17 @@ function comparePair(stock, unthrottled, objects) {
     const a = stock.viewers.find(viewer => viewer.role === role), b = unthrottled.viewers.find(viewer => viewer.role === role);
     const commonUhd = a?.exposure?.appended.filter(([id, ranges]) => objects[id][0] === 1 &&
       b?.exposure?.appended.some(([other, intervals]) => id === other && same(ranges, intervals))).length ?? 0;
+    const lag = a?.lag && b?.lag ? { p50DifferenceMs: b.lag.p50Ms - a.lag.p50Ms, p95DifferenceMs: b.lag.p95Ms - a.lag.p95Ms } : null;
     return { role, commonUhd, sameMedia: commonUhd > 0 && same(a.exposure, b.exposure),
-      sameDecoder: Boolean(a?.decoder && same(a.decoder, b?.decoder)), cadenceContrast: expectedCadence(a?.native, b?.native),
+      sameDecoder: Boolean(a?.decoder && same(a.decoder, b?.decoder)), lag, cadenceContrast: expectedCadence(a?.native, b?.native),
       stockDrops: a?.frames.inWindow ?? null, unthrottledDrops: b?.frames.inWindow ?? null,
       stockCutoffUncertainDrops: a?.frames.cutoffUncertain ?? null, unthrottledCutoffUncertainDrops: b?.frames.cutoffUncertain ?? null,
       stockTail: a?.frames.tail ?? null, unthrottledTail: b?.frames.tail ?? null };
   });
-  const comparable = !stock.issues.length && !unthrottled.issues.length && comparablePublication && measuredOrigin === true &&
+  const comparableLag = viewers.every(({ lag }) => lag && Object.values(lag).every(delta => Math.abs(delta) <= LAG_TOLERANCE_MS));
+  const comparable = !stock.issues.length && !unthrottled.issues.length && comparablePublication && comparableLag && measuredOrigin === true &&
     viewers.every(viewer => viewer.sameMedia && viewer.sameDecoder);
-  return { stock: stock.id, unthrottled: unthrottled.id, comparable, comparablePublication, measuredOrigin: measuredOrigin === true,
+  return { stock: stock.id, unthrottled: unthrottled.id, comparable, comparablePublication, comparableLag, measuredOrigin: measuredOrigin === true,
     roomOriginBodyDeltaBytes: stock.arm && unthrottled.arm ? unthrottled.arm.roomHttp.originBodyBytes - stock.arm.roomHttp.originBodyBytes : null,
     matchedOriginBodyDeltaBytes: matched?.matchedDeltaBytes ?? null, viewers };
 }
