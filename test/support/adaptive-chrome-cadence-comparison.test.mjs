@@ -262,17 +262,23 @@ test("display results require both seats to witness the assigned stock Chrome mo
 
 test("validates Chrome's built-in Linux headless arguments before comparing the remaining command line", () => {
   const argv = ["chrome", playwrightDisableFeaturesSwitch, liveDisableFeaturesSwitch("stock"),
-    "--enable-automation", "--user-data-dir=/tmp/pw-profile", "--window-size=1360,1550"];
+    "--enable-automation", "--enable-unsafe-swiftshader", "--user-data-dir=/tmp/pw-profile", "--window-size=1360,1550"];
   const headed = inspectLiveCadenceLaunch(argv, "stock", "headed");
   const headlessArgv = [...argv, "--headless", "--noerrdialogs", "--ozone-platform=headless",
-    "--ozone-override-screen-size=800,600", "--disable-gpu"];
+    "--ozone-override-screen-size=800,600", "--use-gl=angle", "--use-angle=swiftshader-webgl"];
   const headless = inspectLiveCadenceLaunch(headlessArgv, "stock", "headless");
   assert.equal(headed.status, "verified");
   assert.equal(headless.status, "verified");
   assert.equal(headless.otherArgsSha256, headed.otherArgsSha256);
   assert.equal(inspectLiveCadenceLaunch(headlessArgv.slice(0, -1), "stock", "headless").status, "mismatch");
-  assert.equal(inspectLiveCadenceLaunch([...headlessArgv, "--disable-gpu"], "stock", "headless").status, "mismatch");
-  assert.equal(inspectLiveCadenceLaunch([...argv, "--ozone-platform=x11"], "stock", "headed").status, "mismatch");
+  const wrongGpu = inspectLiveCadenceLaunch([...headlessArgv.slice(0, -2), "--disable-gpu"], "stock", "headless");
+  assert.equal(wrongGpu.status, "mismatch");
+  assert.equal(wrongGpu.displayArgs, null);
+  assert.ok(wrongGpu.observedDisplayArgs.includes("--disable-gpu"));
+  const wrongHeaded = inspectLiveCadenceLaunch([...argv, "--ozone-platform=x11", "--use-gl=/private/local-file"], "stock", "headed");
+  assert.equal(wrongHeaded.status, "mismatch");
+  assert.deepEqual(wrongHeaded.observedDisplayArgs, ["--ozone-platform=x11", "--use-gl=<unrecognised>"]);
+  assert.equal(JSON.stringify(wrongHeaded).includes("/private/local-file"), false);
   assert.notEqual(inspectLiveCadenceLaunch([...headlessArgv, "--window-size=1200,1200"], "stock", "headless").otherArgsSha256,
     headed.otherArgsSha256);
 });

@@ -328,7 +328,8 @@ full window. Native compositor timing covers the final 15 seconds.
 
 The workflow retains `chrome-display-preflight.json`, the
 `chrome-cadence-*.json` room receipts and the `chrome-cadence-report.json`
-summary. For a local trial, use the workflow's
+summary. Use `sapflow_uhd_frozen_cadence=display-preflight` to run just the
+Linux launch checks and retain their receipt. For a local trial, use the workflow's
 five-minute `test/playback-qualification-browser.mjs` command with
 `--adaptive-chrome-cadence stock` and `--adaptive-chrome-display headless` or
 `--adaptive-chrome-display headed`. The local test requires Linux network

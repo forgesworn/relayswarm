@@ -15,11 +15,14 @@ const headlessAuxiliaryArgs = [
   "--hide-scrollbars", "--mute-audio",
   "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ];
-// Chrome adds the Linux platform defaults after Playwright launches the process.
+// With Playwright's --enable-unsafe-swiftshader, Linux Chrome 159 headless
+// selects SwiftShader through ANGLE as part of the platform setup.
 export const linuxHeadlessDisplayArgs = Object.freeze([
-  "--disable-gpu", "--headless", "--noerrdialogs", "--ozone-override-screen-size=800,600", "--ozone-platform=headless",
+  "--headless", "--noerrdialogs", "--ozone-override-screen-size=800,600", "--ozone-platform=headless",
+  "--use-angle=swiftshader-webgl", "--use-gl=angle",
 ]);
-const displaySwitch = /^--?(?:disable-gpu|headless|noerrdialogs|ozone-override-screen-size|ozone-platform)(?:=|$)/u;
+const displaySwitch = /^--?(disable-gpu|headless|noerrdialogs|ozone-override-screen-size|ozone-platform|screen-info|use-angle|use-gl)(?:=|$)/u;
+const safeDisplayArgs = new Set([...linuxHeadlessDisplayArgs, "--disable-gpu", "--ozone-platform=x11"]);
 
 export function liveCadenceDisplayLaunchOptions(args, displayMode) {
   if (displayMode === undefined) return { headless: true, args };
@@ -62,6 +65,12 @@ export function inspectLiveCadenceLaunch(argv, cadence, displayMode) {
     .map(arg => arg.startsWith("--user-data-dir=") ? "--user-data-dir=<temporary>" : arg);
   return { cadence, ...display, status: verified ? "verified" : "mismatch", automationEnabled, temporaryProfileArgs,
     ...(displayMode !== undefined && { displayArgs: displayMatches ? displayArgs : null }),
+    ...(displayMode !== undefined && !displayMatches && {
+      // Keep the diagnostic on failed preflights. Unexpected values could
+      // contain a path, so project only exact public tokens or switch names.
+      observedDisplayArgs: displayArgs.slice(0, 16).map(arg => safeDisplayArgs.has(arg) ? arg : `--${displaySwitch.exec(arg)[1]}=<unrecognised>`),
+      omittedDisplayArgs: Math.max(0, displayArgs.length - 16),
+    }),
     disableFeatureSwitchCount: disabled.length,
     shadowedDisabledFeatures: shadowedMatches ? playwrightDisabledFeatures : null,
     disabledFeatures: effectiveMatches ? expectedLast.slice(disableFeaturePrefix.length).split(",") : null,

@@ -27,6 +27,7 @@ on:
       - test/support/playback-http-body.mjs
       - test/support/playback-native-media-trace.mjs
       - test/support/chrome-video-cadence.mjs
+      - test/support/chrome-display-preflight.mjs
       - test/support/adaptive-chrome-cadence-comparison*.mjs
       - test/support/software-decoder-thread-comparison*.mjs
       - test/support/adaptive-startup-probe-comparison.mjs
@@ -89,10 +90,10 @@ on:
         type: boolean
         default: false
       sapflow_uhd_frozen_cadence:
-        description: Compare Chrome cadence (true or live), trace UHD drops (burst), or compare display modes (display) with both packagers
+        description: Compare Chrome cadence, trace drops, compare display modes or check just the display launch controls
         type: choice
         default: 'false'
-        options: ['false', 'true', live, burst, display]
+        options: ['false', 'true', live, burst, display, display-preflight]
       sapflow_adaptive_start:
         description: Check adaptive startup and early quality choice with both packagers
         type: boolean
@@ -145,7 +146,7 @@ permissions:
 
 jobs:
   compare:
-    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !contains(fromJSON('["true","live","burst","display"]'), inputs.sapflow_uhd_frozen_cadence) && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery && !inputs.sapflow_adaptive_probe && !inputs.sapflow_adaptive_peer_window && !inputs.sapflow_adaptive_frame_drops && !inputs.sapflow_decoder_threads && !inputs.sapflow_startup_probe && !inputs.sapflow_adaptive_peer_repair && !inputs.sapflow_sustained_adaptive && !contains(fromJSON('["true","adaptive"]'), inputs.sapflow_broadcast) }}
+    if: ${{ !inputs.sapflow && !inputs.sapflow_delay && !inputs.sapflow_startup && !inputs.sapflow_reference && !inputs.sapflow_sustained && !inputs.sapflow_worker && !inputs.sapflow_browser_processes && !inputs.sapflow_uhd_probe && !inputs.sapflow_uhd_start_boundary && !inputs.sapflow_uhd_native_trace && !inputs.sapflow_uhd_browser_processes && !inputs.sapflow_uhd_audience_standby && !inputs.sapflow_uhd_frozen_mse && !contains(fromJSON('["true","live","burst","display","display-preflight"]'), inputs.sapflow_uhd_frozen_cadence) && !inputs.sapflow_adaptive_start && !inputs.sapflow_adaptive_delay && !inputs.sapflow_adaptive_delivery && !inputs.sapflow_adaptive_probe && !inputs.sapflow_adaptive_peer_window && !inputs.sapflow_adaptive_frame_drops && !inputs.sapflow_decoder_threads && !inputs.sapflow_startup_probe && !inputs.sapflow_adaptive_peer_repair && !inputs.sapflow_sustained_adaptive && !contains(fromJSON('["true","adaptive"]'), inputs.sapflow_broadcast) }}
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -163,6 +164,37 @@ jobs:
       - run: node --test test/playback-native-media-trace.test.mjs test/support/adaptive-chrome-cadence-comparison.test.mjs
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs test/sapflow-broadcast-pipeline.test.mjs
       - run: node --test test/prepare-live-boundary-packagers.test.mjs
+
+  display-preflight:
+    if: ${{ inputs.sapflow_uhd_frozen_cadence == 'display-preflight' }}
+    name: Verify Chrome display launch controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chrome
+      - name: Verify the headed and headless arguments
+        run: |
+          if ! command -v xvfb-run >/dev/null || ! command -v xauth >/dev/null; then
+            sudo -n apt-get update -qq
+            sudo -n apt-get install -y --no-install-recommends xvfb xauth
+          fi
+          mkdir -p artifacts/sapflow-playback
+          node test/support/chrome-display-preflight.mjs /opt/google/chrome/chrome artifacts/sapflow-playback/chrome-display-preflight.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: chrome-display-preflight
+          path: artifacts/sapflow-playback/chrome-display-preflight.json
+          if-no-files-found: warn
+          retention-days: 14
 
   sapflow:
     if: ${{ inputs.sapflow || inputs.sapflow_delay || inputs.sapflow_startup || inputs.sapflow_reference || inputs.sapflow_sustained || inputs.sapflow_worker || inputs.sapflow_browser_processes || inputs.sapflow_uhd_probe || inputs.sapflow_uhd_start_boundary || inputs.sapflow_uhd_native_trace || inputs.sapflow_uhd_browser_processes || inputs.sapflow_uhd_audience_standby || inputs.sapflow_uhd_frozen_mse || contains(fromJSON('["true","live","burst","display"]'), inputs.sapflow_uhd_frozen_cadence) || inputs.sapflow_adaptive_start || inputs.sapflow_adaptive_delay || inputs.sapflow_adaptive_delivery || inputs.sapflow_adaptive_probe || inputs.sapflow_adaptive_peer_window || inputs.sapflow_adaptive_frame_drops || inputs.sapflow_decoder_threads || inputs.sapflow_startup_probe || inputs.sapflow_adaptive_peer_repair || inputs.sapflow_sustained_adaptive || contains(fromJSON('["true","adaptive"]'), inputs.sapflow_broadcast) }}
@@ -668,32 +700,7 @@ jobs:
               sudo -n apt-get update -qq
               sudo -n apt-get install -y --no-install-recommends xvfb xauth
             fi
-            node --input-type=module <<'NODE'
-          import assert from "node:assert/strict";
-          import { writeFile } from "node:fs/promises";
-          import { liveDisableFeaturesSwitch, observeLiveCadenceLaunch } from "./test/support/chrome-video-cadence.mjs";
-          import { launchPeerEgressRoom } from "./test/support/peer-egress-browser-room.mjs";
-
-          const witnesses = [];
-          for (const displayMode of ["headless", "headed"]) {
-            const signal = AbortSignal.timeout(60_000);
-            const room = await launchPeerEgressRoom({ executablePath: "/opt/google/chrome/chrome", displayMode,
-              signal, loopbackUrls: [], witnessBrowserBinary: true,
-              browserArgs: [liveDisableFeaturesSwitch("stock"), "--enable-automation"] });
-            try {
-              witnesses.push(...await Promise.all(Object.entries(room.browsers).map(async ([role, browser]) => ({
-                role, browserVersion: room.browserVersions[role], chromeSha256: room.browserSha256[role],
-                ...await observeLiveCadenceLaunch(browser, "stock", displayMode),
-              }))));
-            } finally {
-              assert.equal((await room.close()).ok, true, `Chrome ${displayMode} preflight cleanup failed.`);
-            }
-          }
-          await writeFile("artifacts/sapflow-playback/chrome-display-preflight.json", JSON.stringify(witnesses, null, 2) + "\n");
-          for (const witness of witnesses) assert.equal(witness.status, "verified", `Chrome ${witness.displayMode} launch witness did not match.`);
-          assert.equal(new Set(witnesses.map(witness => witness.chromeSha256)).size, 1, "Chrome builds differed across display modes.");
-          assert.equal(new Set(witnesses.map(witness => witness.otherArgsSha256)).size, 1, "Chrome arguments differed across display modes.");
-          NODE
+            node test/support/chrome-display-preflight.mjs /opt/google/chrome/chrome "$output/chrome-display-preflight.json"
           fi
           scratch=$(mktemp -d "$RUNNER_TEMP/relayswarm-sustained-adaptive.XXXXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
