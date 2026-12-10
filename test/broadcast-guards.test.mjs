@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fsPromises from "node:fs/promises";
 import { mkdtemp, realpath, mkdir, writeFile, readFile, readdir, rm, chmod, symlink, stat, rename } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { startBroadcastPipeline, broadcastEncoderArgs, broadcastForwardArgs } from "../src/broadcast-pipeline.mjs";
+import { startDemoServer } from "../demo/server.mjs";
 
 const script = fileURLToPath(new URL("../scripts/broadcast.mjs", import.meta.url));
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -104,13 +107,13 @@ test("one incomplete rendition preserves both old aliases until a complete gener
   const value = await pipeline(t, directory);
   await until(() => value.metrics().hls.state === "failed");
   const run = await currentRun(directory);
-  await writeFile(join(directory, run, "low", "index.m3u8"), rawAt(21));
-  await writeFile(join(directory, run, "low", segmentName(21)), "next fixture segment");
+  await writeFile(join(directory, run, ".encoder", "low", "index.m3u8"), rawAt(21));
+  await writeFile(join(directory, run, ".encoder", "low", segmentName(21)), "next fixture segment");
   await pause(80); // Four polling periods must leave both old aliases intact.
   assert.deepEqual(await Promise.all(["low", "high"].map((level) => readFile(join(directory, level, "index.m3u8"), "utf8"))), before);
   assert.equal(value.metrics().publications, 0);
-  await writeFile(join(directory, run, "high", "index.m3u8"), rawAt(21));
-  await writeFile(join(directory, run, "high", segmentName(21)), "next fixture segment");
+  await writeFile(join(directory, run, ".encoder", "high", "index.m3u8"), rawAt(21));
+  await writeFile(join(directory, run, ".encoder", "high", segmentName(21)), "next fixture segment");
   await until(() => value.metrics().publications === 2);
   await value.ready({ timeoutMs: 100 });
   for (const level of ["low", "high"]) {
@@ -122,9 +125,10 @@ test("one incomplete rendition preserves both old aliases until a complete gener
 
 // As the encoder does: complete the playlist under a temporary name, then rename it.
 async function encoderPlaylist(directory, run, level, sequence) {
-  await writeFile(join(directory, run, level, segmentName(sequence)), "next fixture segment");
-  await writeFile(join(directory, run, level, "index.m3u8.tmp"), rawAt(sequence));
-  await rename(join(directory, run, level, "index.m3u8.tmp"), join(directory, run, level, "index.m3u8"));
+  const stage = join(directory, run, ".encoder", level);
+  await writeFile(join(stage, segmentName(sequence)), "next fixture segment");
+  await writeFile(join(stage, "index.m3u8.tmp"), rawAt(sequence));
+  await rename(join(stage, "index.m3u8.tmp"), join(stage, "index.m3u8"));
 }
 
 test("broadcast discovery freshness requires both published renditions to advance", { timeout: 5000 }, async (t) => {
@@ -146,16 +150,57 @@ test("broadcast discovery freshness requires both published renditions to advanc
   assert.equal(value.hasFreshPublication(), false);
   await encoderPlaylist(directory, run, "low", 22);
   await until(() => value.metrics().publications === 3);
-  const highPlaylist = join(directory, run, "high", "index.m3u8");
+  const highPlaylist = join(directory, run, ".encoder", "high", "index.m3u8");
   await writeFile(highPlaylist + ".tmp", rawAt(21).replace("#EXTINF:2,", "#EXTINF:2,same segment"));
   await rename(highPlaylist + ".tmp", highPlaylist);
   await until(() => value.metrics().publications === 4);
   assert.equal(value.hasFreshPublication(), false);
 
+  nowMs += 100;
   await encoderPlaylist(directory, run, "high", 22);
   await until(() => value.hasFreshPublication());
+  nowMs = 24_000;
+  assert.equal(value.hasFreshPublication(), false, "the earlier low advance sets the freshness deadline");
   await value.close();
   assert.equal(value.hasFreshPublication(), false);
+});
+
+test("the published copy outlives FFmpeg staging deletion and expires on public rotation", { timeout: 10000 }, async (t) => {
+  const monotonicNow = performance.now.bind(performance), wallNow = Date.now;
+  let elapsedMs = 0, wallOffset = 0;
+  t.mock.method(performance, "now", () => monotonicNow() + elapsedMs);
+  t.mock.method(Date, "now", () => wallNow() + wallOffset);
+  const directory = await fixture(t);
+  const value = await pipeline(t, directory);
+  await until(() => value.metrics().hls.state === "failed");
+  const run = await currentRun(directory), levels = ["low", "high"];
+  for (const level of levels) await encoderPlaylist(directory, run, level, 21);
+  await until(() => value.metrics().publications === 2);
+  await value.ready({ timeoutMs: 1500 });
+  const demo = await startDemoServer({ mediaDir: directory, manifest: "master.m3u8" });
+  cleanups.get(t).push(() => demo.close());
+  const before = await Promise.all(levels.map((level) => readFile(join(directory, level, "index.m3u8"), "utf8")));
+  for (const level of levels) await (await fetch(`${demo.base}/media/${level}/index.m3u8`)).arrayBuffer();
+  const old = join(directory, run, "low", segmentName(21)), stage = join(directory, run, ".encoder", "low");
+  await rm(join(stage, segmentName(21)));
+  await encoderPlaylist(directory, run, "low", 22);
+  const high = join(directory, run, ".encoder", "high");
+  await writeFile(join(high, "index.m3u8.tmp"), rawAt(22));
+  await rename(join(high, "index.m3u8.tmp"), join(high, "index.m3u8"));
+  await until(() => value.metrics().hls.state === "publication-error");
+  assert.deepEqual(await Promise.all(levels.map((level) => readFile(join(directory, level, "index.m3u8"), "utf8"))), before);
+  await writeFile(join(high, segmentName(22)), "next fixture segment");
+  await until(() => value.metrics().publications === 4);
+  for (const level of levels) await (await fetch(`${demo.base}/media/${level}/index.m3u8`)).arrayBuffer();
+  const url = `${demo.base}/media/${run}/low/${segmentName(21)}`;
+  const retired = await fetch(url, { headers: { range: "bytes=0-3" } });
+  assert.equal(retired.status, 206);
+  assert.equal(await retired.text(), "next");
+  assert.equal(await readFile(old, "utf8"), "next fixture segment");
+  elapsedMs = 4_500; // The previous two-second playlist plus its two-second segment.
+  wallOffset = 31_000; // Run the existing reaper on its next publication tick.
+  await until(async () => !(await exists(old)));
+  assert.equal((await fetch(url)).status, 404);
 });
 
 test("an encoder playlist rename publishes without waiting for the fallback interval", { timeout: 5000 }, async (t) => {
@@ -171,7 +216,7 @@ test("an encoder playlist rename publishes without waiting for the fallback inte
   for (const level of ["low", "high"]) assert.ok((await readFile(join(directory, level, "index.m3u8"), "utf8")).includes(`../${run}/${level}/${segmentName(21)}`));
 });
 
-test("only playlist events wake publication, the interval still publishes when watching fails, and watches close", { timeout: 5000 }, async (t) => {
+test("only playlist events wake publication, the interval still publishes when watching fails, and watches close", { timeout: 10000 }, async (t) => {
   const watches = [];
   const watchDirectory = (path, options, listener) => {
     const watcher = Object.assign(new EventEmitter(), { path, options, listener, closed: false, close() { this.closed = true; } });
@@ -181,7 +226,7 @@ test("only playlist events wake publication, the interval still publishes when w
   const value = await pipeline(t, directory, { publicationIntervalMs: 5000, watchDirectory });
   await until(() => value.metrics().hls.state === "failed" && watches.length === 2);
   const run = await currentRun(directory);
-  assert.deepEqual(watches.map((watcher) => [watcher.path, watcher.options.persistent]), ["low", "high"].map((level) => [join(directory, run, level), false]));
+  assert.deepEqual(watches.map((watcher) => [watcher.path, watcher.options.persistent]), ["low", "high"].map((level) => [join(directory, run, ".encoder", level), false]));
   for (const level of ["low", "high"]) await encoderPlaylist(directory, run, level, 21);
   for (const watcher of watches) watcher.listener("rename", segmentName(21));
   await pause(100);
@@ -254,9 +299,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 const starts = args.flatMap((value, index) => value === '-start_number' ? [Number(args[index + 1])] : []);
-const targets = args.filter((value) => value.endsWith('/index.m3u8'));
 const mode = fs.readFileSync(${JSON.stringify(mode)}, 'utf8').trim();
-fs.appendFileSync(${JSON.stringify(attempts)}, JSON.stringify({ mode, starts }) + '\n');
+const targets = mode === 'idle' ? [] : args.filter((value) => value.endsWith('/index.m3u8'));
+const inputPath = new URL(args[args.indexOf('-i') + 1]).pathname;
+fs.appendFileSync(${JSON.stringify(attempts)}, JSON.stringify({ mode, starts, inputPath }) + '\n');
 if (mode === 'empty') process.exit(1);
 for (const [level, target] of targets.entries()) {
   const start = starts[level];
@@ -284,6 +330,241 @@ function playlistPosition(body) {
     discontinuity: Number(body.match(/^#EXT-X-DISCONTINUITY-SEQUENCE:(\d+)$/mu)?.[1]),
     segments: body.match(/^#EXTINF:/gmu)?.length ?? 0 };
 }
+
+test("stock broadcaster reopens a complete held publication while its encoder has no input", { timeout: 20000, skip: process.platform === "win32" }, async (t) => {
+  const directory = await fixture(t), state = join(directory, "state"), mediaDir = join(state, "media");
+  const encoder = await fixtureEncoder(directory);
+  const inputA = "rtsp://fixture-user:fixture-password-a@127.0.0.1:8554/live";
+  const inputB = "rtsp://fixture-user:fixture-password-b@127.0.0.1:8554/other-live";
+  function start(port = "0", input = inputA) { return cli(t, ["--state-dir", state, "--ffmpeg", encoder.executable, "--port", port, "--input", input]); }
+  async function getBase(running) {
+    let base;
+    await until(() => {
+      assert.equal(running.child.exitCode, null, "The broadcaster exited before opening the player");
+      base = running.stdout().match(/RelaySwarm broadcaster player: (\S+)/u)?.[1];
+      return base;
+    }, 3500);
+    return base;
+  }
+  async function stop(running) {
+    running.child.kill("SIGTERM");
+    const result = await boundedResult(running.result, 4000);
+    assert.deepEqual([result.code, result.signal], [0, null]);
+  }
+  async function get(base, path, headers) {
+    const response = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(1500) });
+    assert.equal(response.status, headers?.range ? 206 : 200, path);
+    return response;
+  }
+  async function playback(base) {
+    const { swarmId, streamEvent } = await (await get(base, "/session.json")).json();
+    const master = await (await get(base, "/media/master.m3u8")).text();
+    const renditions = await Promise.all(["low", "high"].map(async level => {
+      const path = `/media/${level}/index.m3u8`;
+      const playlist = await (await get(base, path)).text();
+      const asset = playlist.match(/^\.\.\/run-.*$/mu)[0];
+      const assetPath = new URL(asset, base + path).pathname;
+      const bytes = await (await get(base, assetPath)).text();
+      const response = await get(base, assetPath, { range: "bytes=0-6" });
+      assert.equal(response.headers.get("content-range"), `bytes 0-6/${Buffer.byteLength(bytes)}`);
+      assert.equal(await response.text(), bytes.slice(0, 7));
+      return { playlist, bytes };
+    }));
+    return { swarmId, streamId: streamEvent.id, master, renditions };
+  }
+
+  const initial = start(), base = await getBase(initial);
+  const original = await playback(base);
+  for (const { playlist, bytes } of original.renditions) assert.equal(bytes, `bounded position fixture ${playlistPosition(playlist).sequence}`);
+  const token = (await readFile(join(state, "operator-token"), "utf8")).trim();
+  const lastPublishedAt = new Date(Math.max(...await Promise.all(["low", "high"].map(async level =>
+    (await stat(join(mediaDir, level, "index.m3u8"))).mtimeMs)))).toISOString();
+  await stop(initial);
+  await writeFile(encoder.mode, "empty");
+
+  const restarted = start(new URL(base).port);
+  assert.equal(await getBase(restarted), base);
+  assert.deepEqual(await playback(base), original);
+  const status = async () => (await (await get(base, "/operator/status", { authorization: `Bearer ${token}` })).json()).broadcast;
+  const held = await status();
+  assert.equal(held.hls.state, "holding-publication");
+  assert.ok(["connecting", "retrying"].includes(held.hls.sourceState));
+  assert.equal(held.publications, 0);
+  assert.equal(held.lastPublishedAt, lastPublishedAt);
+
+  await writeFile(encoder.mode, "publish");
+  await until(async () => (await status()).hls.state === "publishing", 4000);
+  const resumed = await playback(base);
+  assert.equal(resumed.streamId, original.streamId);
+  for (const [index, { playlist }] of resumed.renditions.entries()) {
+    assert.ok(playlistPosition(playlist).sequence > playlistPosition(original.renditions[index].playlist).sequence);
+  }
+  await stop(restarted);
+
+  await writeFile(encoder.mode, "empty");
+  const port = new URL(base).port;
+  const beforeSwitch = (await encoder.attempts()).length;
+  const switched = start(port, inputB);
+  await until(async () => switched.stdout().includes("Broadcaster waiting page:") && (await encoder.attempts()).length >= beforeSwitch + 2, 5500);
+  const unavailable = await fetch(`${base}/session.json`, { signal: AbortSignal.timeout(1500) });
+  assert.equal(unavailable.status, 503, "a different offline input must not reopen the prior input's media");
+  assert.equal((await fetch(`${base}/media/master.m3u8`, { signal: AbortSignal.timeout(1500) })).status, 503);
+  assert.match(await readFile(join(mediaDir, ".broadcast-held-input"), "utf8"), /^1 [a-f0-9]{64}\n$/u);
+  await writeFile(encoder.mode, "publish");
+  assert.equal(await getBase(switched), base);
+  const switchedPublication = await playback(base);
+  assert.equal(switchedPublication.streamId, original.streamId);
+  assert.equal(switchedPublication.swarmId, original.swarmId);
+  for (const [index, { playlist, bytes }] of switchedPublication.renditions.entries()) {
+    assert.ok(playlistPosition(playlist).sequence > playlistPosition(resumed.renditions[index].playlist).sequence);
+    assert.equal(bytes, `bounded position fixture ${playlistPosition(playlist).sequence}`);
+  }
+  await stop(switched);
+
+  await writeFile(encoder.mode, "empty");
+  const switchedRestart = start(port, inputB);
+  assert.equal(await getBase(switchedRestart), base);
+  assert.deepEqual(await playback(base), switchedPublication);
+  await stop(switchedRestart);
+
+  // A crash before establishing publisher state must not relabel an old window
+  // as a new stream during an outage. The test temporarily sets that state aside.
+  const publisherFile = join(state, "publisher.json");
+  await rename(publisherFile, join(state, "previous-publisher.json"));
+  await writeFile(encoder.mode, "empty");
+  const attemptCount = (await encoder.attempts()).length;
+  const noIdentity = start(port, inputB);
+  await until(async () => noIdentity.stdout().includes("Broadcaster waiting page:") && (await encoder.attempts()).length >= attemptCount + 2, 5500);
+  const missingIdentity = await fetch(`${base}/session.json`, { signal: AbortSignal.timeout(1500) });
+  assert.equal(missingIdentity.status, 503);
+  assert.deepEqual(await missingIdentity.json(), { error: "Broadcast not ready." });
+  assert.equal(await exists(publisherFile), false);
+  await stop(noIdentity);
+});
+
+test("stock held readiness requires an exact publication binding and safe local assets", { timeout: 10000, skip: process.platform === "win32" }, async (t) => {
+  const directory = await fixture(t), mediaDir = join(directory, "media"), encoder = await fixtureEncoder(directory);
+  const run = "run-1-000000000001";
+  await mkdir(mediaDir, { mode: 0o700 });
+  await publishedFixture(mediaDir, run);
+  const options = { ffmpeg: encoder.executable };
+  const startHeld = { timeoutMs: 350, allowHeldPublication: true };
+  const bindingPath = join(mediaDir, ".broadcast-held-input");
+  async function startWithoutOutput() {
+    await writeFile(encoder.mode, "idle");
+    const attemptsBeforeStart = (await encoder.attempts()).length;
+    const started = await pipeline(t, mediaDir, options);
+    await until(async () => (await encoder.attempts()).length > attemptsBeforeStart);
+    return started;
+  }
+  const first = await startWithoutOutput();
+  await assert.rejects(first.ready(startHeld), /startup deadline/u);
+  assert.equal(await exists(bindingPath), false, "an unknown legacy snapshot must not be bound to the requested input");
+  await first.close();
+
+  await writeFile(encoder.mode, "publish");
+  const input = new URL("rtsp://127.0.0.1:8554/live");
+  const starting = pipeline(t, mediaDir, { ...options, input });
+  input.pathname = "/changed-after-start";
+  const fresh = await starting;
+  await fresh.ready({ timeoutMs: 2500 });
+  assert.equal((await encoder.attempts()).at(-1).inputPath, "/live", "the worker uses the same source validated for the binding");
+  await until(() => exists(bindingPath));
+  assert.equal((await stat(bindingPath)).mode & 0o777, 0o600);
+  await fresh.close();
+  const recovered = await startWithoutOutput();
+  await assert.rejects(recovered.ready({ timeoutMs: 200 }), /startup deadline/u);
+  await recovered.ready({ ...startHeld, timeoutMs: 1200 });
+  assert.equal(recovered.metrics().hls.state, "holding-publication");
+  await recovered.close();
+
+  const failedEncoder = await pipeline(t, mediaDir);
+  await assert.rejects(failedEncoder.ready(startHeld), /output preparation failed/u);
+  await failedEncoder.close();
+
+  const highAlias = join(mediaDir, "high", "index.m3u8");
+  const highBody = await readFile(highAlias, "utf8");
+  const changedBody = highBody.replace("#EXTINF:2,", "#EXTINF:2.0,");
+  assert.notEqual(changedBody, highBody, "one alias changes while keeping the same complete generation and media paths");
+  await writeFile(highAlias, changedBody);
+  const partial = await startWithoutOutput();
+  await assert.rejects(partial.ready(startHeld), /startup deadline/u);
+  await partial.close();
+  await writeFile(highAlias, highBody);
+
+  const asset = join(mediaDir, "high", highBody.match(/^\.\.\/run-.*$/mu)[0]);
+  const outside = join(directory, "not-broadcast-media.ts");
+  await writeFile(outside, "unsafe candidate");
+  await rm(asset);
+  const missing = await startWithoutOutput();
+  await assert.rejects(missing.ready(startHeld), /startup deadline/u);
+  await missing.close();
+
+  await symlink(outside, asset);
+  const linked = await startWithoutOutput();
+  await assert.rejects(linked.ready(startHeld), /startup deadline/u);
+  await linked.close();
+});
+
+test("fresh readiness settles its hold binding before an immediate graceful restart", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+  const directory = await fixture(t), mediaDir = join(directory, "media"), encoder = await fixtureEncoder(directory);
+  await mkdir(mediaDir, { mode: 0o700 });
+  await publishedFixture(mediaDir, "run-1-000000000001");
+  const masterPath = join(mediaDir, "master.m3u8");
+  const options = { ffmpeg: encoder.executable };
+  const originalRead = fsPromises.readFile;
+  const masterRead = Promise.withResolvers(), resumeMasterRead = Promise.withResolvers();
+  let blockedMaster = false;
+  const mockedRead = t.mock.method(fsPromises, "readFile", async (path, ...args) => {
+    if (path === masterPath && !blockedMaster) {
+      blockedMaster = true;
+      masterRead.resolve();
+      await resumeMasterRead.promise;
+    }
+    return originalRead(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const fresh = await pipeline(t, mediaDir, options);
+    await boundedResult(masterRead.promise, 2500);
+    assert.equal(fresh.metrics().publications, 2, "the publisher already replaced both aliases");
+    assert.equal(fresh.hasFreshPublication(), false, "the master has not yet completed");
+    const ready = fresh.ready({ timeoutMs: 2500 });
+    const earlyReady = await Promise.race([ready.then(() => true), pause(120).then(() => false)]);
+    const earlyClose = earlyReady ? fresh.close() : null;
+    resumeMasterRead.resolve();
+    await ready;
+    assert.equal(fresh.hasFreshPublication(), true);
+    await (earlyClose ?? fresh.close());
+    const hadBinding = await exists(join(mediaDir, ".broadcast-held-input"));
+    assert.equal(earlyReady, false, `ready returned before the publication settled (binding after close: ${hadBinding})`);
+    assert.equal(hadBinding, true);
+
+    await writeFile(encoder.mode, "idle");
+    const restarted = await pipeline(t, mediaDir, options);
+    await restarted.ready({ timeoutMs: 1500, allowHeldPublication: true });
+    assert.equal(restarted.metrics().hls.state, "holding-publication");
+    assert.equal(restarted.hasFreshPublication(), false);
+  } finally {
+    resumeMasterRead.resolve();
+    mockedRead.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a failed hold binding write does not prevent fresh readiness", { timeout: 6000, skip: process.platform === "win32" }, async (t) => {
+  const directory = await fixture(t), mediaDir = join(directory, "media"), encoder = await fixtureEncoder(directory);
+  await mkdir(mediaDir, { mode: 0o700 });
+  await publishedFixture(mediaDir, "run-1-000000000001");
+  const bindingPath = join(mediaDir, ".broadcast-held-input");
+  await mkdir(bindingPath);
+  const value = await pipeline(t, mediaDir, { ffmpeg: encoder.executable });
+  await value.ready({ timeoutMs: 2500 });
+  assert.equal(value.hasFreshPublication(), true);
+  assert.equal(value.metrics().hls.state, "publishing");
+  assert.equal(value.metrics().publications, 2);
+  assert.equal((await stat(bindingPath)).isDirectory(), true);
+});
 
 test("restarts continue visible sequence and discontinuity after several empty encoder attempts", { timeout: 12000, skip: process.platform === "win32" }, async (t) => {
   const directory = await fixture(t), mediaDir = join(directory, "media"), encoder = await fixtureEncoder(directory);
