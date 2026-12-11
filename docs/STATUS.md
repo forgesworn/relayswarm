@@ -18,6 +18,23 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Signed HLS with the published Swift SDK source (11 December 2026)
+
+RelaySwarm `09c6c50` passed 65 protocol checks and six signed-media
+interoperability cases per packager on macOS arm64 loopback. Chrome
+played the two-rendition fixture encoded from the same source. The
+standalone Swift client built from the published RelaySwarmKit `v0.6.0`
+source verified the complete 240p object in both the author and delegate
+cases. The native Sapflow `6fece55` object was 111,850 bytes and the stock
+FFmpeg 8.0.1 object was 109,730 bytes.
+
+Both arms delivered zero authenticated bytes for corruption, tampered
+commitments, pre-revocation and in-flight revocation. This replay covers
+wire version 3 and commitment schema 2. Public routes and physical
+devices have separate gates. Manifest SHA-256
+`3769796d35ad363658d1725edd656746cb16d234eda449429c6c246dba04cd8a`.
+[RelaySwarmKit v0.6.0](https://github.com/forgesworn/relayswarm-kit/releases/tag/v0.6.0)
+
 ## Native RTMP AVC buffer reuse (11 December 2026)
 
 Sapflow `d530f7d` reuses the received RTMP video buffer when the
