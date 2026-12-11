@@ -33,6 +33,7 @@ try {
     }, { once: true });
   });
   const held = new Set();
+  const replacementRequests = [];
   const bothHeld = Promise.withResolvers();
   const failed = [];
   await page.route(/\/media\/low\/(?:init\.mp4|segment-00000\.m4s)$/u, async route => {
@@ -42,6 +43,10 @@ try {
     await route.continue().catch(() => {});
   });
   page.on("requestfailed", request => failed.push(resourcePath(request)));
+  page.on("request", request => {
+    const path = resourcePath(request);
+    if (path.startsWith("/media/high/") && path.endsWith(".m4s")) replacementRequests.push(path);
+  });
   await page.goto(demo.base);
   await page.waitForFunction(() => window.relaySwarmDemo?.ready());
   await page.locator("#mode").selectOption("off");
@@ -64,18 +69,22 @@ try {
   assert.equal((await replacement.response())?.ok(), true, "The replacement media request was aborted.");
   await page.waitForFunction(() => {
     const { first, latest } = window.coldSwitch;
-    return first && latest?.height === 360 && latest.time >= first.time + 0.15;
+    return first && latest?.height === 360 && latest.time >= first.time + 0.15
+      && window.relaySwarmDemo.media.webkitAudioDecodedByteCount > 0;
   });
   const playback = await page.evaluate(() => ({
     first: window.coldSwitch.first,
-    fatalErrors: window.relaySwarmDemo.report().player.fatalErrors,
+    playback: window.relaySwarmDemo.report().player,
   }));
   assert.deepEqual(new Set(held), new Set([lowInit, lowMedia]));
   assert.ok(failed.includes(lowInit), "The old init request did not cancel.");
+  assert.equal(replacementRequests[0], highMedia, "The replacement skipped its startup segment.");
   assert.equal(playback.first.width, 640);
   assert.equal(playback.first.height, 360);
-  assert.equal(playback.fatalErrors, 0);
-  console.log("Cold fMP4 rendition switch rendered the replacement without aborting its media.");
+  assert.ok(playback.first.time < 0.2, `The replacement started at ${playback.first.time}s.`);
+  assert.equal(playback.playback.fatalErrors, 0);
+  assert.ok(!playback.playback.errorRecords.some(error => error.details === "bufferSeekOverHole"));
+  console.log("Cold fMP4 rendition switch rendered the replacement from its startup segment.");
 } finally {
   release.resolve();
   try { await browser?.close(); }
