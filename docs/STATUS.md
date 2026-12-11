@@ -134,6 +134,63 @@ Direct encrypted ingest, other browsers and physical devices remain
 open. Manifest SHA-256
 `42442449932a0863d65ae0c725b0a4ffc8cb37dded3dca5c8221a9d97555aa71`.
 
+## Encrypted 4K signed pieces and origin traffic (11 December 2026)
+
+The Chrome loopback fixture on `999b4d8` compared schema 2 whole-fragment
+commitments with schema 3 signed pieces. File-backed Sapflow `bdff065`
+and stock FFmpeg 8.0.1 packaged the same paced 2160p30 RTMP source. The
+republished playlist used two-second encrypted media objects over 6 MB.
+Each receive-only Start opened a 24-second measurement with an
+eight-second donor target, an eleven-second receiver target and the
+normal 1.25 MB/s donor upload limit. Warm-ahead, buffered mixed and
+the steady peer window were off in this fixture.
+
+The clean repeat had zero stalls, fatal media errors and receiver
+uploads in all four arms. Signed pieces reduced the receiver's
+observed HTTP media body bytes for the same requested sequence numbers
+by 3.17% on Sapflow and 3.04% on stock FFmpeg. Chrome accepted 8.45 MB
+and 21.23 MB of peer bytes respectively. Some peer-assisted Sapflow
+objects in that repeat fell outside the complete compositor observation
+for newly published fragments. The first attempt displayed four such
+Sapflow fragments and two stock fragments. Its Sapflow check tried to
+read a signed event after eviction from the live window, and its stock
+whole-fragment browser recorded one stall. The repeat retained the
+signed event the browser actually received.
+
+An HTTP range and a peer sometimes fetched the same bytes. On stock
+sequence 16 in the first attempt, the 6,439,456-byte fragment included
+2,408,448 accepted peer bytes. Chrome also received 6,324,768 bytes
+from origin. The combined bodies exceeded the fragment size by
+2,293,760 bytes. Those transfers used the ordinary positive-budget
+scheduler, which can give an idle peer pieces from an in-flight HTTP
+range. Peer contributions and origin savings therefore differ.
+
+The separate mechanism control raised the donor cap to 8 MB/s and
+delayed the receiver's HTTP media responses by 2.2 s. The stock
+signed-piece receiver started HTTP within 1 ms of the browser's traced
+cached race, verified and displayed five newly published peer fragments
+and recorded zero stalls. The Sapflow signed-piece arm and both
+whole-fragment arms stalled. The delay was only applied in the fixture.
+
+Two further comparison blocks set the existing exclusive-origin
+scheduler flag for ordinary positive-budget mixed transfers in a private
+browser bundle, then reversed the arm order. The unchanged Sapflow
+controls accepted 26.97 and 27.26 MB of peer bytes and displayed five
+newly published peer-assisted fragments in each block, with zero
+stalls. The stock controls accepted 2.87 and 26.10 MB. Both exclusive
+stock arms displayed peer-assisted 4K with no observed excess body
+bytes on the peer-assisted objects. For matching requested sequences,
+stock origin bytes fell 6.49% in the first block and rose 23.27% in the
+reverse block. Both exclusive Sapflow arms recorded one receiver stall.
+Their traces show one exclusive transfer start in the first block and
+zero in the reverse block. They leave the source of the stalls and the
+benefit of an exclusive Sapflow transfer unproved. The range change
+remains a test-bundle experiment.
+
+These Chrome measurements cover one rendition over macOS loopback.
+The peer contribution lead varied across runs. Manifest SHA-256
+`4e14fa33ed8afc6e31817049af8bbf8bf5cd0a9a0e11d866c1c1c1a9af6021fb`.
+
 ## Sapflow completed-segment storage pilot (11 December 2026)
 
 Standalone Sapflow `2efd436` stored a seven-segment window in one

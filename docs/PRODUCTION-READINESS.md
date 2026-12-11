@@ -45,6 +45,13 @@ sooner at 720p and 198 ms sooner at 4K than stock FFmpeg in these pairs.
 All four runs again had zero stalls and dropped frames.
 [File-backed packaging and restart results](STATUS.md#live-file-backed-sapflow-versus-stock-ffmpeg-11-december-2026)
 
+The encrypted 4K Chrome piece trial on `999b4d8` observed about 3%
+lower receiver HTTP body traffic for matching requested sequences with
+both packagers in one clean repeat at the normal donor cap. The peer
+contribution lead varied across runs. The exclusive HTTP range
+experiment failed the Sapflow playback quality gate in both orders.
+[Signed-piece comparison](STATUS.md#encrypted-4k-signed-pieces-and-origin-traffic-11-december-2026)
+
 The exact `74e1340` Apple archive passed the maintained Swift protocol
 and range-transfer checks on an iPhone 16 Simulator running iOS 18.3.1.
 Physical iPhone and published package installation remain open.
