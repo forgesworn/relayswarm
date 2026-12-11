@@ -3675,7 +3675,13 @@ retain the complete source and binary identities.
   median latency unmatched between the two CPU masks in each packager.
   The qdisc timing failure stopped the second block. Host cleanup and
   guest teardown verified. The linked +3-second watcher stopped before
-  playback because the headroom prerequisite failed.
+  playback because the headroom prerequisite failed. A sealed offline
+  continuation separates safe teardown, qdisc capture, matched media
+  and the strict playback verdict. It can admit collection of a reversed
+  block after the exact finish-only qdisc miss while leaving that
+  capture red and its matching unassessed. Five continuation checks and
+  three cutoff checks passed. The seal is
+  `4b9cf2ec79a15ffa12d9353826fde9ebec5a0c5c8b4305459e222129c963bf8b`.
 - **P03 wider HLS with stock FFmpeg fixtures.** Chrome 158 on macOS arm64
   loopback passed on exact candidate `74e1340`. Eight signed-context tests
   passed. The 240p/360p fMP4 receiver accepted verified peer fragments at
@@ -3754,9 +3760,19 @@ retain the complete source and binary identities.
   `3d29424d9055b6d935e1495aa45893ef3b866743017c76bc9b70351e626bd6b5`.
   A second direct launcher admits that exact owned lock during measurement
   and checks for other lane owners. It passed the real lock controls and
-  fourteen offline checks. The live retry began using the identical
-  workload. Its launcher seal is
-  `5eea7827f757a6862fd135d9ae67c9818c259f4b01815262ad9742e722535524`.
+  fourteen offline checks. All four 1080p arms published media and failed
+  the wall-clock alignment check. The 720p and 2160p inputs were prepared.
+  The retry stopped before either rendition ran. Cleanup verified under
+  terminal seal
+  `775895fd48f948e507a5275e1fa81887292940330e24237037a5567ad01c5ce0`.
+  A short host trace measured roughly 0.33 ms of realtime drift across
+  12 seconds. A third runner uses the same Darwin monotonic counter in the
+  sender and observer. It verifies eight clock replies before and after
+  each arm within the 3 ms bound, and checks the observed IDRs against
+  the sender's process lifetime. Fourteen Node checks and two Python
+  controls passed. An individual red rendition leaves other renditions
+  eligible. The monitored run has started under launcher seal
+  `3b878723b80054015a0b8b964c78a33d7477818eb7d777f12c4971d42a1fd4df`.
 - **Prepared fMP4 layout.** An offline inspection verified all eight
   sampled media bodies against the sealed V12 fixture catalogue. Each
   Sapflow two-second segment contained ten `moof`/`mdat` pairs. Each
@@ -3766,6 +3782,13 @@ retain the complete source and binary identities.
   The sample establishes a container difference. Its effect on
   playback remains unmeasured. The inspection seal is
   `00aa33908d09aadcc709a29ff689b6564bd866dac9fcd7649efec6ba116cae0a`.
+  A sealed offline control coalesces the Sapflow segments into one pair
+  per segment. It validates each encoded sample's payload, timing, flags
+  and interleave and pads each body to its original length. The fixture
+  admission check retains both playlists and rekeys the changed body
+  signatures. Five synthetic controls passed under seal
+  `1c964f01968e30eb333a656f6caf47abe1684856eae6888cdbb4fef6b2119335`.
+  The matched browser run remains open.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -3837,6 +3860,14 @@ retain the complete source and binary identities.
   before starting Android because the previous Swift and packager watchers
   had reported no-start outcomes. Its seal is
   `308402b432b90876c91f20a3b47835066149e9a166a355f62aa4ffee3145e404`.
+  The independent observer verified the second packager's cleanup and
+  released the Android adapter. Offline Gradle reached
+  `processReleaseResources` before failing to locate the staged AAPT2
+  executable. The direct SDK fallback produced DEX and stopped at the
+  output inventory because R8 also copied a Java 9 module descriptor
+  from the pinned Kotlin input. Both paths verified cleanup. The
+  combined terminal seal is
+  `66e4067998438e7bfe9c25dfaff65f4309b14342244a9949c094cd200de55a58`.
   Android APK build, JNI execution and physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
