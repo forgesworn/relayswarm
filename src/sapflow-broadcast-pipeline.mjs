@@ -228,9 +228,19 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
     if (needsValidation) {
       // A parked playlist fetch has its own deadline. Begin the asset budget after it completes.
       const attempt = reload ? publicationAttempt() : fetchSignal;
-      const masterBytes = await readSapflowFile(upstream, "index.m3u8", { signal: attempt, maxBytes: PLAYLIST_BYTES });
+      const readOptions = { signal: attempt, maxBytes: PLAYLIST_BYTES };
+      const masterBytes = playlist.attachedMaster ?? await readSapflowFile(upstream, "index.m3u8", readOptions);
       if (!masterBytes) { status = present ? "upstream-unavailable" : "waiting-for-media"; return; }
       const nextMaster = parseSapflowMaster(masterBytes.toString("utf8"));
+      // Older origins can switch publications between the media and master reads.
+      if (!playlist.attachedMaster && (master !== nextMaster || present?.prefix !== source.prefix ||
+          present?.segments.at(-1).map !== source.segments.at(-1).map)) {
+        const confirmed = await readSapflowPlaylist(upstream, readOptions);
+        if (!confirmed?.body.equals(playlist.body) ||
+            (confirmed.attachedMaster && !confirmed.attachedMaster.equals(masterBytes))) {
+          throw new Error("Sapflow media playlist changed during master validation.");
+        }
+      }
       const pinned = new Set([...(present?.files ?? []), ...next.files]);
       let snapshotBytes = 0;
       for (const name of next.files) {

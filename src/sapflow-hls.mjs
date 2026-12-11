@@ -6,6 +6,8 @@ const masterName = "index.m3u8";
 const mediaName = "stream.m3u8";
 const mediaPath = `/media/${mediaName}`;
 const wholeReloadHeader = "x-sapflow-whole-reload";
+const attachedMasterHeader = "x-sapflow-master";
+const maxAttachedMasterBytes = 4096;
 const objectTimeoutMs = 2000;
 const maxReloadTimeoutMs = 30_000;
 const sourcePath = /^\/live\/event-[a-z0-9-]{1,122}\/?$/u;
@@ -173,7 +175,21 @@ async function readSapflowObject(origin, name, { signal, maxBytes } = {}, { dest
     const chunks = [];
     for await (const bytes of checkedBody()) chunks.push(bytes);
     const body = Buffer.concat(chunks, length);
-    return playlist ? { body, canBlockWhole: response.headers[wholeReloadHeader] === "1" } : body;
+    if (!playlist) return body;
+    const encoded = response.headers[attachedMasterHeader];
+    let attachedMaster;
+    if (encoded !== undefined) {
+      if (typeof encoded !== "string" || encoded.length > Math.ceil(maxAttachedMasterBytes * 4 / 3) ||
+          !/^[A-Za-z0-9_-]+$/u.test(encoded)) {
+        throw new Error("Invalid attached Sapflow master playlist.");
+      }
+      attachedMaster = Buffer.from(encoded, "base64url");
+      if (!attachedMaster.length || attachedMaster.length > maxAttachedMasterBytes ||
+          attachedMaster.toString("base64url") !== encoded) {
+        throw new Error("Invalid attached Sapflow master playlist.");
+      }
+    }
+    return { body, canBlockWhole: response.headers[wholeReloadHeader] === "1", attachedMaster };
   } finally {
     if (!response.readableEnded) response.destroy();
   }

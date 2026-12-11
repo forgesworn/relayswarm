@@ -16,6 +16,8 @@ import { validateSapflowOrigin, parseSapflowMedia } from "../src/sapflow-hls.mjs
 const firstPrefix = "aaaaaaaaaaaa", secondPrefix = "bbbbbbbbbbbb";
 const sourcePath = "/live/event-pilot/";
 const master = '#EXTM3U\n#EXT-X-VERSION:10\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH=2600000,CODECS="avc1.4d401f,mp4a.40.2",RESOLUTION=1280x720\nstream.m3u8\n';
+const masterHeader = "x-sapflow-master";
+const encodeMaster = body => Buffer.from(body).toString("base64url");
 const media = (prefix, sequence, extra, { firstDiscontinuity = false } = {}) =>
   `#EXTM3U\n#EXT-X-VERSION:10\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${sequence}\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n` +
   `#EXT-X-MAP:URI="${prefix}_init.mp4"\n` + (firstDiscontinuity ? "#EXT-X-DISCONTINUITY\n" : "") +
@@ -31,13 +33,13 @@ async function until(predicate, message) {
   assert.fail(message);
 }
 
-async function startSapflowReloadFixture(t, { publicationIntervalMs = 80, publicationNow, heldAsset } = {}) {
+async function startSapflowReloadFixture(t, { publicationIntervalMs = 80, publicationNow, holdMaster = false, heldAsset } = {}) {
   const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-reload-"));
   const requests = [];
   const origin = createServer((request, response) => {
     const url = new URL(request.url, "http://127.0.0.1");
     const name = url.pathname.slice(sourcePath.length);
-    if (name === "stream.m3u8" || name === heldAsset) {
+    if (name === "stream.m3u8" || name === heldAsset || (holdMaster && name === "index.m3u8")) {
       requests.push({ name, query: url.searchParams, receivedAt: performance.now(), response, closed: once(response, "close") });
       return;
     }
@@ -64,11 +66,22 @@ async function startSapflowReloadFixture(t, { publicationIntervalMs = 80, public
   };
 }
 
-function answerSapflowReload(request, body, { capability = true, status = 200, headers = {} } = {}) {
+function answerSapflowReload(request, body, { capability = true, status = 200, headers = {}, masterBody = master } = {}) {
   const respondedAt = performance.now();
-  request.response.writeHead(status, { ...(capability ? { "x-sapflow-whole-reload": "1" } : {}), ...headers });
+  const advertised = capability && status === 200
+    ? { "x-sapflow-whole-reload": "1", [masterHeader]: encodeMaster(masterBody) } : {};
+  request.response.writeHead(status, { ...advertised, ...headers });
   request.response.end(body);
   return respondedAt;
+}
+
+async function answerSapflowMaster(fixture, index, body) {
+  const request = await fixture.requestAt(index);
+  assert.equal(request.name, "index.m3u8");
+  assert.deepEqual([...request.query], []);
+  const answeredAt = performance.now();
+  request.response.end(body);
+  return answeredAt;
 }
 
 function assertSapflowReload(request, prefix, msn) {
@@ -82,8 +95,11 @@ function assertSapflowReload(request, prefix, msn) {
 test("Sapflow keeps paced plain reloads for an origin without whole-reload support", async t => {
   const fixture = await startSapflowReloadFixture(t);
   const original = media(firstPrefix, 7, false);
-  let request = await fixture.requestAt(0);
-  for (let index = 1; index <= 2; index++) {
+  const initial = await fixture.requestAt(0);
+  assertSapflowReload(initial);
+  answerSapflowReload(initial, original, { capability: false });
+  let request = await fixture.requestAt(1);
+  for (let index = 2; index <= 3; index++) {
     assertSapflowReload(request);
     const answeredAt = answerSapflowReload(request, original, { capability: false });
     request = await fixture.requestAt(index);
@@ -193,13 +209,145 @@ test("Sapflow resets a stale whole-reload coordinate and preserves the local tim
   assert.equal(await readFile(join(fixture.mediaDir, `${firstPrefix}_seg100.mp4`), "utf8"), `${firstPrefix}_seg100.mp4`);
 });
 
+test("Sapflow publishes the exact inline master across bandwidth and presentation changes without a separate request", async t => {
+  const rawMaster = master.replaceAll("\n", "\r\n");
+  const advancedMaster = rawMaster.replace("2600000", "3200000").padEnd(4096, "\n");
+  const resetMaster = master.replace("1280x720", "1920x1080");
+  const fixture = await startSapflowReloadFixture(t, { holdMaster: true });
+  const initial = await fixture.requestAt(0);
+  assertSapflowReload(initial);
+  answerSapflowReload(initial, media(firstPrefix, 100, false), { masterBody: rawMaster });
+  const blocked = await fixture.requestAt(1);
+  assertSapflowReload(blocked, firstPrefix, 101);
+  const storedMaster = () => readFile(join(fixture.mediaDir, "master.m3u8"), "utf8");
+  assert.equal(await storedMaster(), rawMaster);
+
+  answerSapflowReload(blocked, media(firstPrefix, 100, true), { masterBody: advancedMaster });
+  const blockedAgain = await fixture.requestAt(2);
+  assertSapflowReload(blockedAgain, firstPrefix, 102);
+  assert.equal(await storedMaster(), advancedMaster);
+
+  answerSapflowReload(blockedAgain, undefined, { status: 409 });
+  const recovery = await fixture.requestAt(3);
+  assertSapflowReload(recovery);
+  answerSapflowReload(recovery, media(secondPrefix, 2, false, { firstDiscontinuity: true }), { masterBody: resetMaster });
+  assertSapflowReload(await fixture.requestAt(4), secondPrefix, 3);
+  const published = parseSapflowMedia((await fixture.playlist()).replace(/^# relayswarm-sapflow:[^\n]+\n/mu, ""));
+  assert.deepEqual([published.prefix, published.lastSequence, published.lastDiscontinuity], [secondPrefix, 102, 1]);
+  assert.equal(await storedMaster(), resetMaster);
+  assert.equal(await readFile(join(fixture.mediaDir, `${firstPrefix}_seg100.mp4`), "utf8"), `${firstPrefix}_seg100.mp4`);
+  assert.equal(fixture.pipeline.hasFreshPublication(), true);
+  assert.equal(fixture.pipeline.metrics().publications, 3);
+  assert.equal(fixture.requests.filter(request => request.name === "index.m3u8").length, 0);
+});
+
+test("Sapflow rejects a malformed inline master before fetching assets", async t => {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  // A final group with one byte has four unused bits. Flip one of those bits.
+  const partialGroup = encodeMaster(master + "\n".repeat((4 - master.length % 3) % 3));
+  const noncanonical = partialGroup.slice(0, -1) + alphabet[alphabet.indexOf(partialGroup.at(-1)) + 1];
+  const invalid = [
+    ["empty", ""],
+    ["padded", encodeMaster(master) + "="],
+    ["noncanonical trailing bits", noncanonical],
+    ["oversized", encodeMaster(master.padEnd(4097, "\n"))],
+    ["unparsable", encodeMaster("#EXTM3U\nsegment.mp4\n")],
+  ];
+  for (const [label, value] of invalid) {
+    await t.test(label, async t => {
+      let publicationTime = 1000;
+      const fixture = await startSapflowReloadFixture(t, { holdMaster: true, publicationNow: () => publicationTime });
+      const initial = await fixture.requestAt(0);
+      assertSapflowReload(initial);
+      answerSapflowReload(initial, media(firstPrefix, 7, false));
+      const blocked = await fixture.requestAt(1);
+      assertSapflowReload(blocked, firstPrefix, 8);
+      const previous = await fixture.playlist();
+      publicationTime += 12_000;
+
+      const answeredAt = answerSapflowReload(blocked, media(firstPrefix, 7, true), { headers: { [masterHeader]: value } });
+      const recovery = await fixture.requestAt(2);
+      assertSapflowReload(recovery);
+      assert.ok(recovery.receivedAt - answeredAt >= fixture.publicationIntervalMs - 2);
+      assert.equal(await fixture.playlist(), previous);
+      assert.equal(await readFile(join(fixture.mediaDir, "master.m3u8"), "utf8"), master);
+      await assert.rejects(stat(join(fixture.mediaDir, `${firstPrefix}_seg8.mp4`)), { code: "ENOENT" });
+      assert.equal(fixture.pipeline.hasFreshPublication(), false);
+      assert.equal(fixture.pipeline.metrics().publications, 1);
+    });
+  }
+});
+
+test("Sapflow without an inline master checks the original media bytes before switching masters", async t => {
+  const resetMaster = master.replace("1280x720", "1920x1080");
+  let publicationTime = 1000;
+  const fixture = await startSapflowReloadFixture(t, { holdMaster: true, publicationNow: () => publicationTime });
+  const legacy = { capability: false };
+  const originalMedia = media(firstPrefix, 100, false);
+  const initial = await fixture.requestAt(0);
+  assertSapflowReload(initial);
+  answerSapflowReload(initial, originalMedia, legacy);
+  await answerSapflowMaster(fixture, 1, master);
+  const initialRepeat = await fixture.requestAt(2);
+  assertSapflowReload(initialRepeat);
+  answerSapflowReload(initialRepeat, originalMedia, legacy);
+  await fixture.pipeline.ready({ timeoutMs: 2000 });
+  const previous = await fixture.playlist();
+  publicationTime += 12_000;
+
+  const oldPresentation = media(firstPrefix, 100, true);
+  const beforeSwitch = await fixture.requestAt(3);
+  assertSapflowReload(beforeSwitch);
+  answerSapflowReload(beforeSwitch, oldPresentation, legacy);
+  await answerSapflowMaster(fixture, 4, resetMaster);
+  const changedRepeat = await fixture.requestAt(5);
+  assertSapflowReload(changedRepeat);
+  const answeredAt = answerSapflowReload(changedRepeat, oldPresentation.replaceAll("\n", "\r\n"), legacy);
+  const recovery = await fixture.requestAt(6);
+  assertSapflowReload(recovery);
+  assert.ok(recovery.receivedAt - answeredAt >= fixture.publicationIntervalMs - 2);
+  assert.equal(await fixture.playlist(), previous);
+  assert.equal(await readFile(join(fixture.mediaDir, "master.m3u8"), "utf8"), master);
+  await assert.rejects(stat(join(fixture.mediaDir, `${firstPrefix}_seg101.mp4`)), { code: "ENOENT" });
+  assert.equal(fixture.pipeline.hasFreshPublication(), false);
+
+  const resetMedia = media(secondPrefix, 2, false, { firstDiscontinuity: true });
+  answerSapflowReload(recovery, resetMedia, legacy);
+  await answerSapflowMaster(fixture, 7, master);
+  const matchingRepeat = await fixture.requestAt(8);
+  assertSapflowReload(matchingRepeat);
+  answerSapflowReload(matchingRepeat, resetMedia, legacy);
+  await fixture.pipeline.ready({ timeoutMs: 2000 });
+  const published = parseSapflowMedia((await fixture.playlist()).replace(/^# relayswarm-sapflow:[^\n]+\n/mu, ""));
+  assert.deepEqual([published.prefix, published.lastSequence, published.lastDiscontinuity], [secondPrefix, 101, 1]);
+  assert.equal(await readFile(join(fixture.mediaDir, "master.m3u8"), "utf8"), master);
+  assert.equal(fixture.pipeline.metrics().publications, 2);
+
+  const init = `${secondPrefix}_init1.mp4`;
+  const changedMap = resetMedia + `#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="${init}"\n#EXTINF:2.00000,\n${secondPrefix}_seg3.mp4\n`;
+  const beforeMap = await fixture.requestAt(9);
+  assertSapflowReload(beforeMap);
+  answerSapflowReload(beforeMap, changedMap, legacy);
+  await answerSapflowMaster(fixture, 10, master);
+  const mapRepeat = await fixture.requestAt(11);
+  assertSapflowReload(mapRepeat);
+  assert.equal((await fixture.playlist()).includes(init), false);
+  answerSapflowReload(mapRepeat, changedMap, legacy);
+  assertSapflowReload(await fixture.requestAt(12));
+  assert.ok((await fixture.playlist()).includes(init));
+  assert.equal(await readFile(join(fixture.mediaDir, init), "utf8"), init);
+  assert.equal(fixture.pipeline.metrics().publications, 3);
+});
+
 test("Sapflow wakes startup waiters when a complete snapshot becomes available", { timeout: 8000 }, async (t) => {
   const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-ready-"));
   const playlistRequest = Promise.withResolvers();
   const origin = createServer((req, res) => {
     const name = req.url.slice(sourcePath.length);
-    if (name === "stream.m3u8") playlistRequest.resolve(res);
-    else res.end(name === "index.m3u8" ? master : name);
+    if (name === "stream.m3u8") {
+      res.setHeader(masterHeader, encodeMaster(master));
+      playlistRequest.resolve(res);
+    } else res.end(name === "index.m3u8" ? master : name);
   });
   let pipeline;
   t.after(async () => {
