@@ -403,8 +403,7 @@ retain the complete source and binary identities.
   corresponding stock FFmpeg segment contained one pair, one `styp`
   and two `sidx` boxes. Samples used media sequences 11 and 19 at
   720p and 2160p and had the same input keyframe hash in each pair.
-  The sample establishes a container difference. Its effect on
-  playback remains unmeasured. The inspection seal is
+  The inspection seal is
   `00aa33908d09aadcc709a29ff689b6564bd866dac9fcd7649efec6ba116cae0a`.
   A sealed offline control coalesces the Sapflow segments into one pair
   per segment. It validates each encoded sample's payload, timing, flags
@@ -430,7 +429,29 @@ retain the complete source and binary identities.
   and initialisation objects kept their original hashes. The derived
   archive and A/B/B/A replay controls are sealed under
   `f77c1a61648cd1f14c0d79e9fdee4d467356bf09e643e66402043f7d0dd2e971`.
-  The five-minute Linux browser comparison remains open.
+  The Linux runtime was reconstructed from the read-only image clone after
+  the Docker runtime export stalled. Its archive has a new SHA-256.
+  The pinned V12 operating-system package inventory, Node, Chrome,
+  dependency lockfile and RelaySwarm source `2b08c12` passed admission.
+  The recovery seal is
+  `b6ce104df74bc11030b3bdd8afa5d37039d9803ec19e653540dcb3ec96f64a81`.
+  Four five-minute Ubuntu arm64 rooms replayed those held media objects
+  with four vCPUs, two Chrome viewers and origin delivery. Each room
+  verified fresh signed whole segments at both resolutions before either
+  viewer loaded. Original Sapflow recorded 15/10 and 9/4 dropped frames
+  (donor/audience). Coalesced Sapflow recorded 2/1 and 3/4. Across the
+  two repeats per layout the total fell from 38 to 10. All four rooms
+  had zero stalls and fatal errors, and each missed the zero-drop gate.
+  This measures the offline rewrite with size padding on a historical
+  loopback workload. The A/B/B/A comparison seal is
+  `dd60a1b3e9a8f7cba6b0a17ca046114c3390858651fd23e754b8790d36261408`.
+  Two stock FFmpeg reference rooms followed the four Sapflow rooms on
+  the same reconstructed runtime and four-vCPU setting. Stock dropped
+  7/7 and 11/9 frames with zero stalls and fatal errors. Its total was
+  34 frames and both rooms missed the zero-drop gate. The stock and
+  Sapflow runs used their original publications of the same input.
+  The two stock references ran after the layout comparison. Their seal
+  is `f41b4fe6422e4e31249d2767a669e4b3254496bc43e362775d2ddba36af8b2a5`.
   A separate 64-second macOS fixture used release Sapflow `6fece55` and
   stock FFmpeg 8.0.1 on matched 720p and 2160p AVC/AAC inputs. All 62
   Sapflow media objects changed from ten MP4 fragment pairs to one. The
@@ -449,9 +470,9 @@ retain the complete source and binary identities.
   ranges overlap. The V12 drops occurred in a five-minute Linux replay.
   The Chrome receipt seal is
   `6f04de7bc55c07c2a0c0fd103056f1bdc99e9cee2faa4113ab9b6c3103fa2e6d`.
-  The signed guest image verified, and the Docker runtime export stalled.
-  The provisioner could not verify its container teardown. The five-minute
-  Linux layout comparison remains open.
+  The original Docker export provisioner could not verify its container
+  teardown. The separate read-only VM replay provisioner verified teardown
+  for each completed arm.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
