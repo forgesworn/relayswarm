@@ -33,9 +33,14 @@ views were foreground. Sustained UHD compositor timing matched within
 the browser's reported metadata. Four short single-fragment windows
 produced zero drops and stalls with complete visibility sampling. Stock
 showed a shorter interval between the first two HD compositor submissions
-in both tests. An offline hls.js replay isolated a 21 ms media timestamp
-difference. Its effect on first-frame cadence still needs a controlled
-browser test. Both packagers also completed local Firefox quality
+in both tests. A six-block 720p VOD replay with the exact Sapflow benchmark
+binary confirmed the gap. Changing only the AAC decode clock in a private
+fixture reduced that interval in all six blocks, with a median paired
+improvement of 26.1 ms. The adjusted and stock arms each led three blocks.
+The clock control changed the relative audio/video timing by 21 ms.
+An HLS playlist start hint preserved media timing and triggered a startup
+seek. It reduced the gap in five of six blocks. Stock led in five blocks.
+Both packagers also completed local Firefox quality
 switches and seeking in visible documents without desktop focus. Safari
 17.6 reached the ready state in hidden documents at the Mac login window.
 Foreground Safari playback, physical display and peer delivery remain

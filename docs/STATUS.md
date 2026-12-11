@@ -163,10 +163,28 @@ retain the complete source and binary identities.
   AAC began 21 ms before its first video sample, so hls.js anchored the
   timeline to audio. Stock anchored to video. Shifting both track clocks
   together preserved the difference. Aligning only audio to the video
-  start in an in-memory copy removed it. This isolates a timing variable
-  for a future browser comparison. The effect on compositor scheduling
-  and continuous audio remains open. The readback seal is
+  start in an in-memory copy removed it. The readback seal is
   `ce24eb0be704b26d7c685b2d83586735dc170571af6af2ef14a0bdaae6fefa89`.
+- **Paired HD startup clock control.** Chrome 158 with VideoToolbox on
+  macOS arm64 played matched 720p30 VOD on RelaySwarm `74e1340` from
+  native Sapflow `e57b915` and stock FFmpeg 8.0.1. A third arm added
+  1,008 ticks at 48 kHz to Sapflow's audio decode clock, with the same
+  encoded samples and video timing. All 18 windows played through both
+  fragment joins with zero drops, stalls and errors. The interval between
+  the first two compositor submissions had medians of 81.9 ms for Sapflow,
+  56.8 ms for the clock control and 60.8 ms for stock. The control was
+  faster than original Sapflow in every block (median paired difference
+  26.1 ms) and split the six blocks against stock. The older native
+  `6fece55` executable also improved in five of six blocks with the same
+  adjustment (median 9.6 ms). These are loopback VOD measurements.
+  The experiment changed relative audio/video timing by 21 ms. The
+  separate playlist start hint preserved the exact media. It triggered
+  one seek at startup and reduced the interval in five of six integrated
+  Sapflow blocks by a median paired 18.0 ms across all six. Stock led the
+  hint in five blocks. All 18 integrated windows again recorded zero
+  drops, stalls and errors. Neither control represents a production
+  change. The paired comparison seal is
+  `5fd19c7ee92fb79c8ab6dfd54b654424479ef8630ceee9015d635ff4c22edf40`.
 - **Linux headroom preflight.** The paired CPU and playback comparison
   uses benchmark revision `2b08c12` and the retained Sapflow and stock FFmpeg
   fixture. The linked +3-second comparison uses revision `9d946d0`, which
@@ -875,7 +893,16 @@ retain the complete source and binary identities.
   were free, the scratch AVD and lock were removed, and the existing ADB
   server had the same process identity. The teardown seal is
   `447f386b2f5be79b92f0c07593b70e77978df9b797fea06e975a08fe77160947`.
-  Physical-device playback and 16 KiB runtime execution remain open.
+  The same APK payload passed on an official Android 15 API 35 arm64
+  16 KiB emulator image. In the repeat, both the guest and the target
+  process reported 16,384-byte pages before and after JNI with page-size
+  backcompat disabled. Both arm64 libraries and the signed APK passed
+  16 KiB alignment checks. The installed APK digest matched the locally
+  signed copy, and the JNI result matched the earlier 4 KiB run.
+  Both disposable guests, private ADB instances and the downloaded image
+  were removed. Physical-device playback remains open. The 16 KiB
+  comparison seal is
+  `099c40fc485ca66afff983426aeb8bf12abc9abaffd355bb97c490af1cfcd61c`.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container lifecycle.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
@@ -891,9 +918,20 @@ retain the complete source and binary identities.
   same state volume while preserving the publisher identity, operator token
   and SQLite lease inodes. The guest verified clean app stops and released
   the Compose resources, sender, listeners and VM scratch. Production
-  deployment and HTTPS proxy execution remain open. The terminal
+  deployment and the HTTPS Compose overlay remain open. The terminal
   manifest SHA-256 is
   `a4a6db29f4089a415175c4723d0687041a37e70c6f5c585b120c61b66391f686`.
+- **Paired private HTTPS.** Standalone Caddy 2.11.7 on macOS arm64 served
+  the exact `74e1340` runtime with native Sapflow `e57b915` and stock
+  FFmpeg 8.0.1. The candidate Caddyfile used loopback listeners and an
+  ephemeral private issuer. Both paths passed TLS 1.3, HTTP/1.1, private
+  client trust, the waiting-to-live transition, signed WSS event and EOSE
+  delivery and alternate-origin rejection. Signed media and byte ranges
+  matched the origin for stock 360p and 720p MPEG-TS and the native
+  single-rendition fMP4 stream with separate initialisation. All owned
+  listeners and processes closed. The HTTPS Compose overlay and public
+  certificate and deployment remain open. The receipt seal is
+  `7268733da3723bde89269d64269e7d36ccb22dc6accc45a0752023ab5322c8ea`.
 - **Local source replay.** A serial 14-file run on `065f89b`, which adds
   fixture corrections to the same runtime, passed 2,228 tests, skipped two
   and failed none. It exercised both JavaScript and WASM loader paths.
