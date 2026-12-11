@@ -12,8 +12,9 @@ in all eight matched 720p and 2160p arms. Every arm passed the publication
 timing bound with matching source AVC and common interior AAC. The local
 Sapflow integration `e57b915` passed its workspace and live smoke suites.
 Its rebuilt release binary matched the benchmark binary byte for byte.
-These tests measured loopback packaging on macOS arm64, with overlapping
-p95 readiness intervals at both resolutions. The current Compose launcher
+These tests used Sapflow's single-fragment layout and measured loopback
+packaging on macOS arm64, with overlapping p95 readiness intervals at both
+resolutions. The current Compose launcher
 uses the separate stock FFmpeg ingest path.
 [Matched packaging results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
@@ -24,7 +25,15 @@ Chrome-reported frame drop counts with either frame scheduling setting. The
 sustained browser quality, physical-device and public-network gates remain
 open. In the earlier five-minute VideoToolbox comparison, Chrome counted
 one drop for the Sapflow audience and zero for stock FFmpeg. Each configuration
-ran once, leaving the effect of packager choice unresolved.
+ran once. The newer four-window origin-only VideoToolbox repeat used
+Sapflow's default parts layout. All four scored zero drops and stalls,
+and the first-frame lead reversed with run order. Both Sapflow
+windows retain an original visibility sampling failure. All recorded
+views were foreground. Sustained UHD compositor timing matched within
+the browser's reported metadata. Four short single-fragment windows
+produced zero drops and stalls with complete visibility sampling. Stock
+showed a shorter interval between the first two HD compositor submissions
+in both tests. Physical display and peer delivery remain separate gates.
 [Live delivery and browser results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
 ## Local qualification checkpoint — 10 December 2026

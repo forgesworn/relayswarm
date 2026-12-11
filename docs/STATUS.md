@@ -116,6 +116,43 @@ retain the complete source and binary identities.
   FFmpeg cleared the gate and the Sapflow audience dropped one frame. All
   eight viewer windows rendered UHD for more than 99% of the run without
   stalls or fatal errors. Each packager and decoder combination ran once.
+- **Exact-candidate headed UHD playback.** On `74e1340`, four origin-only
+  Chrome 158 windows ran for five minutes each in reversed order on a Mac
+  with VideoToolbox. Sapflow release `e57b915` used its default parts
+  layout. Stock FFmpeg 8.0.1 used the same AVC and common interior AAC
+  payloads. All four windows accepted the same 153 object identities and
+  recorded zero dropped frames, stalls or fatal errors, with 99.17–99.20%
+  UHD coverage. Stock reached its first frame 55 ms sooner in the first
+  pair. Sapflow reached its first frame 47 ms sooner in the reverse pair.
+  UHD compositor submission and expected-display intervals stayed at or
+  below 35.5 ms for both. The number of UHD animation callback intervals
+  over 55 ms was around 700 per Sapflow window and zero per stock window.
+  The first two HD compositor submissions were 70–76 ms apart with Sapflow and
+  55–56 ms with stock.
+  [Chromium callback timestamp source](https://github.com/chromium/chromium/blob/158.0.8127.108/third_party/blink/renderer/core/dom/scripted_animation_controller.cc#L178-L186)
+  The original observer missed its visibility count in both Sapflow
+  windows, recording 295 of the required 296 samples. Every recorded
+  sample and endpoint remained foreground, with a maximum 1,067 ms
+  sample interval. The original strict verdicts are retained. A
+  prospective fix anchored the sample schedule to the publication clock.
+  Offline replay and short headed smoke checked the corrected observer.
+  The comparison seal is
+  `97e611691104122ecf3a18732717ec1331090a623877ade06aa47fc98cdaa0e7`.
+- **Single-fragment headed playback control.** The same binaries ran four
+  matched 30-second windows with Sapflow's single-fragment layout enabled.
+  The common source used the UHD prefix of the five-minute fixture and a
+  rederived HD rendition shared by the two short arms. Checks verified one
+  movie fragment per segment in both rungs, matching video and common AAC
+  payloads, and 18 common accepted object identities in every window.
+  Every window had zero drops, stalls or fatal errors and recorded 30
+  foreground samples. The original 98% sustained UHD floor remained in
+  the scorer. Coverage in the short windows was 91.72–92.11%, including
+  the initial HD playback. During UHD playback, expected-display gaps
+  stayed at or below 35.5 ms. Chromium reported animation callback gaps
+  over 55 ms in both Sapflow windows and one stock window. The interval
+  between the first two HD compositor submissions was 81.6–87.7 ms with
+  Sapflow and 53.6–59.4 ms with stock. The layout comparison seal is
+  `975263c03364136ed48af0fd7d513e077cefb4a7244ccc213dac61ecacde6cf1`.
 - **Linux headroom preflight.** The paired CPU and playback comparison
   uses benchmark revision `2b08c12` and the retained Sapflow and stock FFmpeg
   fixture. The linked +3-second comparison uses revision `9d946d0`, which
