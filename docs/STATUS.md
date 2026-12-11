@@ -417,8 +417,20 @@ retain the complete source and binary identities.
   before each trial. The run order is original, coalesced, coalesced,
   original. Three offline controls passed under
   seal `3e77815eedb5bc3bb01e618ded98b1ea6547c5f1a68a9565c1e3aaea0f159357`.
-  Recovery of the exact historical media archive and browser execution
-  remain open.
+  The exact historical 720p/2160p archive was recovered on 11 December
+  from a read-only clone of the named Docker volume. Its 2,249,205,760
+  bytes match the original archive SHA-256. The maintained fixture
+  verifier passed for all 647 files. The recovery seal is
+  `a0b22829178bc07897dffceb78325f4ee5c8d91877f69f1b056e3d9cb4929527`.
+  All 318 historical Sapflow segments were then rewritten from ten
+  fragment pairs to one, keeping each object's original size. The exact
+  sample tables and a second packet readback with stock ffprobe agreed
+  for both renditions. Both layouts passed the maintained fixture loader
+  for both packagers. Stock FFmpeg's subtree and the original playlists
+  and initialisation objects kept their original hashes. The derived
+  archive and A/B/B/A replay controls are sealed under
+  `f77c1a61648cd1f14c0d79e9fdee4d467356bf09e643e66402043f7d0dd2e971`.
+  The five-minute Linux browser comparison remains open.
   A separate 64-second macOS fixture used release Sapflow `6fece55` and
   stock FFmpeg 8.0.1 on matched 720p and 2160p AVC/AAC inputs. All 62
   Sapflow media objects changed from ten MP4 fragment pairs to one. The
@@ -467,8 +479,21 @@ retain the complete source and binary identities.
   verifies both terminal seals and lane availability before provisioning.
   Nine offline handoff tests passed. Its source manifest seal is
   `50cfa2e47645e55b3ef4487fbc4141f7bbec17a38fd0b5d314eed6642ca97050`.
-  Playback and fixture-byte verification for the exact-candidate UHD
-  engine comparison remain open.
+  The recovered paired fixture passed its original byte and catalogue
+  checks. The exact `74e1340` Linux runtime admission, playback and
+  strict scoring remain open.
+- **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
+  passed independent local playback at 240p and 360p in both packager
+  arms on `74e1340`. All four cases used a trusted visible Start and
+  verified the media served over HTTP. Each decoded audio, advanced
+  playback by 3.02–3.12 s and presented 69–70 new frame callbacks,
+  with zero stalls, fatal or native media errors. Both arms matched all
+  240 source AVC packets per rendition and the shared interior AAC
+  packets. The packagers differed by one AAC access unit at each edge.
+  Test browsers, profiles and scratch were removed under terminal seal
+  `4301e19251d7d1a97fead5182c4de9a97856d4a716fffa93380d8fc8c72a4c1b`.
+  Hosted peer transfer, quality switching, seek, durable upload quota
+  and the origin kill control remain open on this candidate.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
