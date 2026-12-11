@@ -123,9 +123,16 @@ reduced Sapflow's process RSS by 50–60% in the paired orders and
 added 0.3 percentage points of one core to its RAM control. The 4K
 95th percentile from manifest capture to verified HTTP body was
 34.9–36.5 ms for file backing, 27.7–34.3 ms for RAM backing and
-24.5–37.9 ms for stock FFmpeg. The current prototype changes the
-published Rust part and segment data API. It remains local pending
-an additive interface and separate Linux and fan-out qualification.
+24.5–37.9 ms for stock FFmpeg.
+
+Sapflow's test-only follow-up `0ecfcbf` compared a RAM control with
+real loopback GET and HEAD for the init, file-backed whole segment and part.
+The same URIs and bytes remained available after publisher reconnection
+and a switch from AVC/AAC to AAC. They disappeared when the presentation
+closed. The focused release suite passed 923 tests with 13 ignored, and
+Clippy passed for both crates and all their targets. The prototype
+changes the published Rust part and segment data API. It remains local
+pending an additive interface and separate Linux and fan-out qualification.
 Manifest SHA-256
 `7224d9295a46165d7c6c35c13f718bc7282fdfeef06ca0ef94f12f0d79590bbd`.
 
