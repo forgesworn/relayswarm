@@ -18,6 +18,70 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Native RTMP AVC buffer reuse (11 December 2026)
+
+Sapflow `d530f7d` reuses the received RTMP video buffer when the
+H.264 sample already has the muxer's four-byte NAL lengths and needs
+no filtering. The focused release suites passed 964 tests, with
+14 ignored tests. Ownership, validation and fallback checks cover
+borrowed samples, parameter sets, short NAL prefixes and a truncated
+tail.
+
+The paired macOS arm64 trial supplied the same paced H.264/AAC RTMP
+input to stock FFmpeg 8.0.1, Sapflow `10d3caf` and Sapflow `d530f7d`
+at each resolution. The observer fetched complete bodies over loopback
+HTTP and scored 20 objects in each 40-second sample with a seven-segment
+window and the default retention pool.
+
+At 720p30 the new Sapflow build peaked at 16.0 MiB RSS, the previous
+build at 17.9 MiB and stock FFmpeg at 32.8 MiB. Their CPU samples were
+0.6%, 0.5% and 0.6% of one core, respectively. Both native builds
+produced byte-identical init and media objects. All three arms verified
+the same source AVC and common interior AAC.
+
+The first 2160p30 comparison verified the source packets in all six
+arms. Four arms exceeded the original 150 ms limit for sender pacing
+or the HTTP observation bracket. The repeat retained the same timing
+limit and recorded the process samples independently of that gate.
+
+All six repeat arms met the timing bound across both 2160p30 run
+orders. Both native builds produced byte-identical init and media
+objects. The stock control preserved the same source AVC and common
+interior AAC.
+
+| 2160p30 packager | CPU, one core | Sampled peak RSS |
+| --- | ---: | ---: |
+| Sapflow with buffer reuse | 0.7–0.8% | 86.7–90.0 MiB |
+| Previous Sapflow | 0.7–0.8% | 96.3–97.4 MiB |
+| Stock FFmpeg | 1.7% | 46.5–81.3 MiB |
+
+Buffer reuse lowered the native process peak by 10.7 MiB in the first
+order and 6.3 MiB in the reverse. The native process used more peak RSS
+than the stock packager in both orders. The stock fixture's separate
+HTTP adapter peaked at 86.0–86.6 MiB and the stock filesystem cache
+sits outside the process figures. Publication timing intervals
+overlapped. Manifest SHA-256
+`471e77f1142d9655966ae1ea8b86c38b5ba03961f65e2ebb678e1a85808f4624`.
+
+## Desktop Safari frame verification after seeking (11 December 2026)
+
+RelaySwarm `01b3a4e` ran on Safari 17.6 on macOS arm64 with Sapflow
+`10d3caf` and stock FFmpeg 8.0.1. Both arms restored origin-only playback
+using the page controls, switched from 240p to 360p and performed a
+trusted native seek to 24 s in buffered media. Both had zero reported
+stalls, dropped frames and playback errors.
+
+Safari reported zero for the frame-callback media timestamp in both
+arms. An independent decode used markers in the video pixels to map
+900 reference frames per packager to complete signed origin objects.
+After the seek, each arm produced seven advancing decoded samples whose
+reference times agreed with the sampled playhead within 10 ms. The
+matching object bodies had reached the browser over loopback HTTP.
+This is buffered origin playback evidence from decoded pixels. Hosted
+peer routes, display scanout and physical-device tests have separate
+gates. Manifest SHA-256
+`43cc9bc70d8b31b805b78c6980d1f18845891640c792fea342e75e24063447ed`.
+
 ## Signed advertisement lifecycle (11 December 2026)
 
 The six local publisher, delegation and discovery suites on RelaySwarm
