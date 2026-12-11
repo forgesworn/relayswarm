@@ -349,6 +349,27 @@ retain the complete source and binary identities.
   seal `3e77815eedb5bc3bb01e618ded98b1ea6547c5f1a68a9565c1e3aaea0f159357`.
   Recovery of the exact historical media archive and browser execution
   remain open.
+  A separate 64-second macOS fixture used release Sapflow `6fece55` and
+  stock FFmpeg 8.0.1 on matched 720p and 2160p AVC/AAC inputs. All 62
+  Sapflow media objects changed from ten MP4 fragment pairs to one. The
+  rewrite kept each object the same size and preserved the sample bytes,
+  integer DTS and PTS, durations, flags and interleave. Independent stock
+  ffprobe readback matched packet records before and after the rewrite.
+  The original playlists, init segments and stock FFmpeg fixture verified
+  byte for byte. The media comparison seal is
+  `8fb2a37dea6f91408d8aaf80ef477eef875261b5904142c880f4f82449f1b4ee`.
+  Six 20-second UHD rooms on macOS Chrome 158 used two viewers each, the
+  software decoder and pre-appended media. Original Sapflow, coalesced
+  Sapflow and stock FFmpeg each passed twice in opposite run orders.
+  All twelve viewer windows recorded zero DOM and native frame drops.
+  Appending twelve media objects took 40.8–42.3 ms per original Sapflow
+  viewer and 40.1–51.2 ms per coalesced Sapflow viewer. The append-time
+  ranges overlap. The V12 drops occurred in a five-minute Linux replay.
+  The Chrome receipt seal is
+  `6f04de7bc55c07c2a0c0fd103056f1bdc99e9cee2faa4113ab9b6c3103fa2e6d`.
+  The signed guest image verified, and the Docker runtime export stalled.
+  The provisioner could not verify its container teardown. The five-minute
+  Linux layout comparison remains open.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
