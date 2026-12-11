@@ -3494,6 +3494,25 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md#privacy-and-limits) and the [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md). |
 
+## Sapflow broadcaster readiness (11 December 2026)
+
+RelaySwarm `aa7ef22` wakes startup callers after installing both playlists
+for a validated Sapflow publication. The regression covers concurrent
+callers, a startup deadline, closing while waiting and recovery from a
+failed master write.
+
+In five paired timing phases for each packager and resolution, the first
+real 720p30 and 2160p30 fMP4 objects were replayed through the mirror
+under controlled playlist arrival. From the media playlist commit through
+master installation and local readiness, Sapflow fixtures measured
+3.65–219.04 ms on the polling baseline and 0.22–2.12 ms on `aa7ef22`.
+Stock FFmpeg 8.0.1 fixtures measured 16.07–229.03 ms and 0.22–0.65 ms
+through the same replay adapter. Native Sapflow `e57b915` and stock
+FFmpeg received the same paced RTMP input per resolution. The two versions
+published identical bytes per replay pair. The timing ends at the Sapflow
+adapter's readiness signal. Manifest SHA-256
+`f0c169e7a77cfef52f66a52855ec08a0510a728b16f1963209eb06cf585db2ef`.
+
 ## Integrated Sapflow publication cache (11 December 2026)
 
 RelaySwarm candidate `b70cfa0` carries the streamed cache write from
@@ -3550,6 +3569,21 @@ stock playlist duration, Sapflow AAC track runs and the mapping between
 Chrome and Node clocks. The final verdict uses the corrected test harness
 and keeps the earlier attempts in the receipt. Manifest SHA-256
 `f850b40c6e6df88bf18bd11ee044bf7659fc0e120359d8df7a1e2f2739f765d9`.
+
+In a follow-up on `b70cfa0`, the same packagers passed matched 720p30 and
+2160p30 sender cuts with one-second GOPs and a 6.75 s test live target.
+The four Chrome arms had approximately 3.90 s of sender downtime and
+zero stalls, decode drops, playback waits or fatal errors. The largest
+visible frame gap was 50.1 ms. At 720p the at-cut playable reserves were
+6.831 s for Sapflow and 6.550 s for stock FFmpeg. The first fresh signed
+segment was observed 1.326 s and 1.614 s after relaunch, respectively.
+At 2160p the corresponding reserves were 6.951 s and 6.678 s. The fresh
+signed segment was observed at 1.286 s and 1.368 s. Both browsers verified
+the old and fresh signed media and the packet readback independently
+confirmed the shared terminal AAC sample, 70 old AAC access units and
+all 30 fresh AVC packets. Each resolution used one origin-only loopback
+pair. Manifest SHA-256
+`3731c50f4b9a721e4967db9f7283631cde2339cb05def32b48ed16520d6ec6a1`.
 
 A separate direct RTMP test measured first complete fMP4 availability
 at fixed one- and two-second keyframe intervals. Each packager received
