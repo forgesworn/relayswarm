@@ -802,12 +802,23 @@ retain the complete source and binary identities.
   `447f386b2f5be79b92f0c07593b70e77978df9b797fea06e975a08fe77160947`.
   Physical-device playback and 16 KiB runtime execution remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
-- **Stock container configuration.** Offline Compose rendering on `74e1340`
+- **Stock container lifecycle.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
   HTTPS and forwarding configuration. Checks covered loopback listener
   bindings, the internal ingest network, the state volume and the read-only
-  forwarding credential mount. The launcher always supplies the stock RTSP
-  input. This preflight leaves image execution and deployment acceptance open.
+  forwarding credential mount. An isolated Ubuntu arm64 guest built and ran
+  the exact base stack with Node 24.21.0, MediaMTX 1.21.2 and Debian FFmpeg
+  5.1.9. The waiting page and authenticated health check transitioned when
+  a local RTMP source arrived. The initial app, recreated app and earlier
+  image from `911ad91` each served signed 360p and 720p MPEG-TS segments
+  whose HTTP bodies matched the committed SHA-256 digests. The restart
+  and rollback advanced both sequence and discontinuity counters on the
+  same state volume while preserving the publisher identity, operator token
+  and SQLite lease inodes. The guest verified clean app stops and released
+  the Compose resources, sender, listeners and VM scratch. Production
+  deployment and HTTPS proxy execution remain open. The terminal
+  manifest SHA-256 is
+  `a4a6db29f4089a415175c4723d0687041a37e70c6f5c585b120c61b66391f686`.
 - **Local source replay.** A serial 14-file run on `065f89b`, which adds
   fixture corrections to the same runtime, passed 2,228 tests, skipped two
   and failed none. It exercised both JavaScript and WASM loader paths.
