@@ -18,6 +18,24 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Signed advertisement lifecycle (11 December 2026)
+
+The six local publisher, delegation and discovery suites on RelaySwarm
+`01b3a4e` passed 86 tests on macOS arm64 with Node 24.21.0. The Windows
+ACL test was skipped. In the broadcaster CLI test, a synthetic Sapflow
+origin went offline and returned. The publisher served retained media and
+kept its identity across restart. It signed an ended advertisement while
+the origin was stale and a new live advertisement after a fresh
+presentation arrived.
+
+The loopback relay tests verified that ended events suppressed stale live
+discoveries and reached reconnecting subscribers. The durable publisher
+tests verified same-second event ordering, state persistence before
+publication and rejection of a foreign predecessor. Delegation checks
+covered expiry and revocation. This run used a synthetic origin and local
+relay fixtures. Evidence manifest SHA-256
+`5ac51037af4bb923f9d84a936323b3242436d77600fc72fdd0adafe2e8b01baa`.
+
 ## Broadcaster parent recovery on macOS (11 December 2026)
 
 On RelaySwarm `9a85b0b`, both broadcaster fixtures recovered after the
