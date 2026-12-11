@@ -295,8 +295,14 @@ retain the complete source and binary identities.
   each arm within the 3 ms bound, and checks the observed IDRs against
   the sender's process lifetime. Fourteen Node checks and two Python
   controls passed. An individual red rendition leaves other renditions
-  eligible. The monitored run has started under launcher seal
-  `3b878723b80054015a0b8b964c78a33d7477818eb7d777f12c4971d42a1fd4df`.
+  eligible. The first attempt stopped at the example crate's unsafe-code
+  lint before any arm ran. Its clean terminal seal is
+  `962acdbf146d6f60e7f8bf80e9febb2f669a88b6be08a871c613bf8056248b16`.
+  The exact private timer module then compiled with a single-function
+  lint exception. Two real Node-to-Rust probes enclosed all replies, with
+  tightest brackets of 0.073 ms and 0.151 ms. The shipping server builds
+  unchanged. The three-rendition retry is running under launcher seal
+  `265a435512c4eb3c63ee0c2ec38c03c136dbcab8b14d222b4d23e6fbf9df165d`.
 - **Prepared fMP4 layout.** An offline inspection verified all eight
   sampled media bodies against the sealed V12 fixture catalogue. Each
   Sapflow two-second segment contained ten `moof`/`mdat` pairs. Each
@@ -392,7 +398,13 @@ retain the complete source and binary identities.
   from the pinned Kotlin input. Both paths verified cleanup. The
   combined terminal seal is
   `66e4067998438e7bfe9c25dfaff65f4309b14342244a9949c094cd200de55a58`.
-  Android APK build, JNI execution and physical-device playback remain open.
+  The next Gradle run passed resource processing and stopped at offline
+  lint dependency resolution. The SDK fallback passed and produced an
+  independent minified unsigned APK for arm64-v8a, armeabi-v7a and x86_64.
+  Its exact inventory retains DEX, the FFI and JNI libraries and eight
+  Kotlin built-ins. The two-arm terminal seal is
+  `8bbcbf57533a8f381fc51cf8da51ac5dfe4dde23b95e764dce88e18c636fa523`.
+  APK signing, JNI execution and physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
