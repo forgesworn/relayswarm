@@ -3979,6 +3979,25 @@ retain the complete source and binary identities.
   passing paired 2160p timing round open. The repeat verified teardown
   under seal
   `d8653658df9dc710373ac2c799faa2990ae8508caa2c2f6ae725966af63a3f3c`.
+- **Matched HTTP packaging repeat.** The same single-fragment Sapflow
+  release binary and stock FFmpeg 8.0.1 served the same paced RTMP input
+  to one complete-body HTTP observer on macOS arm64. Stock's atomic
+  files were served by a loopback HTTP server. The sequence was
+  stock, Sapflow, Sapflow, stock at 720p and the reverse at 2160p.
+  All eight arms captured 20 scored objects with matching source AVC
+  and common interior AAC. Each pair of Sapflow repeats produced
+  byte-identical segments at its resolution. All four 720p arms
+  passed the 150 ms observation-bracket gate. Packager CPU was 0.7%
+  of one core in both Sapflow arms and 1.0% in both stock arms.
+  At 2160p, measured packager CPU was 1.0–1.1% for Sapflow and
+  2.3–2.4% for stock. Stock's separate HTTP server is excluded from
+  those figures. Both stock arms and one Sapflow arm passed the
+  UHD timing checks. The other Sapflow arm had a 185.47 ms bracket,
+  with 163.89 ms between reading the playlist and verifying and
+  spooling the full body. The 2160p repeat therefore remains timing
+  red. That interval includes observer work and cannot isolate HTTP
+  serving time. The compact comparison seal is
+  `779318fff56073eb86a083cad93a607b169c57b11bd37313cde4acaf43ebee47`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
