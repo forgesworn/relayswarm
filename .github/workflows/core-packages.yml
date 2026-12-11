@@ -133,10 +133,13 @@ jobs:
           merge-multiple: true
           path: artifacts/core-release
       - run: node scripts/package-core-release.mjs verify
-      - name: Require an existing release and attach without replacing assets
+      - name: Require an existing draft release and attach assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$RELEASE_TAG"
-          gh release upload "$RELEASE_TAG" artifacts/core-release/*
+          if ! is_draft=$(gh release view --json isDraft --jq '.isDraft' -- "$RELEASE_TAG") || [ "$is_draft" != true ]; then
+            printf 'Release %s must be a draft before attaching assets.\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          gh release upload -- "$RELEASE_TAG" artifacts/core-release/*

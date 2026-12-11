@@ -9720,8 +9720,8 @@ Source: [docs/CORE-PACKAGING.md](https://raw.githubusercontent.com/forgesworn/re
 
 # Native core release packaging
 
-The v0.4.0 release uses this workflow to prepare native core assets. It creates no tag or GitHub release,
-publishes nothing to npm, and leaves `core/apple/Package.swift` using `path:`.
+This workflow prepares the native core release assets. The release operator
+creates the tag and GitHub release. `core/apple/Package.swift` uses `path:`.
 A binary URL dependency remains a separate release decision.
 
 ## Triggers and permissions
@@ -9739,9 +9739,9 @@ Build/download jobs have read-only repository permission.
 The attachment job requires **both** a tag-push event and the caller's publish
 flag; a dispatch cannot attach assets, including when dispatched at a tag.
 
-On a tag push, attachment requires an already existing GitHub release for that
-tag. It fails if the release does not exist, and never creates one. Uploads
-omit `--clobber`, so existing release assets are not replaced. Native attachment
+On a tag push, the attachment job requires an existing GitHub release draft
+for that tag. A missing or published release fails the job. Uploads omit
+`--clobber` and preserve existing assets. Native attachment
 waits for Apple and Android to pass combined verification and for the clean
 JavaScript consumer checks on both Node versions. The caller grants write
 permission only to the reusable workflow; only its attachment job uses that
@@ -9828,9 +9828,32 @@ record the tarball digest, package and source version, runtime and resolved
 native dependencies. For a local check, run `node test/native-package-consumer.mjs peer`
 with Node 24 and `node test/native-package-consumer.mjs legacy` with Node 22.13.0.
 
-When attaching the JavaScript downloads to an existing release, use the
-`relayswarm-javascript` Actions artefact from the exact tag commit and verify
-its `SHA256SUMS` before upload. JavaScript attachment is manual.
+## Immutable release publication
+
+1. After the owner authorises publication of the candidate, confirm that
+   immutable releases are enabled. Create the draft with the intended tag
+   and exact candidate commit before pushing the tag. Confirm the pushed tag
+   resolves to that commit. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+2. Download the `relayswarm-core-*` and `relayswarm-javascript` Actions
+   artefacts from the successful run for that exact tag commit into separate
+   empty directories. In the matching checkout, run
+   `node scripts/package-core-release.mjs verify <native-directory>` against
+   the native downloads. In the JavaScript directory, run
+   `shasum -a 256 -c SHA256SUMS` and check the `sourceCommit` and
+   `packageVersion` in `BUILD-METADATA-javascript.json` against the candidate.
+   The tag workflow attaches the native files. Upload the verified JavaScript
+   files to the draft manually, omitting `--clobber`.
+3. Keep the release in draft until attachment succeeds and you have downloaded
+   every draft asset and checked its name and SHA-256 against the independently
+   verified Actions downloads, including the checksum manifests. Publish the
+   verified draft. If a native upload only attached some files, verify those
+   files against the Actions downloads, then attach only the missing files.
+4. Confirm the published tag and immutable state with
+   `gh release view "$tag" --json tagName,isDraft,isImmutable`. Download all
+   published assets into an empty directory and compare their names and
+   SHA-256 digests with the verified Actions downloads. Verify the release
+   attestation with `gh release verify "$tag"` and check each downloaded file
+   with `gh release verify-asset "$tag" "$file"`. [GitHub release integrity verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
 
 ---
 
