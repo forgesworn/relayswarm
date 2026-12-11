@@ -214,6 +214,19 @@ retain the complete source and binary identities.
   trial retained eleven, with the same seven-segment starting inventory.
   The seal is
   `a813b93509b012a06a2d168417add5b30f8d427273b7bde97743c0694ebec58f`.
+- **Matched-frame live replay.** An advancing playlist replayed the exact
+  Sapflow `e57b915` and stock FFmpeg 8.0.1 segments in headed Chrome 158
+  with VideoToolbox. Adding a playlist start hint left media bytes and
+  clocks intact. The hinted viewers submitted the same fourth and fifth
+  source video frames of the first GOP at both resolutions. Packet hashes
+  and hls.js timeline readback verified the correspondence. Among five
+  clean hinted pairs, Sapflow had the shorter interval twice and stock
+  had it three times. The absolute differences were 3.7–6.3 ms. One
+  hinted 720p Sapflow window recorded 33 drops. A separate eight-window
+  720p repeat recorded zero drops, stalls or errors. The hint remains
+  experimental. All owned contexts, profiles and fixture servers closed.
+  The diagnostic seal is
+  `a5c2355d6f99d5b5b1af58650f8b245108ffa08aaa023716d189f882c63d2b8a`.
 - **Linux headroom preflight.** The paired CPU and playback comparison
   uses benchmark revision `2b08c12` and the retained Sapflow and stock FFmpeg
   fixture. The linked +3-second comparison uses revision `9d946d0`, which
@@ -854,6 +867,19 @@ retain the complete source and binary identities.
   Safari playback and seek still need a foreground run. The sessions,
   drivers, profiles and fixture servers were closed. The Safari seal is
   `74bc50e732172e826c919938002ec017f1722897a6953b7d3902e9f7e168fc29`.
+- **P12 Firefox HD and UHD controls.** On the same RelaySwarm candidate,
+  Firefox 152.0.6 on macOS arm64 rendered 720p, switched to 2160p and
+  returned to 720p with native Sapflow `e57b915` and stock FFmpeg 8.0.1.
+  Both 26 s VOD fixtures used the same encoded input and shared 1,218
+  interior AAC access units per rendition. Trusted controls started the
+  peer-first wrapper and restored the origin loader. Each viewer fetched
+  fresh origin media, verified three author-signed object contexts and
+  bodies, and advanced after a 1.90 s backward seek. Both reported audio,
+  zero dropped frames, zero stalls and no media errors through the final
+  checkpoint. Both documents were visible without desktop focus and had
+  zero connected peers. Both owned Firefox sessions, profiles and fixture
+  servers closed. The diagnostic seal is
+  `18c5cafdb314ceb9b87d9e3c6efa1dfd52b21c10f5764b11de69df54d5ebca2c`.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android

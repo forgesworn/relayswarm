@@ -53,8 +53,14 @@ unit. Both preserved source AAC timing within 0.5 ms after subtracting a
 common video epoch. All live starts sought inside the first buffered
 range, so the VOD seek control adds no demonstrated benefit to these
 live windows.
-Both packagers also completed local Firefox quality
-switches and seeking in visible documents without desktop focus. Safari
+An advancing playlist replay used a test-only start hint to compare the
+same two source frames. The shorter submission interval changed hands
+across the clean 720p and 2160p pairs. A hinted Sapflow window recorded
+33 drops, followed by an eight-window clean 720p repeat. The hint remains
+experimental.
+Both packagers switched from 720p to 2160p and back in local Firefox,
+restored the origin loader and advanced after a backward seek. Both
+documents were visible without desktop focus. Safari
 17.6 reached the ready state in hidden documents at the Mac login window.
 Foreground Safari playback, physical display and peer delivery remain
 open.
