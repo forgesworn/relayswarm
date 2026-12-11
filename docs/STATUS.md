@@ -614,6 +614,15 @@ retain the complete source and binary identities.
   `35565813e781ea707a337505e89153b73d6bdde0403e5caea2504f9cf6063aff`.
   The serial watcher verified release of the comparator VM and
   started the live delay measurement.
+  A separate origin-only Chrome diagnostic is staged on the same
+  four-vCPU guest, browser binary and stock fMP4 fixture. It compares
+  the default frame setting and `OnBeginFrameThrottleVideo` disabled
+  in two reversed 30-second pairs. The offline checks exercised
+  actual argument parity, the exact accepted media and lag comparison,
+  and preservation of a failed quality verdict. The input manifest is
+  `62cda474d40273d575829c0aa60839d1413626c91926fa638ad511d5168bacf0`.
+  The diagnostic is queued after the matched Sapflow and stock FFmpeg
+  packaging repeat verifies release of all eight arms.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
