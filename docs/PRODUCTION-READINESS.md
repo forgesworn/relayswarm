@@ -20,6 +20,16 @@ private Linux guest and retained its certificates after Caddy recreation.
 Public DNS, certificate issuance and deployment remain open.
 [Matched packaging results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
+The local follow-up `80d3031` streams Sapflow media into the RelaySwarm
+publication cache. In the paired 2160p replay, peak broadcaster ArrayBuffer
+growth fell from 22.50 MB to 11.81–12.46 MB across both packagers, with
+identical published bytes for each fixture. Publication timing varied.
+
+The exact `74e1340` Apple archive passed the maintained Swift protocol
+and range-transfer checks on an iPhone 16 Simulator running iOS 18.3.1.
+Physical iPhone and published package installation remain open.
+[Native package results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
 The paired five-minute RelaySwarm audience tests measured higher and lower
 whole-room origin traffic with three seconds of extra delay in the reversed
 pairs for each packager. The separate stock-origin UHD control reproduced the
@@ -60,10 +70,11 @@ across the clean 720p and 2160p pairs. A hinted Sapflow window recorded
 experimental.
 Both packagers switched from 720p to 2160p and back in local Firefox,
 restored the origin loader and advanced after a backward seek. Both
-documents were visible without desktop focus. Safari
-17.6 reached the ready state in hidden documents at the Mac login window.
-Foreground Safari playback, physical display and peer delivery remain
-open.
+documents were visible without desktop focus. A foreground Safari 17.6
+diagnostic decoded 240p and 360p for both packagers and verified recovery
+after a seek. Safari reported one dropped frame for Sapflow and zero for
+stock FFmpeg. Its frame timestamp assertion still failed for both arms.
+Hosted browser peer delivery and physical display acceptance remain open.
 [Live delivery and browser results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
 ## Local qualification checkpoint — 10 December 2026

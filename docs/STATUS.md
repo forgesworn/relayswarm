@@ -685,6 +685,20 @@ retain the complete source and binary identities.
   produced a byte-for-byte match to the binary used for all eight
   benchmark arms. The rebuild manifest SHA-256 is
   `d5340af2f751d065e57717acc263b2cedb0c2f2c16d1648a4e06a20cba8a4748`.
+- **RelaySwarm Sapflow cache copy.** The local follow-up `80d3031`
+  streams each complete media response into a bounded staging file before
+  publishing it. The macOS arm64 replay compared this path with `74e1340`
+  using fMP4 from Sapflow `e57b915` and stock FFmpeg 8.0.1 at 720p and
+  2160p. The two packagers received the same compressed input at each
+  resolution. Each packager and resolution ran twice per code revision
+  with reversed order. All 16 runs preserved the exact published object
+  bytes. Sampled peak Node broadcaster ArrayBuffer growth was 2.48 MB
+  before and 1.74–1.75 MB after for the 720p fixtures. It was 22.50 MB
+  before and 11.81–12.46 MB after for the 2160p fixtures. These are
+  per-process buffer readings from loopback replay. Publication timing
+  varied. The 103-test broadcaster suite passed, including actual stock
+  ingest and the staging failure and retry regression. The replay seal is
+  `ca9d1b8f62a4168d0d2e605cf89a2b64dc5ea38e10920567720a46c2ebc67e77`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -934,6 +948,27 @@ retain the complete source and binary identities.
   Safari playback and seek still need a foreground run. The sessions,
   drivers, profiles and fixture servers were closed. The Safari seal is
   `74bc50e732172e826c919938002ec017f1722897a6953b7d3902e9f7e168fc29`.
+- **P12 Safari foreground seek witness.** The exact candidate ran both
+  packagers with freshly matched media in visible Safari 17.6 documents.
+  The Sapflow document received no trusted Start event and made zero
+  media requests. Stock FFmpeg reached 360p, recorded 64 ms seek recovery
+  to 24 seconds and played through to the end without reported drops,
+  stalls or media errors. The browser returned zero for the frame
+  callback's media timestamp while callbacks and decoded-frame counts
+  advanced. The original timestamp-based seek assertion failed. Both
+  test sessions, drivers and fixture servers closed and scratch was
+  removed under seal
+  `79c76b0decb8a429e5b7ae908cadef8c7f102b54e92a6e1f81def170cea0c916`.
+  A follow-up on the same source used hit-tested trusted clicks. Both
+  arms decoded 240p and 360p and restored the origin loader. Each fetched
+  29 signed origin fragments. Native seek events, decoded-frame counters
+  and an advancing playhead confirmed recovery after a seek to 24 s.
+  Safari still returned zero for both frame callback media timestamps.
+  It reported one dropped frame for Sapflow and zero for stock FFmpeg.
+  Both recorded zero stalls or media errors. The follow-up kept the
+  original timestamp assertion red and verified session and scratch
+  cleanup under seal
+  `e9ac24bee7e25d837eb94b9a709e484684a54d7c38bea77f4ebadf1253316fa1`.
 - **P12 Firefox HD and UHD controls.** On the same RelaySwarm candidate,
   Firefox 152.0.6 on macOS arm64 rendered 720p, switched to 2160p and
   returned to 720p with native Sapflow `e57b915` and stock FFmpeg 8.0.1.
@@ -963,9 +998,16 @@ retain the complete source and binary identities.
   build linked 32 objects from its byte-identical archived XCFramework
   slice. The executable and link map verified the ABI version, call,
   range-request and transfer-start symbols. Build scratch was removed.
-  Runtime and downloaded release acceptance remain open. The linkage
-  evidence seal is
+  The linkage evidence seal is
   `678d7b33d3290e337fb30293d46c8ed6e2ea435efb1058395bafb97393e64f8f`.
+  The maintained Swift consumer then ran against the archived arm64 slice
+  on an iPhone 16 Simulator with iOS 18.3.1 (22D8075). It passed all 140
+  commitment vectors, 48 link traces, selection, discovery, peer budget and
+  startup policy vectors. It also verified holder and origin transfers
+  and a 263,144-byte piece range. The owned simulator and scratch were
+  removed. The runtime seal is
+  `7d64be4de09764519a513d152b665c327d49c851142d42775c9475773616ceda`.
+  Physical iPhone execution and downloaded release acceptance remain open.
   A separate consumer of that Android AAR compiled against API 35 using
   Kotlin 2.2 language and API
   settings and emitted Java 11 bytecode. A separate minified Android
