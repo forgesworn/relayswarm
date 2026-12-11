@@ -3662,6 +3662,16 @@ retain the complete source and binary identities.
   audience drops. The Sapflow fixture recorded 112 and 121. Both rooms
   reported zero stalls and zero fatal errors, and both missed the strict
   zero-drop gate. Chrome reported software video decoding throughout.
+  A readback of the sealed four-vCPU rooms measured system-wide CPU
+  pressure at 20.58% of sampled time during stock FFmpeg media playback
+  and 26.98% during Sapflow media playback. This is time with work waiting
+  for a CPU, measured across the guest. In each room both viewers had
+  higher median pressure in one-second buckets with frame drops than in
+  buckets with zero drops. The analysis required 99% CPU-sample coverage
+  and excluded drop brackets spanning bucket boundaries. Each engine ran
+  in one sequential room, so CPU pressure and container layout still need
+  separate controls. The readback seal is
+  `d7b39dd7d90f55a610b27211aab68f28994577366d05609139eaa2ec00f0e71f`.
   The first two-vCPU Sapflow room's qdisc read ended 6.334 ms outside the
   500 ms cutoff. It recorded zero shaped peer traffic and no peer
   connection in either seat. A sealed test-only overlay prearms that read
@@ -3952,8 +3962,8 @@ retain the complete source and binary identities.
   The test used an isolated loopback ADB server with USB and mDNS disabled.
   The signed test and JNI receipt seal is
   `f38d2f513624895ff0c8c1c013a31891e32ed43dd8917632c5f518eee15696f3`.
-  The terminal reported an unrelated PID during its cleanup scan. A separate
-  readback verified both owned children were gone, all three private ports
+  The terminal flagged a third PID during its cleanup scan. A separate
+  readback verified all three PIDs were absent, all three private ports
   were free, the scratch AVD and lock were removed, and the existing ADB
   server had the same process identity. The teardown seal is
   `447f386b2f5be79b92f0c07593b70e77978df9b797fea06e975a08fe77160947`.
