@@ -3629,6 +3629,20 @@ retain the complete source and binary identities.
   between the first two HD compositor submissions was 81.6–87.7 ms with
   Sapflow and 53.6–59.4 ms with stock. The layout comparison seal is
   `975263c03364136ed48af0fd7d513e077cefb4a7244ccc213dac61ecacde6cf1`.
+- **HD startup clock readback.** All eight Chrome windows began with
+  the same encoded HD keyframe within each comparison, and their first
+  two video media timestamps were 33 ms apart. Time from first append
+  to first compositor submission overlapped between packagers. The
+  first rendered PTS was 8.021 s with Sapflow and 8.000 s with stock at
+  the same playlist position. An offline hls.js 1.7.3 replay on a
+  separate 240p fixture reproduced the offset. The Sapflow fragment's
+  AAC began 21 ms before its first video sample, so hls.js anchored the
+  timeline to audio. Stock anchored to video. Shifting both track clocks
+  together preserved the difference. Aligning only audio to the video
+  start in an in-memory copy removed it. This isolates a timing variable
+  for a future browser comparison. The effect on compositor scheduling
+  and continuous audio remains open. The readback seal is
+  `ce24eb0be704b26d7c685b2d83586735dc170571af6af2ef14a0bdaae6fefa89`.
 - **Linux headroom preflight.** The paired CPU and playback comparison
   uses benchmark revision `2b08c12` and the retained Sapflow and stock FFmpeg
   fixture. The linked +3-second comparison uses revision `9d946d0`, which
@@ -4222,8 +4236,8 @@ retain the complete source and binary identities.
   packets. The packagers differed by one AAC access unit at each edge.
   Test browsers, profiles and scratch were removed under terminal seal
   `4301e19251d7d1a97fead5182c4de9a97856d4a716fffa93380d8fc8c72a4c1b`.
-  Hosted peer transfer, quality switching, seek, durable upload quota
-  and the origin kill control remain open on this candidate.
+  The separate desktop controls replay below covers local quality
+  switching, seek and the origin kill control.
 - **P12 Firefox peer delivery.** Firefox 152.0.6 received zero peer bytes
   in six loopback rooms on `74e1340`. The Sapflow release and stock
   FFmpeg 8.0.1 arms both played 240p from origin for 19.0–20.1 s,
@@ -4240,11 +4254,35 @@ retain the complete source and binary identities.
   completed gathering with zero candidates and ICE error 701. The
   offline profile was still gathering at a four-second cutoff.
   [ICE error reference](https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnectionIceErrorEvent/errorCode)
-  The hosted peer journey, both-quality switch, seek and origin kill
-  checkpoints remain open. Browser profiles, relays, listener sockets
-  and media scratch were closed and removed. The paired receipts and
+  The hosted peer journey remains open. Browser profiles, relays,
+  listener sockets and media scratch were closed and removed. The paired receipts and
   standalone control are sealed under SHA-256
   `75c3fe6346def94b126c81e5caefde212f052ce2ae9c779477b5d71af84a6c11`.
+- **P12 desktop controls.** On candidate `74e1340`, native Sapflow
+  `e57b915` and stock FFmpeg 8.0.1 supplied matching 30 s VOD fixtures
+  with 900 source AVC samples and 1,406 common interior AAC access units
+  per rendition. At the 8 s and 24 s video boundaries, the same AAC
+  sample starts the next Sapflow fragment and ends the preceding stock
+  fragment. Sapflow's audio DTS stays continuous across both cuts. The
+  exact Firefox 152.0.6 foreground gate stopped on both arms because
+  the visible documents lacked desktop focus. A
+  separate visible-document replay used trusted Start and origin-only
+  controls. Both arms switched 240p to 360p to 240p and restored the
+  origin loader with zero peers. After a 1.90 s backward seek, the
+  first rendered frame's media timestamp was within 13 ms of the seek
+  target in both arms. Both fetched fresh origin media after
+  disabling the peer loader, and signed object checks verified the
+  served bytes. Both counted zero stalls, fatal or native media errors.
+  Stock recorded one nonfatal startup buffer-gap jump. The strict
+  foreground gate, hosted peer journey and upload quota remain open.
+  The diagnostic seal is
+  `3995448d8d383ae7fbbf00dc99248568ef8c68b9002a5ab5c623450d5c08ca73`.
+  On installed Safari 17.6, both arms reached the ready player while the
+  Mac was at the login window. Both documents remained hidden, and the
+  diagnostic click yielded zero trusted Start events or media requests.
+  Safari playback and seek still need a foreground run. The sessions,
+  drivers, profiles and fixture servers were closed. The Safari seal is
+  `74bc50e732172e826c919938002ec017f1722897a6953b7d3902e9f7e168fc29`.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
@@ -10974,7 +11012,13 @@ views were foreground. Sustained UHD compositor timing matched within
 the browser's reported metadata. Four short single-fragment windows
 produced zero drops and stalls with complete visibility sampling. Stock
 showed a shorter interval between the first two HD compositor submissions
-in both tests. Physical display and peer delivery remain separate gates.
+in both tests. An offline hls.js replay isolated a 21 ms media timestamp
+difference. Its effect on first-frame cadence still needs a controlled
+browser test. Both packagers also completed local Firefox quality
+switches and seeking in visible documents without desktop focus. Safari
+17.6 reached the ready state in hidden documents at the Mac login window.
+Foreground Safari playback, physical display and peer delivery remain
+open.
 [Live delivery and browser results](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
 ## Local qualification checkpoint — 10 December 2026

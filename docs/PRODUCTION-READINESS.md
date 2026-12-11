@@ -33,7 +33,13 @@ views were foreground. Sustained UHD compositor timing matched within
 the browser's reported metadata. Four short single-fragment windows
 produced zero drops and stalls with complete visibility sampling. Stock
 showed a shorter interval between the first two HD compositor submissions
-in both tests. Physical display and peer delivery remain separate gates.
+in both tests. An offline hls.js replay isolated a 21 ms media timestamp
+difference. Its effect on first-frame cadence still needs a controlled
+browser test. Both packagers also completed local Firefox quality
+switches and seeking in visible documents without desktop focus. Safari
+17.6 reached the ready state in hidden documents at the Mac login window.
+Foreground Safari playback, physical display and peer delivery remain
+open.
 [Live delivery and browser results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
 ## Local qualification checkpoint — 10 December 2026
