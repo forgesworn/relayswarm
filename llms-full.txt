@@ -3494,6 +3494,22 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md#privacy-and-limits) and the [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md). |
 
+## Durable reporting with both 720p packagers (11 December 2026)
+
+On RelaySwarm `09c6c50`, Chrome 158 on macOS arm64 played the fixture
+served with either native Sapflow `d917072` or stock FFmpeg 8.0.1.
+Both runs verified trusted opt-in, two cumulative reports and trusted
+withdrawal. The replacement collector opened the same private state and
+lease. A duplicate left the acceptance timestamp intact. The records were
+present at roughly 295 seconds and erased at the next observation around
+302 seconds under the default five-minute retention. The restored disabled
+state rejected submissions and the browser sent no reports during playback.
+
+The 60-second loopback fixtures had the same 1,800 AVC and 2,812 common AAC
+payloads. The stock fixture included one extra AAC packet at each boundary.
+Manifest SHA-256
+`862335d159f8a2bd062af5640ba26db4d43b99e9ec2cfb5e194182efe58468a8`.
+
 ## Signed HLS with the published Swift SDK source (11 December 2026)
 
 RelaySwarm `09c6c50` passed 65 protocol checks and six signed-media
