@@ -3668,7 +3668,7 @@ retain the complete source and binary identities.
   for a CPU, measured across the guest. In each room both viewers had
   higher median pressure in one-second buckets with frame drops than in
   buckets with zero drops. The analysis required 99% CPU-sample coverage
-  and excluded drop brackets spanning bucket boundaries. Each engine ran
+  and omitted buckets with a boundary-spanning drop. Each engine ran
   in one sequential room, so CPU pressure and container layout still need
   separate controls. The readback seal is
   `d7b39dd7d90f55a610b27211aab68f28994577366d05609139eaa2ec00f0e71f`.
@@ -4006,8 +4006,23 @@ retain the complete source and binary identities.
   expected rejection and accepted zero bytes. The run verified process
   and scratch cleanup. Its terminal seal is
   `db13b2c40d1701c32a95800971cb369128c3cfd4370e38dfbac89c1eeae58b87`.
-  The paired Sapflow fixture and physical or public-network playback
-  remain open.
+  A paired host-only repeat passed all six cases for Sapflow `6fece55`
+  and stock FFmpeg 8.0.1, using the same Chrome build, Swift executable
+  and encoded 240p and 360p source inputs. The private fixture provider
+  kept the maintained case file unchanged and verified the media bytes
+  before and after each arm. Each rendition matched 240 ordered AVC
+  packets and 374 contiguous AAC-LC access units. The packagers produced
+  different AAC configuration bytes. Sapflow omitted one AAC access unit
+  at each edge of the eight-second window. Exact configuration admission
+  first refused the fixture under seal
+  `033883626cf1396c22216725a4db5dadaab7e009e3336b50cf5dbfb9e77322e0`.
+  The repeat checked both observed configurations as AAC-LC, 48 kHz and
+  mono and verified the shared audio packets. Author and delegate each
+  verified the actual low-rendition object in Swift, 109,555 bytes with
+  stock FFmpeg and 111,675 with Sapflow. All four negative cases accepted
+  zero bytes in both arms. Process and scratch cleanup passed under seal
+  `2c7a3a65bc433e65cb78aff5063580ddad1a7b92cf940034d7cc9a796772b302`.
+  Physical and public-network playback remain open.
 
 ## Live delivery qualification (8 December 2026)
 
