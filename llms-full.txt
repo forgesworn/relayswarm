@@ -3945,7 +3945,19 @@ retain the complete source and binary identities.
   Its exact inventory retains DEX, the FFI and JNI libraries and eight
   Kotlin built-ins. The two-arm terminal seal is
   `8bbcbf57533a8f381fc51cf8da51ac5dfe4dde23b95e764dce88e18c636fa523`.
-  APK signing, JNI execution and physical-device playback remain open.
+  A disposable Android 15 API 35 arm64 emulator installed a locally signed
+  copy of that exact APK. The installed APK digest matched the signed copy,
+  the consumer activity finished, and JNI returned the expected maximum
+  of three holders and 2,000 ms origin reserve. The guest had 4 KiB pages.
+  The test used an isolated loopback ADB server with USB and mDNS disabled.
+  The signed test and JNI receipt seal is
+  `f38d2f513624895ff0c8c1c013a31891e32ed43dd8917632c5f518eee15696f3`.
+  The terminal reported an unrelated PID during its cleanup scan. A separate
+  readback verified both owned children were gone, all three private ports
+  were free, the scratch AVD and lock were removed, and the existing ADB
+  server had the same process identity. The teardown seal is
+  `447f386b2f5be79b92f0c07593b70e77978df9b797fea06e975a08fe77160947`.
+  Physical-device playback and 16 KiB runtime execution remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
   passed for the base stack, the disabled HTTPS profile and the enabled
