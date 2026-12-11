@@ -3748,9 +3748,15 @@ retain the complete source and binary identities.
   terminal archives and permits correctly hashed empty diagnostics.
   Its seal is
   `7d7a858956c34ed31bb6b48ed109b8f6480e2a77214bf8228562212bd7bd1d57`.
-  Fourteen offline checks passed. The unchanged matched release benchmark
-  then entered its build stage using the verified local lane. Live
-  measurements remain open.
+  The first direct run built the native release and prepared all three
+  renditions. Its comparison guard refused its own queue lock before
+  running any arm. The run verified cleanup and sealed its terminal as
+  `3d29424d9055b6d935e1495aa45893ef3b866743017c76bc9b70351e626bd6b5`.
+  A second direct launcher admits that exact owned lock during measurement
+  and checks for other lane owners. It passed the real lock controls and
+  fourteen offline checks. The live retry began using the identical
+  workload. Its launcher seal is
+  `5eea7827f757a6862fd135d9ae67c9818c259f4b01815262ad9742e722535524`.
 - **Prepared fMP4 layout.** An offline inspection verified all eight
   sampled media bodies against the sealed V12 fixture catalogue. Each
   Sapflow two-second segment contained ten `moof`/`mdat` pairs. Each
