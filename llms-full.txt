@@ -3657,8 +3657,25 @@ retain the complete source and binary identities.
   in both CPU masks, including both paced fixture probes and verified guest
   teardown. Its seal is
   `681d46faa311d913dfe3f454668f4ded694d222cd4e063f59c8d5cb6a90d5f57`.
-  The first timed block booted. The timed CPU and linked delay results
-  remain open.
+  In the first timed block, both four-vCPU arms completed their isolation
+  and no-peer checks. The stock FFmpeg fixture recorded 46 donor and 56
+  audience drops. The Sapflow fixture recorded 112 and 121. Both rooms
+  reported zero stalls and zero fatal errors, and both missed the strict
+  zero-drop gate. Chrome reported software video decoding throughout.
+  The first two-vCPU Sapflow room's qdisc read ended 6.334 ms outside the
+  500 ms cutoff. It recorded zero shaped peer traffic and no peer
+  connection in either seat. A sealed test-only overlay prearms that read
+  without changing the cutoff or the existing browser and playback checks.
+  Three offline tests passed. The overlay seal is
+  `fa7e34ff8464d6935e4f7924fbe01a5c15d6570c4eeb73b106533719304873df`.
+  The first four-room block is sealed as
+  `0d65d13ca905410f927d16551857815d5fb97bf0d07c95d57cae310bd010cc2a`.
+  Stock FFmpeg at two vCPUs recorded 88 donor and 100 audience drops, with
+  three audience stalls. The block report found playback exposure and
+  median latency unmatched between the two CPU masks in each packager.
+  The qdisc timing failure stopped the second block. Host cleanup and
+  guest teardown verified. The linked +3-second watcher stopped before
+  playback because the headroom prerequisite failed.
 - **P03 wider HLS with stock FFmpeg fixtures.** Chrome 158 on macOS arm64
   loopback passed on exact candidate `74e1340`. Eight signed-context tests
   passed. The 240p/360p fMP4 receiver accepted verified peer fragments at
@@ -3670,6 +3687,14 @@ retain the complete source and binary identities.
   seal is
   `07476c5e3a40a5ae0afeef7985424c4ec20b25f2103ee8a6b93fbf2a159f307c`.
   Physical-device and other browser coverage remain open.
+- **Paired prepared LL-HLS.** A staged test admits matching one-second
+  prepared Sapflow and stock FFmpeg objects. The frozen browser fixture
+  supplies identical playlist and warm-delta behaviour, with both
+  signed peer-part checkpoints retained. Two offline controls passed.
+  The seal is
+  `bf09f73a00afc5587baacfa30fc149b7ee8a9a4ac4add2a3f676bcbc7c1a75d6`.
+  Browser playback and native LL-HLS part, delta and blocking behaviour
+  remain open.
 - **Paired fMP4 fixture admission.** The candidate's unpaced whole-object
   uploader admits up to 2,500,000 bytes per object at the maintained
   1,250,000 bytes/s contributor setting. All 159 retained UHD fragments per
@@ -3710,7 +3735,31 @@ retain the complete source and binary identities.
   per-process CPU and RSS results. Twelve offline tests passed. The kit
   seal is
   `15b3615a55d6fb4c10a5f6ebf04d0bdcace17494bc18f9c5d87c157f36902c0c`.
-  The release build and live measurements remain open.
+  A standalone check compiled the exact sender trace module against a
+  synthetic counter source. It verified that partial writes, duplicate
+  positions and acknowledgement redistribution cannot complete a marker
+  early. The check seal is
+  `57c7a3abff7f1cd8b2b4fa77bf2ed2b1ecd66c0e8ebdf7aec51a658e65338630`.
+  A one-shot host watcher passed four offline controls. Its seal is
+  `ac15c4a018323588a89f2462a3f57da3e4ee54325e0f87143336e2e0e6b0d73d`.
+  It recorded a no-start disposition when the Swift watcher declined to
+  launch its retry. The earlier handoff verifier rejected a valid empty
+  CPU diagnostic log. A new private launcher authenticates the original
+  terminal archives and permits correctly hashed empty diagnostics.
+  Its seal is
+  `7d7a858956c34ed31bb6b48ed109b8f6480e2a77214bf8228562212bd7bd1d57`.
+  Fourteen offline checks passed. The unchanged matched release benchmark
+  then entered its build stage using the verified local lane. Live
+  measurements remain open.
+- **Prepared fMP4 layout.** An offline inspection verified all eight
+  sampled media bodies against the sealed V12 fixture catalogue. Each
+  Sapflow two-second segment contained ten `moof`/`mdat` pairs. Each
+  corresponding stock FFmpeg segment contained one pair, one `styp`
+  and two `sidx` boxes. Samples used media sequences 11 and 19 at
+  720p and 2160p and had the same input keyframe hash in each pair.
+  The sample establishes a container difference. Its effect on
+  playback remains unmeasured. The inspection seal is
+  `00aa33908d09aadcc709a29ff689b6564bd866dac9fcd7649efec6ba116cae0a`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -3774,6 +3823,14 @@ retain the complete source and binary identities.
   Their respective input seals are
   `041603f750905f24c2686aae7f5a92a16b651062fd84f56a49a60be8991601f1` and
   `42bc4434ceb0804f8171303cb2e2daf860dca83a9998a1963751b43192247b83`.
+  The independent Android launcher authenticates the exact Swift and
+  packager terminal archives and uses the direct SDK path only after a
+  verified clean Gradle failure. Five offline controls passed. Its seal is
+  `e1395b351fe20b3eb736bdbafc6b964b8966f7f80e749b1b958273fe09b9825f`.
+  A separate one-shot observer passed four offline controls. It refused
+  before starting Android because the previous Swift and packager watchers
+  had reported no-start outcomes. Its seal is
+  `308402b432b90876c91f20a3b47835066149e9a166a355f62aa4ffee3145e404`.
   Android APK build, JNI execution and physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
