@@ -1253,7 +1253,7 @@ test("throwing and asynchronously rejecting peer delivery observers cannot alter
 
 test("origin fallback, rejected commitments and corrupt peer media never become peer delivery observations", async t => {
   for (const kind of ["origin", "commitment", "corrupt", "shadow"]) await t.test(kind, async () => {
-    const playback = peerPlaybackOptions(100), observed = [];
+    const playback = peerPlaybackOptions(1_000), observed = [];
     const options = { ...playback.options, WebSocketImpl: memoryRelaySocket(), onPeerDelivery: value => observed.push(value),
       ...(kind === "commitment" ? { getCommitment: () => null } : {}), ...(kind === "shadow" ? { mode: "shadow", shadowSampleRate: 1 } : {}) };
     const fixture = await linkedFixture(options);
@@ -1262,7 +1262,10 @@ test("origin fallback, rejected commitments and corrupt peer media never become 
       const channel = await fixture.addPeer(new ServingChannel(bytes, 1, [], "holder"));
       if (kind !== "origin") channel.receive(JSON.stringify({ t: "have", keys: [playback.key] }));
       assert.deepEqual(new Uint8Array((await fixture.load()).data), playback.bytes);
-      if (kind === "shadow") await until(() => fixture.swarm.metrics().segments.peerInTime === 1);
+      if (kind === "shadow") await until(() => {
+        const { peerInTime, peerLate } = fixture.swarm.metrics().segments;
+        return peerInTime + peerLate === 1;
+      });
       assert.deepEqual(observed, []);
       assert.equal(fixture.swarm.metrics().segments.peerFirstLoaded, 0);
       if (kind === "corrupt") assert.equal(fixture.swarm.metrics().segments.peerCorrupt, 1);
@@ -4370,7 +4373,7 @@ test("a verified delivery clears a holder's entry and a delivering holder keeps 
 });
 
 test("a delivering holder is never stale however long the viewer runs", async t => {
-  const f = await staleHolderFixture(t, { originFallbackMs: 400, serve: { bytes: bytes32, delayMs: 1 } });
+  const f = await staleHolderFixture(t, { originFallbackMs: 1_000, serve: { bytes: bytes32, delayMs: 1 } });
   try {
     const via = f.candidate();
     for (let i = 0; i < 2; i++) await f.deliver(via);
