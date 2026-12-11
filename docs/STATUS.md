@@ -573,8 +573,24 @@ retain the complete source and binary identities.
   Nine offline handoff tests passed. Its source manifest seal is
   `50cfa2e47645e55b3ef4487fbc4141f7bbec17a38fd0b5d314eed6642ca97050`.
   The recovered paired fixture passed its original byte and catalogue
-  checks. The exact `74e1340` Linux runtime admission, playback and
-  strict scoring remain open.
+  checks. The Ubuntu arm64 run completed with four vCPUs and
+  Chrome 159.0.8154.58. Guest teardown, VM reaping and both evidence
+  manifests verified. Chrome's frame-drop counter failed the quality
+  gate in all eight windows, including the four origin-only controls.
+  Viewers recorded approximately 8,100–9,000 frame callbacks and
+  similarly high drop counters per window, with zero stalls or fatal
+  errors. The playback cause is open.
+  The Sapflow arm used the retained `6fece55` fixture. Its first pair
+  measured 81.23 MB less matched origin traffic and 81.68 MB verified
+  audience peer bytes, with about 10 seconds added median lag.
+  The second peer window missed the cap witness deadline. Its qdisc
+  readback finished 947 ms after cutoff against the 500 ms bound.
+  Stock FFmpeg completed both cap witnesses and measured 14.70 and
+  15.30 MB less matched origin traffic, with 14.79 and 15.40 MB
+  verified audience peer bytes. Only its second pair passed the lag
+  comparison. Neither packager qualified for sustained delivery.
+  The terminal evidence manifest SHA-256 is
+  `df3637db8dcb723bcb378281622336db5bc227b7338fc7126c3db6c63087820d`.
   At the 10 Mbit/s donor cap, three seconds allow up to 3.75 MB of
   traffic at line rate. In the sealed Sapflow and stock FFmpeg fixtures,
   the median 720p object takes 0.62 seconds to serialise at that rate.
@@ -591,7 +607,8 @@ retain the complete source and binary identities.
   and invalid initialisation-object credit. Staging reproduced the
   pinned overlay from its read-only guest layout. The source seal is
   `35565813e781ea707a337505e89153b73d6bdde0403e5caea2504f9cf6063aff`.
-  The live delay measurement remains pending.
+  The serial watcher verified release of the comparator VM and
+  started the live delay measurement.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
