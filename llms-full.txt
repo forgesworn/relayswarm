@@ -3661,6 +3661,25 @@ retain the complete source and binary identities.
   drops, stalls and errors. Neither control represents a production
   change. The paired comparison seal is
   `5fd19c7ee92fb79c8ab6dfd54b654424479ef8630ceee9015d635ff4c22edf40`.
+- **Paired HD and UHD live startup.** RelaySwarm `74e1340` and headed
+  Chrome 158 with VideoToolbox played advancing whole-segment fMP4 from
+  paced Sapflow `e57b915` and stock FFmpeg 8.0.1. Two reversed blocks
+  per resolution used the same input for both packagers. All eight
+  origin-only windows recorded zero drops, stalls and fatal errors while
+  the packager continued to publish. The post-window readback verified
+  six signed objects per viewer. The first media requests matched source
+  GOPs. First submitted frames differed by 28–95 ms in media time between
+  pairs. At 720p the faster packager for the first-to-second
+  submission interval changed with run order. At 2160p Sapflow reached
+  the first submission in 100.8 and 159.2 ms after Start, compared with
+  286.2 and 233.7 ms for stock. The next frame followed in 67.3 and
+  60.9 ms for Sapflow and 56.1 and 54.1 ms for stock. Every initial
+  seek was already inside the first browser-reported buffered range.
+  The first trial used a seven-segment retained playlist and reached
+  signed verification after the first fragment expired. The passing
+  trial retained eleven, with the same seven-segment starting inventory.
+  The seal is
+  `a813b93509b012a06a2d168417add5b30f8d427273b7bde97743c0694ebec58f`.
 - **Linux headroom preflight.** The paired CPU and playback comparison
   uses benchmark revision `2b08c12` and the retained Sapflow and stock FFmpeg
   fixture. The linked +3-second comparison uses revision `9d946d0`, which
@@ -11057,6 +11076,13 @@ improvement of 26.1 ms. The adjusted and stock arms each led three blocks.
 The clock control changed the relative audio/video timing by 21 ms.
 An HLS playlist start hint preserved media timing and triggered a startup
 seek. It reduced the gap in five of six blocks. Stock led in five blocks.
+The advancing live comparison passed all eight signed origin-only 720p
+and 2160p windows. Sapflow reached first submission sooner in both UHD
+blocks and stock had the shorter first-to-second interval in both.
+The HD interval lead reversed with run order. The first submitted
+frames differed in media time within the same GOP. All live starts sought
+inside the first buffered range, so the VOD seek control adds no
+demonstrated benefit to these live windows.
 Both packagers also completed local Firefox quality
 switches and seeking in visible documents without desktop focus. Safari
 17.6 reached the ready state in hidden documents at the Mac login window.

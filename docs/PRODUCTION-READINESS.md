@@ -40,6 +40,13 @@ improvement of 26.1 ms. The adjusted and stock arms each led three blocks.
 The clock control changed the relative audio/video timing by 21 ms.
 An HLS playlist start hint preserved media timing and triggered a startup
 seek. It reduced the gap in five of six blocks. Stock led in five blocks.
+The advancing live comparison passed all eight signed origin-only 720p
+and 2160p windows. Sapflow reached first submission sooner in both UHD
+blocks and stock had the shorter first-to-second interval in both.
+The HD interval lead reversed with run order. The first submitted
+frames differed in media time within the same GOP. All live starts sought
+inside the first buffered range, so the VOD seek control adds no
+demonstrated benefit to these live windows.
 Both packagers also completed local Firefox quality
 switches and seeking in visible documents without desktop focus. Safari
 17.6 reached the ready state in hidden documents at the Mac login window.
