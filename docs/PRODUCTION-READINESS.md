@@ -171,6 +171,9 @@ The October entries record earlier deployed pilots.
   Android, Apple and binary verification jobs. Release attachment was skipped
   in this rehearsal.
   [Packaging run](https://github.com/forgesworn/relayswarm/actions/runs/48186118248)
+  The local `999b4d8` candidate then passed copied JavaScript/WASM asset
+  verification, offline installation and native/HTTP consumer checks.
+  [Local package qualification](STATUS.md#local-javascript-and-wasm-package-qualification-11-december-2026)
 - **P10 transport.** On macOS arm64 loopback, the pinned Swift SDK verified
   108,347 object bytes from two Chrome holders with zero Swift origin bytes.
   [Hosted interoperability](STATUS.md#hosted-swift-and-chrome-object-transfer-8-december-2026)

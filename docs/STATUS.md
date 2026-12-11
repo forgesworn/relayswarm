@@ -18,6 +18,25 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Local JavaScript and WASM package qualification (11 December 2026)
+
+The 487-member candidate package from `999b4d8` passed offline
+installation on macOS arm64 with Node 24.21.0 and 22.13.0. Each fresh
+consumer imported all 13 public entry points and read package metadata.
+All five locally copied build assets matched their SHA-256 entries. The
+WASM in the package and both installed copies matched the tracked binary
+and its source stamp.
+
+Independent Node 24 processes transferred and verified 131,097 bytes
+with zero origin requests and refused an overwrite. Node 24 and 22.13
+also verified HTTP fallback and rejected corrupted origin bytes. Node
+22.13 refused a peer-only request with the expected Node-API 10
+requirement. The installed Sapflow fixture suite passed 24 of 24 on an
+unchanged rerun after one first-start timeout. Both receipts were
+retained. Final hosted CI and published-asset readback remain open.
+Evidence manifest SHA-256
+`8a4c4948c302924980c6230cd1cfa9d920f56274a305924ac7cd06ac3bd71922`.
+
 ## Browser ticket renewal and admission limits (11 December 2026)
 
 RelaySwarm `bb2e9730` passed 88 Node 24.21.0 checks covering admission,
