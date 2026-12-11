@@ -18,6 +18,40 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Sapflow whole-segment reloads (11 December 2026)
+
+RelaySwarm `be3fb57` negotiates a single wait for the next completed segment
+with Sapflow `558afbf` on a private loopback viewer listener. Sapflow
+enables the feature through `SAPFLOW_WHOLE_RELOAD=1` in whole mode.
+
+In matched paced RTMP tests with two-second GOPs, timed against the same
+Sapflow origin, media-playlist requests fell from 31 to 4 in 7.81 s at
+720p30 and from 32 to 4 in 8.19 s at 2160p30. Four subsequent playlist
+advances arrived 51–90 ms earlier at 720p and 51–195 ms earlier at 2160p.
+Both versions produced identical media bytes and verified five signed
+contexts per resolution. Through their polling controls, legacy Sapflow
+and stock FFmpeg 8.0.1 each used 31 media-playlist requests per mirror at
+both resolutions. The packagers saw the same encoded AVC/AAC input and
+FFprobe verified the same 60 opening AVC packets at each resolution.
+This loopback sample measures source requests and publication timing.
+Manifest SHA-256
+`b620a9fc31d80efa849063a99aabad7545900eaaae6b411339a3d1bf2b3ad043`.
+
+## Local JavaScript release rehearsal (11 December 2026)
+
+The maintained release builder packaged RelaySwarm `be3fb57` offline into
+a 487-member development tarball at version 0.4.4, SHA-256
+`6411ed9807dcccb741086955ca3cb9945cb2510a697128a01ed712b1e88b034d`.
+A fresh Node 24.21.0 consumer verified 131,097 bytes over HyperDHT with
+zero origin reads. A fresh Node 22.13.0 consumer verified the trusted
+HTTP fallback and exercised the corrupt-response and peer-only rejection
+paths. Both consumers imported all package entry points. The independent
+offline installs used the locally cached compatible dependency metadata
+through 5 December 2026. The installed Sapflow pipeline suite passed all
+16 tests under Node 24. Hosted candidate CI and published release
+acceptance remain open. Manifest SHA-256
+`68308b16e10d9b3c365e53f38ce8e4a354be43e90f50515f6e5dcc2d44068ead`.
+
 ## Sapflow broadcaster readiness (11 December 2026)
 
 RelaySwarm `aa7ef22` wakes startup callers after installing both playlists

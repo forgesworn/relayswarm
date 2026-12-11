@@ -161,6 +161,10 @@ It discovers support from the source response and resumes paced playlist
 reads when the wait fails or the Sapflow presentation changes. Older
 Sapflow origins use paced playlist reads throughout.
 
+Set `SAPFLOW_WHOLE_RELOAD=1` on a dedicated Sapflow listener for RelaySwarm.
+Keep that listener private when the same host also serves public viewers
+through a reverse proxy.
+
 The last complete publication stays available
 during an upstream outage. After a restart with the same event and verified
 publisher state, the broadcaster can reopen that snapshot with the same
