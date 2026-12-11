@@ -3777,8 +3777,24 @@ retain the complete source and binary identities.
   The exact private timer module then compiled with a single-function
   lint exception. Two real Node-to-Rust probes enclosed all replies, with
   tightest brackets of 0.073 ms and 0.151 ms. The shipping server builds
-  unchanged. The three-rendition retry is running under launcher seal
-  `265a435512c4eb3c63ee0c2ec38c03c136dbcab8b14d222b4d23e6fbf9df165d`.
+  unchanged. All four 1080p arms of the next live run matched their
+  AVC and AAC interior hashes. At 1080p, Sapflow used 0.5–0.6% of one
+  CPU core and 18.9–19.1 MiB sampled peak process RSS. Stock FFmpeg
+  used 0.8% and 25.8–28.1 MiB. The p95 segment readiness upper
+  bounds were 25.3–27.9 ms for Sapflow and 36.6–36.7 ms for stock
+  FFmpeg. The corresponding timing intervals overlap. Sapflow served
+  HTTP and stock FFmpeg published final files, so these RSS
+  measurements cover only the individual packager processes.
+  One 720p Sapflow arm missed the sender pacing gate. One 2160p stock
+  FFmpeg arm missed the publication bracket gate. These comparisons
+  remain incomplete. The run finished all twelve arms, cleaned up and
+  sealed the terminal as
+  `5c24162cc3e85e22064aaf15d4c7340b8a3d71795a1f6a0d5b33230684356d57`.
+  An exact repeat of the 720p and 2160p inputs reverses the first
+  engine order and retains raw IDR and publication timing whenever
+  available. It keeps the original gates and uses the same native
+  executables. It is running under launcher seal
+  `fc997f94e5723cff5f27a69b4f5ba597bd1f5bf17b174ee5a0dcff4f7048af18`.
 - **Prepared fMP4 layout.** An offline inspection verified all eight
   sampled media bodies against the sealed V12 fixture catalogue. Each
   Sapflow two-second segment contained ten `moof`/`mdat` pairs. Each
@@ -3796,8 +3812,8 @@ retain the complete source and binary identities.
   `1c964f01968e30eb333a656f6caf47abe1684856eae6888cdbb4fef6b2119335`.
   A separate V12 replay adapter keeps the four-vCPU, two-viewer room
   and uses a fresh signed whole-segment witness in both renditions
-  before each trial. It schedules the admission order as original,
-  coalesced, coalesced, original. Three offline controls passed under
+  before each trial. The run order is original, coalesced, coalesced,
+  original. Three offline controls passed under
   seal `3e77815eedb5bc3bb01e618ded98b1ea6547c5f1a68a9565c1e3aaea0f159357`.
   Recovery of the exact historical media archive and browser execution
   remain open.
