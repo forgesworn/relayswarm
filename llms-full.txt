@@ -4059,6 +4059,15 @@ retain the complete source and binary identities.
   average 25.16–25.17 Mbit/s. These bounds cover serial transmission
   from one capped donor. Measured peer savings also depend on when
   transfer can start, protocol overhead and any other sources.
+  A separate prepared-fMP4 adapter for `74e1340` holds the RelaySwarm
+  delivery mode, eight-second donor target and calibrated 10 Mbit/s
+  cap fixed. It compares eight- and eleven-second audience targets
+  in two reversed five-minute pairs per packager. Eight offline test
+  groups passed, including rejection of the wrong cap, target, order
+  and invalid initialisation-object credit. Staging reproduced the
+  pinned overlay from its read-only guest layout. The source seal is
+  `35565813e781ea707a337505e89153b73d6bdde0403e5caea2504f9cf6063aff`.
+  The live delay measurement remains pending.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
