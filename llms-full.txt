@@ -4160,6 +4160,21 @@ retain the complete source and binary identities.
   of the counts remain open. Guest teardown and VM reaping passed under
   terminal manifest SHA-256
   `805aa0a7cc05017d479a3c2e2af3319ba36d79721036d2b9f54817e0e1ed014f`.
+  A follow-up stock-origin room traced one Chrome renderer while the
+  other seat used the original instrumentation. Both seats accepted the
+  same objects and origin body bytes as both prior stock rooms. Over
+  the fixed 10-second donor trace, Chrome selected 299 distinct video
+  timestamps and submitted 298 to its software compositor. All 297
+  page frame callbacks matched submitted timestamps exactly. In that
+  interval the browser drop counter rose by 297 and the native renderer
+  emitted 299 one-count drop events. The native event carries a count
+  and player identity. It supplies no media timestamp for the reported
+  drop. [Chromium 159 renderer source](https://github.com/chromium/chromium/blob/159.0.8154.58/media/renderers/video_renderer_impl.cc#L788)
+  Both seats still failed the strict drop gate, with zero stalls or
+  fatal errors. Physical display evidence remains open. The exact
+  scoring replay, guest unmount, Chrome worker exits and VM reaping
+  passed under terminal manifest SHA-256
+  `19433c768728a01f69ba69476af6af0d5dc65c7bed9543287da6ea371f2941db`.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
