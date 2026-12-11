@@ -3648,7 +3648,9 @@ retain the complete source and binary identities.
   encoded samples and video timing. All 18 windows played through both
   fragment joins with zero drops, stalls and errors. The interval between
   the first two compositor submissions had medians of 81.9 ms for Sapflow,
-  56.8 ms for the clock control and 60.8 ms for stock. The control was
+  56.8 ms for the clock control and 60.8 ms for stock. Measured from Start
+  to the second submission, unmodified Sapflow and stock each led three
+  of six blocks. The control was
   faster than original Sapflow in every block (median paired difference
   26.1 ms) and split the six blocks against stock. The older native
   `6fece55` executable also improved in five of six blocks with the same
@@ -3673,8 +3675,16 @@ retain the complete source and binary identities.
   submission interval changed with run order. At 2160p Sapflow reached
   the first submission in 100.8 and 159.2 ms after Start, compared with
   286.2 and 233.7 ms for stock. The next frame followed in 67.3 and
-  60.9 ms for Sapflow and 56.1 and 54.1 ms for stock. Every initial
-  seek was already inside the first browser-reported buffered range.
+  60.9 ms for Sapflow and 56.1 and 54.1 ms for stock. Sapflow therefore
+  reached the second submission sooner in both UHD blocks, at 168.1 and
+  220.1 ms after Start, compared with 342.3 and 287.8 ms for stock. At
+  every initial requested GOP, Sapflow included the source AAC access
+  unit starting 5 ms before the keyframe. Stock started with the next
+  unit, 16 ms after the keyframe. Both retained the common interior AAC
+  in order. After subtracting a common video epoch, the AAC clocks
+  matched the source to within 0.5 ms across all eight windows.
+  Every initial seek was already inside the first browser-reported
+  buffered range.
   The first trial used a seven-segment retained playlist and reached
   signed verification after the first fragment expired. The passing
   trial retained eleven, with the same seven-segment starting inventory.
@@ -4413,7 +4423,7 @@ retain the complete source and binary identities.
   same state volume while preserving the publisher identity, operator token
   and SQLite lease inodes. The guest verified clean app stops and released
   the Compose resources, sender, listeners and VM scratch. Production
-  deployment and the HTTPS Compose overlay remain open. The terminal
+  deployment remains open. The terminal
   manifest SHA-256 is
   `a4a6db29f4089a415175c4723d0687041a37e70c6f5c585b120c61b66391f686`.
 - **Paired private HTTPS.** Standalone Caddy 2.11.7 on macOS arm64 served
@@ -4424,9 +4434,29 @@ retain the complete source and binary identities.
   delivery and alternate-origin rejection. Signed media and byte ranges
   matched the origin for stock 360p and 720p MPEG-TS and the native
   single-rendition fMP4 stream with separate initialisation. All owned
-  listeners and processes closed. The HTTPS Compose overlay and public
-  certificate and deployment remain open. The receipt seal is
+  listeners and processes closed. Public certificate and deployment
+  remain open. The receipt seal is
   `7268733da3723bde89269d64269e7d36ccb22dc6accc45a0752023ab5322c8ea`.
+- **Exact stock HTTPS container overlay.** The unmodified Compose base,
+  Caddy overlay and Caddyfile from `74e1340` ran in a disposable Ubuntu
+  arm64 guest with the pinned Caddy 2.11.7 image. The run verified the
+  selected arm64 manifest, TLS 1.3, the localhost certificate, HTTP/1.1
+  and the HTTP-to-HTTPS redirect. The client supplied the private CA
+  for this test. The waiting session returned 503 with Retry-After
+  3, then the live session delivered a signed WSS event and EOSE and
+  refused an alternate-origin upgrade. Stock Debian FFmpeg 5.1.9
+  published signed 360p and 720p MPEG-TS. Full bodies and 206 ranges
+  matched. The guest released its Compose resources, actors, images
+  and listeners. The primary client proof seal is
+  `7d50e4be98cabb1edde109fe048eb945f008b21ba11ad91ba53dcffa76a31aa9`.
+  The first recreation readback stopped on a test lookup of the removed
+  container. The supplemental trial verified a new container ID, the
+  same two named volumes and identical root and leaf fingerprints.
+  The publisher identity, signed WSS event, both full media bodies and
+  byte ranges passed again. The terminal seal is
+  `1a61e4c363cef4583c4b56415992021c2ab3467a34c0b07049fb09c035a1dea9`.
+  All owned VMs exited and their scratch was removed. Public DNS,
+  certificate issuance and deployment remain open.
 - **Local source replay.** A serial 14-file run on `065f89b`, which adds
   fixture corrections to the same runtime, passed 2,228 tests, skipped two
   and failed none. It exercised both JavaScript and WASM loader paths.
@@ -11050,8 +11080,10 @@ Sapflow integration `e57b915` passed its workspace and live smoke suites.
 Its rebuilt release binary matched the benchmark binary byte for byte.
 These tests used Sapflow's single-fragment layout and measured loopback
 packaging on macOS arm64, with overlapping p95 readiness intervals at both
-resolutions. The current Compose launcher
-uses the separate stock FFmpeg ingest path.
+resolutions. The current Compose launcher uses the separate stock FFmpeg
+ingest path. Its exact HTTPS overlay passed signed media delivery in a
+private Linux guest and retained its certificates after Caddy recreation.
+Public DNS, certificate issuance and deployment remain open.
 [Matched packaging results](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
 The paired five-minute RelaySwarm audience tests measured higher and lower
@@ -11077,12 +11109,16 @@ The clock control changed the relative audio/video timing by 21 ms.
 An HLS playlist start hint preserved media timing and triggered a startup
 seek. It reduced the gap in five of six blocks. Stock led in five blocks.
 The advancing live comparison passed all eight signed origin-only 720p
-and 2160p windows. Sapflow reached first submission sooner in both UHD
-blocks and stock had the shorter first-to-second interval in both.
-The HD interval lead reversed with run order. The first submitted
-frames differed in media time within the same GOP. All live starts sought
-inside the first buffered range, so the VOD seek control adds no
-demonstrated benefit to these live windows.
+and 2160p windows. Sapflow reached both frame submissions sooner after
+Start in both UHD blocks. Stock had the shorter interval between them in
+both blocks. The HD interval lead reversed with run order. The first
+submitted frames differed in media time within the same GOP. Sapflow
+included a source AAC access unit starting 5 ms before the keyframe in
+each initially requested fragment. Stock started with the following
+unit. Both preserved source AAC timing within 0.5 ms after subtracting a
+common video epoch. All live starts sought inside the first buffered
+range, so the VOD seek control adds no demonstrated benefit to these
+live windows.
 Both packagers also completed local Firefox quality
 switches and seeking in visible documents without desktop focus. Safari
 17.6 reached the ready state in hidden documents at the Mac login window.

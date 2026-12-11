@@ -14,8 +14,10 @@ Sapflow integration `e57b915` passed its workspace and live smoke suites.
 Its rebuilt release binary matched the benchmark binary byte for byte.
 These tests used Sapflow's single-fragment layout and measured loopback
 packaging on macOS arm64, with overlapping p95 readiness intervals at both
-resolutions. The current Compose launcher
-uses the separate stock FFmpeg ingest path.
+resolutions. The current Compose launcher uses the separate stock FFmpeg
+ingest path. Its exact HTTPS overlay passed signed media delivery in a
+private Linux guest and retained its certificates after Caddy recreation.
+Public DNS, certificate issuance and deployment remain open.
 [Matched packaging results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
 The paired five-minute RelaySwarm audience tests measured higher and lower
@@ -41,12 +43,16 @@ The clock control changed the relative audio/video timing by 21 ms.
 An HLS playlist start hint preserved media timing and triggered a startup
 seek. It reduced the gap in five of six blocks. Stock led in five blocks.
 The advancing live comparison passed all eight signed origin-only 720p
-and 2160p windows. Sapflow reached first submission sooner in both UHD
-blocks and stock had the shorter first-to-second interval in both.
-The HD interval lead reversed with run order. The first submitted
-frames differed in media time within the same GOP. All live starts sought
-inside the first buffered range, so the VOD seek control adds no
-demonstrated benefit to these live windows.
+and 2160p windows. Sapflow reached both frame submissions sooner after
+Start in both UHD blocks. Stock had the shorter interval between them in
+both blocks. The HD interval lead reversed with run order. The first
+submitted frames differed in media time within the same GOP. Sapflow
+included a source AAC access unit starting 5 ms before the keyframe in
+each initially requested fragment. Stock started with the following
+unit. Both preserved source AAC timing within 0.5 ms after subtracting a
+common video epoch. All live starts sought inside the first buffered
+range, so the VOD seek control adds no demonstrated benefit to these
+live windows.
 Both packagers also completed local Firefox quality
 switches and seeking in visible documents without desktop focus. Safari
 17.6 reached the ready state in hidden documents at the Mac login window.
