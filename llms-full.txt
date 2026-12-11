@@ -3792,9 +3792,17 @@ retain the complete source and binary identities.
   `5c24162cc3e85e22064aaf15d4c7340b8a3d71795a1f6a0d5b33230684356d57`.
   An exact repeat of the 720p and 2160p inputs reverses the first
   engine order and retains raw IDR and publication timing whenever
-  available. It keeps the original gates and uses the same native
-  executables. It is running under launcher seal
-  `fc997f94e5723cff5f27a69b4f5ba597bd1f5bf17b174ee5a0dcff4f7048af18`.
+  available. It kept the original gates and executables. All four 720p
+  arms passed, with matching AVC and interior AAC hashes. Sapflow used
+  0.7–0.8% of one core and 9.3–17.0 MiB of sampled peak process RSS.
+  Stock FFmpeg used 1.1% of one core and 17.8–32.0 MiB. The p95 readiness
+  upper bounds were 26.9–45.5 ms for Sapflow and 41.7–82.1 ms for stock
+  FFmpeg, with overlapping intervals in both pairs. At 2160p, two Sapflow
+  arms and one stock FFmpeg arm exceeded the 150 ms publication observation
+  bracket. The observed bracket includes the time to read the full object.
+  The 2160p comparison remains incomplete. The repeat cleaned up and sealed
+  its result as
+  `85905da8abc1ad40dd9cddeface92c6cd65b19fd27caf5721923f8dc6036da02`.
 - **Prepared fMP4 layout.** An offline inspection verified all eight
   sampled media bodies against the sealed V12 fixture catalogue. Each
   Sapflow two-second segment contained ten `moof`/`mdat` pairs. Each
