@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,6 +129,61 @@ test("Sapflow origin validation rejects alternate endpoints and credentials", ()
     "http://127.0.0.1:8888/live/event-pilot/../event-other", "https://127.0.0.1:8888/live/event-pilot"]) {
     assert.throws(() => validateSapflowOrigin(origin), /loopback/u);
   }
+});
+
+test("Sapflow stages a segment during transfer and publishes it only after a complete retry", { timeout: 10_000 }, async (t) => {
+  const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-stream-"));
+  const segmentName = `${firstPrefix}_seg8.mp4`;
+  const segmentPath = join(mediaDir, segmentName);
+  const mediaPath = join(mediaDir, "stream.m3u8");
+  const payload = Buffer.alloc(512 * 1024, 0x65);
+  const firstChunk = payload.subarray(0, 128 * 1024);
+  let source = media(firstPrefix, 7, false);
+  let partial, retry = false, pipeline;
+  const origin = createServer((req, res) => {
+    const name = req.url.slice(sourcePath.length);
+    if (name === "index.m3u8") res.end(master);
+    else if (name === "stream.m3u8") res.end(source);
+    else if (name !== segmentName) res.end(name);
+    else if (retry) res.end(payload);
+    else if (!partial) {
+      partial = res;
+      res.writeHead(200, { "content-length": payload.length });
+      res.write(firstChunk);
+    } else res.writeHead(404).end();
+  });
+  t.after(async () => {
+    try { await pipeline?.close(); }
+    finally {
+      origin.closeAllConnections();
+      if (origin.listening) await new Promise(done => origin.close(done));
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+  origin.listen(0, "127.0.0.1");
+  await once(origin, "listening");
+  pipeline = await startSapflowBroadcastPipeline({
+    origin: `http://127.0.0.1:${origin.address().port}${sourcePath}`, mediaDir, publicationIntervalMs: 100,
+  });
+  await pipeline.ready({ timeoutMs: 2000 });
+  const original = await readFile(mediaPath, "utf8");
+  source = media(firstPrefix, 7, true);
+  const stageName = await until(async () => {
+    const file = (await readdir(mediaDir)).find(name => name.startsWith(`${segmentName}.`) && name.endsWith(".tmp"));
+    return file && (await stat(join(mediaDir, file))).size === firstChunk.length && file;
+  }, "did not write a partial response into the staging file");
+  assert.equal(await readFile(mediaPath, "utf8"), original);
+  await assert.rejects(stat(segmentPath), { code: "ENOENT" });
+  partial.destroy();
+  await until(() => pipeline.metrics().hls.state === "publication-error", "did not reject the truncated response");
+  await assert.rejects(stat(join(mediaDir, stageName)), { code: "ENOENT" });
+  await assert.rejects(stat(segmentPath), { code: "ENOENT" });
+  assert.equal(await readFile(mediaPath, "utf8"), original);
+
+  retry = true;
+  await until(async () => (await readFile(mediaPath, "utf8")).includes(segmentName), "did not publish the retry");
+  assert.deepEqual(await readFile(segmentPath), payload);
+  assert.equal(pipeline.metrics().publications, 2);
 });
 
 test("broadcaster reopens the last complete Sapflow presentation while its source is down", { timeout: 20_000 }, async (t) => {

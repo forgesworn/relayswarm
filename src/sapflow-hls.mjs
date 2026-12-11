@@ -1,4 +1,5 @@
 import { get } from "node:http";
+import { pipeline } from "node:stream/promises";
 import { hlsInteger, parseHlsMaster, parseHlsMedia } from "./hls-media-catalogue.mjs";
 
 const masterName = "index.m3u8";
@@ -114,7 +115,7 @@ export function parseSapflowMedia(text) {
       map: map.path, duration: durations[index] })) };
 }
 
-export async function readSapflowFile(origin, name, { signal, maxBytes } = {}) {
+async function readSapflowObject(origin, name, { signal, maxBytes } = {}, destination) {
   // Recheck the target even if the caller subsequently mutated a validated URL.
   const base = typeof origin === "string" ? validateSapflowOrigin(origin) : origin;
   if (!(base instanceof URL) || base.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(base.hostname) ||
@@ -145,17 +146,32 @@ export async function readSapflowFile(origin, name, { signal, maxBytes } = {}) {
       throw new Error("Invalid Sapflow response size.");
     }
     let length = 0;
+    async function* checkedBody() {
+      for await (const bytes of response) {
+        length += bytes.length;
+        if (length > maxBytes) throw new Error("Sapflow response exceeded its byte limit.");
+        yield bytes;
+      }
+      if (!response.complete || length === 0 || (expected !== null && length !== expected)) {
+        throw new Error("Sapflow returned an incomplete HTTP object.");
+      }
+    }
+    if (destination) {
+      await pipeline(checkedBody(), destination.createWriteStream(), { signal: requestSignal });
+      return length;
+    }
     const chunks = [];
-    for await (const bytes of response) {
-      length += bytes.length;
-      if (length > maxBytes) throw new Error("Sapflow response exceeded its byte limit.");
-      chunks.push(bytes);
-    }
-    if (!response.complete || length === 0 || (expected !== null && length !== expected)) {
-      throw new Error("Sapflow returned an incomplete HTTP object.");
-    }
+    for await (const bytes of checkedBody()) chunks.push(bytes);
     return Buffer.concat(chunks, length);
   } finally {
     if (!response.readableEnded) response.destroy();
   }
+}
+
+export function readSapflowFile(origin, name, options) {
+  return readSapflowObject(origin, name, options);
+}
+
+export function writeSapflowFile(origin, name, destination, options) {
+  return readSapflowObject(origin, name, options, destination);
 }

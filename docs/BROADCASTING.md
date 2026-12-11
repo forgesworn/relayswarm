@@ -166,8 +166,10 @@ publication time and cache use.
 
 The Sapflow event URL requires an explicit HTTP port on `127.0.0.1` or
 `[::1]`. RelaySwarm caps a source snapshot at 512 MiB and its cache at
-1 GiB and 1,024 files. The native path uses Sapflow to package compressed
-input. Local rendition encoding and RTMPS forwarding use the FFmpeg workflow.
+1 GiB and 1,024 files. RelaySwarm streams each incoming object into one
+temporary file of up to 16 MiB, then moves the complete object into the cache.
+The native path uses Sapflow to package compressed input. Local rendition
+encoding and RTMPS forwarding use the FFmpeg workflow.
 
 ### Compare native Sapflow with stock FFmpeg
 

@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { createBroadcastRetainedFiles } from "./broadcast-retained-files.mjs";
 import { acquireExclusiveStateLease } from "./exclusive-state-lease.mjs";
-import { parseSapflowMaster, parseSapflowMedia, readSapflowFile, validateSapflowOrigin } from "./sapflow-hls.mjs";
+import { parseSapflowMaster, parseSapflowMedia, readSapflowFile, validateSapflowOrigin, writeSapflowFile } from "./sapflow-hls.mjs";
 
 const PLAYLIST_BYTES = 64 * 1024;
 const ASSET_BYTES = 16 * 1024 * 1024;
@@ -182,6 +182,32 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
     }
   }
 
+  async function cacheAsset(name, pinned, snapshotBytes, attempt) {
+    const path = join(root, name);
+    const pending = `${path}.${randomBytes(8).toString("hex")}.tmp`;
+    const output = await open(pending, "wx", 0o600);
+    let installed = false;
+    try {
+      // Stage one bounded asset at a time. A failed response must not evict
+      // retained assets or become visible at its final path.
+      const bytes = await writeSapflowFile(upstream, name, output, { signal: attempt, maxBytes: ASSET_BYTES });
+      if (bytes === null) return null;
+      if (snapshotBytes + bytes > SNAPSHOT_BYTES) throw new Error("Sapflow publication exceeds the snapshot limit.");
+      await prune(pinned, bytes);
+      attempt.throwIfAborted();
+      await rename(pending, path);
+      installed = true;
+      cached.set(name, { bytes, retainedAt: Date.now() });
+      cachedBytes += bytes;
+      return bytes;
+    } finally {
+      if (!installed) {
+        try { await output.close(); }
+        finally { await rm(pending, { force: true }); }
+      }
+    }
+  }
+
   async function publish() {
     const attempt = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     const bytes = await readSapflowFile(upstream, "stream.m3u8", { signal: attempt, maxBytes: PLAYLIST_BYTES });
@@ -195,18 +221,9 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
       const pinned = new Set([...(present?.files ?? []), ...next.files]);
       let snapshotBytes = 0;
       for (const name of next.files) {
-        const existing = cached.get(name);
-        if (existing) snapshotBytes += existing.bytes;
-        else {
-          const media = await readSapflowFile(upstream, name, { signal: attempt, maxBytes: ASSET_BYTES });
-          if (!media) { status = "upstream-unavailable"; return; }
-          snapshotBytes += media.length;
-          if (snapshotBytes > SNAPSHOT_BYTES) throw new Error("Sapflow publication exceeds the snapshot limit.");
-          await prune(pinned, media.length);
-          await replaceFile(join(root, name), media);
-          cached.set(name, { bytes: media.length, retainedAt: Date.now() });
-          cachedBytes += media.length;
-        }
+        const bytes = cached.get(name)?.bytes ?? await cacheAsset(name, pinned, snapshotBytes, attempt);
+        if (bytes === null) { status = "upstream-unavailable"; return; }
+        snapshotBytes += bytes;
         if (snapshotBytes > SNAPSHOT_BYTES) throw new Error("Sapflow publication exceeds the snapshot limit.");
       }
       // Both old and candidate assets stay pinned until the playlist switches.
