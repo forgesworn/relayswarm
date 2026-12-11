@@ -521,6 +521,17 @@ retain the complete source and binary identities.
   requires four clean linked terminal receipts before invoking the
   existing P10 retry. Its seal is
   `96edee039a61834e8219ca2a41ece8af53e0864346e0106079ea21242ed56be1`.
+  A host-only retry completed the maintained signed-HLS suite on the same
+  RelaySwarm `74e1340` and RelaySwarmKit `f312c0a` sources, with Chrome
+  158 on macOS arm64 and the pinned stock FFmpeg fixture. Author and
+  delegate cases played media and transferred the same verified
+  108,909-byte fMP4 object. The corrupt-media, tampered-commitment,
+  prior-revocation and in-flight revocation cases each returned the
+  expected rejection and accepted zero bytes. The run verified process
+  and scratch cleanup. Its terminal seal is
+  `db13b2c40d1701c32a95800971cb369128c3cfd4370e38dfbac89c1eeae58b87`.
+  The paired Sapflow fixture and physical or public-network playback
+  remain open.
 
 ## Live delivery qualification (8 December 2026)
 
