@@ -504,9 +504,9 @@ retain the complete source and binary identities.
   under seal
   `d8653658df9dc710373ac2c799faa2990ae8508caa2c2f6ae725966af63a3f3c`.
 - **Matched HTTP packaging repeat.** The same single-fragment Sapflow
-  release binary and stock FFmpeg 8.0.1 served the same paced RTMP input
-  to one complete-body HTTP observer on macOS arm64. Stock's atomic
-  files were served by a loopback HTTP server. The sequence was
+  release binary and stock FFmpeg 8.0.1 ingested the same paced RTMP
+  on macOS arm64. Both served the resulting HLS to the same complete-body
+  HTTP observer. A loopback HTTP server served stock's atomic files. The sequence was
   stock, Sapflow, Sapflow, stock at 720p and the reverse at 2160p.
   All eight arms captured 20 scored objects with matching source AVC
   and common interior AAC. Each pair of Sapflow repeats produced
@@ -520,8 +520,31 @@ retain the complete source and binary identities.
   with 163.89 ms between reading the playlist and verifying and
   spooling the full body. The 2160p repeat therefore remains timing
   red. That interval includes observer work and cannot isolate HTTP
-  serving time. The compact comparison seal is
+  serving time. The compact comparison SHA-256 is
   `779318fff56073eb86a083cad93a607b169c57b11bd37313cde4acaf43ebee47`.
+- **Single-pass fMP4 part headers.** Sapflow commit
+  `d917072822326625df1813193d8e51ce8b17c5a0` writes the part header
+  once and fills the data offsets after the header length is known.
+  The frozen-writer comparisons preserved full fragment bytes,
+  including recording variants. Workspace tests, Clippy and formatting
+  checks passed. A serial release microbenchmark with generated sample
+  sizes measured 1.77 to 1.38 μs median for the 720p-sized part workload
+  (22% lower) and 0.67 to 0.39 μs for the ten-frame audio workload.
+  Large-keyframe timings overlapped. The benchmark covers fragment
+  construction and allocation, with no socket, decoder or player.
+  The compact benchmark SHA-256 is
+  `060574fcc32273686d076c2e0d30b3e7bc90e76215fac801c5de9f0425ccb4c9`.
+  The new release build passed a matched HTTP smoke with one Sapflow
+  arm and one stock FFmpeg arm at each resolution. All four arms
+  passed the original 150 ms timing checks and all 80 scored objects
+  matched the source AVC and common interior AAC. Sapflow retained
+  its single-fragment layout. Packager CPU was 0.6% of one core
+  for Sapflow and 0.9% for stock at 720p, and 1.1% and 2.5% at 2160p.
+  The stock HTTP server is excluded from the packager CPU. The p95
+  publication intervals overlapped at each resolution. This smoke
+  covers one run per resolution and packager on loopback. The compact
+  smoke SHA-256 is
+  `abf85e83967cccca1317716d90ee83984140fc185f5c88f5cd54b24e9446ce6e`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
