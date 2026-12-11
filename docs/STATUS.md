@@ -318,7 +318,13 @@ retain the complete source and binary identities.
   admission check retains both playlists and rekeys the changed body
   signatures. Five synthetic controls passed under seal
   `1c964f01968e30eb333a656f6caf47abe1684856eae6888cdbb4fef6b2119335`.
-  The matched browser run remains open.
+  A separate V12 replay adapter keeps the four-vCPU, two-viewer room
+  and uses a fresh signed whole-segment witness in both renditions
+  before each trial. It schedules the admission order as original,
+  coalesced, coalesced, original. Three offline controls passed under
+  seal `3e77815eedb5bc3bb01e618ded98b1ea6547c5f1a68a9565c1e3aaea0f159357`.
+  Recovery of the exact historical media archive and browser execution
+  remain open.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
