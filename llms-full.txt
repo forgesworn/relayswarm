@@ -4051,6 +4051,14 @@ retain the complete source and binary identities.
   The recovered paired fixture passed its original byte and catalogue
   checks. The exact `74e1340` Linux runtime admission, playback and
   strict scoring remain open.
+  At the 10 Mbit/s donor cap, three seconds allow up to 3.75 MB of
+  traffic at line rate. In the sealed Sapflow and stock FFmpeg fixtures,
+  the median 720p object takes 0.62 seconds to serialise at that rate.
+  The median 2160p object takes 5.06–5.07 seconds. All 318 UHD media
+  objects exceed the three-second byte budget, and both UHD streams
+  average 25.16–25.17 Mbit/s. These bounds cover serial transmission
+  from one capped donor. Measured peer savings also depend on when
+  transfer can start, protocol overhead and any other sources.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
