@@ -157,9 +157,13 @@ RelaySwarm copies complete fMP4 objects before it publishes the playlist.
 Its ordinary publisher handles range requests and signs media commitments
 against the local playlist. With a compatible Sapflow loopback origin,
 RelaySwarm can wait for the next complete segment in one playlist request.
-It discovers support from the source response and resumes paced playlist
-reads when the wait fails or the Sapflow presentation changes. Older
-Sapflow origins use paced playlist reads throughout.
+RelaySwarm discovers support from the source response and resumes paced
+reads when the wait fails or the Sapflow presentation changes.
+The private response includes the master playlist from the same origin
+snapshot, so RelaySwarm can copy both playlists without a separate master
+request. The attached master is limited to 4 KiB. When an origin supplies
+the master separately, RelaySwarm confirms the media playlist again
+before installing a changed master or presentation.
 
 Set `SAPFLOW_WHOLE_RELOAD=1` on a dedicated Sapflow listener for RelaySwarm.
 Keep that listener private when the same host also serves public viewers

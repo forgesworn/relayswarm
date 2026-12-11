@@ -18,6 +18,37 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Sapflow publication snapshots (11 December 2026)
+
+RelaySwarm `9a85b0b` reads the master from the same private whole-segment
+response as the media playlist with Sapflow `10d3caf`. This binds the
+master to the source presentation, including when bandwidth metadata
+changes during the stream.
+
+Each mirror made four media-playlist requests after startup in the
+paired 720p30 and 2160p30 loopback runs. The new mirror used zero
+separate master requests at each resolution, down from five.
+Both mirrors verified five signed contexts with identical asset bytes.
+The stock FFmpeg 8.0.1 control used the same number of paced reads as its
+baseline during the sample. The older Sapflow control used four more
+reads per sample to confirm changes to the separately served master.
+Across both packagers, FFprobe read the same 60 opening AVC packets per
+resolution. Manifest SHA-256
+`391926b395e5a386f223c3db516a3292943f93f2185b9bb0d8f2fc1aefa2da1f`.
+
+In the paired macOS Chrome sender-restart test with one-second
+keyframes, both packagers played through a 3.9 s cut at 720p30 and
+2160p30 with zero stalls and dropped frames. Playable reserve at the
+cut was 6.58–7.21 s. The first fresh signed publication after relaunch
+took 1.056 s for Sapflow and 1.555 s for stock FFmpeg at 720p, and
+1.113 s and 1.304 s at 2160p. An earlier diagnostic pass was quicker
+on stock at 2160p. At each resolution the native mirror confirmed
+35 blocking replies before the cut and four after it with zero
+separate master requests. Each browser verified the exact signed
+boundary bytes and packet sequences against its own raw source.
+Manifest SHA-256
+`bdb274d78624b8d1d73f1d94836ac68ca9da7a99b967891135a2964f9a734180`.
+
 ## Sapflow whole-segment reloads (11 December 2026)
 
 RelaySwarm `be3fb57` negotiates a single wait for the next completed segment
