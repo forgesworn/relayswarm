@@ -562,9 +562,18 @@ retain the complete source and binary identities.
   Clippy and formatting passed. The first test wrapper's restrictive
   umask hid the permissions on a deliberately readable replay-store
   fixture. The exact fixture and full suite passed under the normal
-  test umask. The HTTP figures above use the packaging parent `d917072`.
-  The integration check manifest SHA-256 is
+  test umask. The integration check manifest SHA-256 is
   `697e18539799c957344d32c4ea54f63d0646109fbae0293bf4b3cdbbb53bb94d`.
+  The local end-to-end smoke passed all 21 checks across RTMP, SRT,
+  WHIP, LL-HLS, callbacks and recording. The first run reached WHIP
+  with stock FFmpeg 8.0.1, whose muxer lacks the required
+  `whip_flags` option. The rerun used a temporary WHIP reference
+  built from signed FFmpeg 8.1.4 source. The smoke manifest SHA-256
+  is `2a454509ccddd3a3da040311f9fd92c58d0f20833847e80a4376190d585f8e2e`.
+  Cleaning and rebuilding the Sapflow release binary from `e57b915`
+  produced a byte-for-byte match to the binary used for all eight
+  benchmark arms. The rebuild manifest SHA-256 is
+  `d5340af2f751d065e57717acc263b2cedb0c2f2c16d1648a4e06a20cba8a4748`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
