@@ -52,10 +52,41 @@ signed schema 2 ciphertext commitment and fetched it from the donor
 without an HTTP request for that fragment or any uploads. It received
 779,664 bytes from Sapflow and 777,152 bytes from stock FFmpeg. Both
 players continued decoding after accepting the peer fragment. The
-observation ended before either playhead reached sequence 23. Live and
-UHD encrypted playback, other browsers and physical devices remain
-open. Manifest SHA-256
+observation ended before either playhead reached sequence 23.
+Manifest SHA-256
 `38cdd79bc2b6861b79ec6bdfee62c7c4466a9cbd56000bd631d69a4655e55453`.
+
+The follow-up repeated the same fixture on `c394870` with Sapflow
+`0b6af2d` and stock FFmpeg 8.0.1. In both receive-only players, Chrome
+compositor frame callbacks advanced from 31.500 s to 32.400 s inside
+the peer fragment and then to 34.267 s after it. FFprobe independently
+placed the exact fragment's video at 32.000–33.967 s relative to the
+first frame. Displayed frames and decoded AAC bytes advanced through
+all three samples at normal speed, with zero seeks, media errors,
+receiver uploads or origin requests for sequence 23. Live and UHD
+encrypted playback, other browsers and physical devices remain open.
+Manifest SHA-256
+`396e0a3d13426fd1bf0e4c3539c14aae597df63f32321725d5cbd8d2f40b26d1`.
+
+## Sapflow completed-segment storage pilot (11 December 2026)
+
+Standalone Sapflow `2efd436` stored a seven-segment window in one
+anonymous backing file per segment. The same stored bytes supplied
+whole segments and their low-latency parts. Sixteen macOS arm64 runs
+covered HD and 4K, both native whole-segment layouts and both test
+orders at each resolution. Every whole segment, part and retained init
+matched the RAM control byte for byte.
+
+For the 4K single-fragment layout, sampled process RSS was 69.42–69.44
+MiB with file backing and 110.92–127.94 MiB with RAM backing. The 4K
+concatenated-part difference changed direction with run order. All
+file-backed arms released the charged native payload after dropping
+the RAM window. Filesystem cache sits outside the process samples.
+Five focused release tests passed at `d63bb5f`, which reproduced the
+measured example binary. The live server still uses RAM backing. Live
+request timing, slow clients and restart under file backing remain
+open. Manifest SHA-256
+`36851ac292bb4da7f3b64923d9ccddfb53a5ec28857cdf5e29137fe6624bb1b0`.
 
 ## Sapflow fMP4 fragment admission (11 December 2026)
 
