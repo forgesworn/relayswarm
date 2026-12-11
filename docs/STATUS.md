@@ -612,8 +612,25 @@ retain the complete source and binary identities.
   and invalid initialisation-object credit. Staging reproduced the
   pinned overlay from its read-only guest layout. The source seal is
   `35565813e781ea707a337505e89153b73d6bdde0403e5caea2504f9cf6063aff`.
-  The serial watcher verified release of the comparator VM and
-  started the live delay measurement.
+  The live delay test completed all eight five-minute rooms with
+  the cap and target evidence intact. With three seconds of extra
+  audience delay, Sapflow's whole-room origin body traffic rose
+  20.27 MB in the first pair and fell 68.94 MB in the reverse pair.
+  The changes for the same accepted media were a rise of 7.32 MB
+  and a fall of 67.78 MB. Stock FFmpeg's whole-room origin traffic
+  rose 46.81 MB and fell 48.24 MB, while traffic for the same
+  accepted media fell 9.14 MB and 22.66 MB. Summed across the
+  pairs, whole-room origin traffic fell 1.30% with Sapflow and
+  0.04% with stock FFmpeg. Both followed the same RelaySwarm peer
+  delivery mode and neither passed the per-pair origin savings gate.
+  Both Sapflow pairs passed the lag comparison. The first stock pair
+  failed the absolute audience lag comparison. The second lacked a
+  valid donor contrast after an intersample gap exceeded 1.5 seconds.
+  All viewers recorded zero stalls and fatal errors and at least
+  92.57% UHD coverage. The Chrome drop counter again failed the
+  quality gate throughout. VM and guest cleanup verified under the
+  terminal manifest SHA-256
+  `c68b96e5671f029c53e4ba785b3313f823e50f2e40d904a82d9b357d67530973`.
   A separate origin-only Chrome diagnostic is staged on the same
   four-vCPU guest, browser binary and stock fMP4 fixture. It compares
   the default frame setting and `OnBeginFrameThrottleVideo` disabled
