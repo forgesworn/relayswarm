@@ -5,6 +5,23 @@ retains the full scope of the feature review. Implementation, automated tests,
 publication, deployment and physical acceptance are separate requirements.
 An entry remains open until the evidence described below exists.
 
+## Local qualification checkpoint (11 December 2026)
+
+The native Sapflow H.264/AAC packager used less CPU than stock FFmpeg 8.0.1
+in all eight matched 720p and 2160p arms. Every arm passed the publication
+timing bound with matching source AVC and common interior AAC. The local
+Sapflow integration `e57b915` passed its workspace and live smoke suites.
+Its rebuilt release binary matched the benchmark binary byte for byte.
+[Matched packaging results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
+The paired five-minute RelaySwarm audience tests measured higher and lower
+whole-room origin traffic with three seconds of extra delay in the reversed
+pairs for each packager. The separate stock-origin UHD control reproduced the
+Chrome-reported frame drop counts with either frame scheduling setting. The
+sustained browser quality, physical-device and public-network gates remain
+open.
+[Live delivery and browser results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
 ## Local qualification checkpoint — 10 December 2026
 
 On clean candidate `74e1340`, P05 durable reporting and P07 publisher recovery
