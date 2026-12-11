@@ -3494,6 +3494,45 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md#privacy-and-limits) and the [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md). |
 
+## Browser ticket renewal and admission limits (11 December 2026)
+
+RelaySwarm `bb2e9730` passed 88 Node 24.21.0 checks covering admission,
+renewal, bounded HTTP and relay handling, native transfer, peer drain
+and TURN credentials and lease observation. The runtime, test and
+dependency files are identical at `c394870` and `bb2e9730`.
+
+Two loopback Chrome 158 contexts on macOS arm64 loaded the candidate's
+verified WASM and kept their identities, loaders and native SCTP link
+through three ticket renewals. Four signed 262,144-byte test objects
+arrived from the peer. Pending admission added zero upload bytes and
+quota reservations. Online revocation closed the admitted link and the
+fifth object verified over HTTP with zero peer bytes. Both contexts
+closed with zero accepted peers and zero page errors. The browser
+fixture used synthetic payloads. Field capacity, physical devices and
+separate-network admission remain open. Manifest SHA-256
+`9a7b7360290ebf2a8e1832efe985fa68674c43d34cd970e2f32f17ba6600c598`.
+
+## Encrypted fMP4 with both packagers (11 December 2026)
+
+On RelaySwarm `c394870`, loopback Chrome 158 on macOS arm64 played a
+single 720p30 VOD rendition from each of native Sapflow `d917072` and
+stock FFmpeg 8.0.1. Each packager produced thirty two-second fragments
+from the same paced source, with matching AVC and contiguous source
+AAC. The fixture applied AES-128-CBC after packaging and verified that
+every ciphertext fragment decrypted to its exact input. The demo
+required explicit key consent and served the key and init over HTTP.
+
+All six players started from a trusted click and decoded video and
+audio. Each receive-only player verified sequence 23 against its
+signed schema 2 ciphertext commitment and fetched it from the donor
+without an HTTP request for that fragment or any uploads. It received
+779,664 bytes from Sapflow and 777,152 bytes from stock FFmpeg. Both
+players continued decoding after accepting the peer fragment. The
+observation ended before either playhead reached sequence 23. Live and
+UHD encrypted playback, other browsers and physical devices remain
+open. Manifest SHA-256
+`38cdd79bc2b6861b79ec6bdfee62c7c4466a9cbd56000bd631d69a4655e55453`.
+
 ## Sapflow fMP4 fragment admission (11 December 2026)
 
 Local Sapflow `0b6af2d` reserves the calculated byte budget before
