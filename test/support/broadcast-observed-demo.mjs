@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { build } from "esbuild";
+import { hlsInitOwnership } from "../../demo/hls-init-ownership.mjs";
 import { startDemoServer } from "../../demo/server.mjs";
 import { transform } from "./broadcast-availability-transform.mjs";
 
@@ -23,7 +24,7 @@ export async function buildObservedBundle(beforeAction = () => {}) {
   }
   const client = observed("client", await readFile(clientPath, "utf8"));
   const bundle = await build({ stdin: { contents: client, resolveDir: dirname(clientPath), sourcefile: clientPath }, bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
-    plugins: [{ name: "pinned-availability-observation", setup(builder) {
+    plugins: [hlsInitOwnership, { name: "pinned-availability-observation", setup(builder) {
       builder.onResolve({ filter: /^relayswarm-test-availability-observer$/ }, () => ({ path: "collector", namespace: "test-availability" }));
       builder.onLoad({ filter: /.*/, namespace: "test-availability" }, async () => ({ contents: await readFile(new URL("./broadcast-availability-observer.mjs", import.meta.url), "utf8"), loader: "js" }));
       builder.onLoad({ filter: /[\\/](?:hls-swarm|peer-link|core-peer-link)\.mjs$/, namespace: "file" }, async args => {

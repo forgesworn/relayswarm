@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { parseArgs, promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlib } from "node:zlib";
 import { build } from "esbuild";
+import { hlsInitOwnership } from "./hls-init-ownership.mjs";
 import { createHlsPublisher, PublisherError } from "../src/hls-publisher.mjs";
 import { createBlockingPlaylistReload, sendPlaylistResponse } from "./blocking-playlist-reload.mjs";
 import { createOperatorControls, readOperatorTokenFile } from "./operator.mjs";
@@ -144,7 +145,7 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   const hlsWorkerUrl = new URL(import.meta.resolve("hls.js/dist/hls.worker.js"));
   const [page, css, coreWasm, bundle, hlsWorker, hlsPackage, hlsLicense] = await Promise.all([
     readFile(join(here, "index.html")), readFile(join(here, "style.css")), readFile(join(here, "../src/browser/relayswarm-core.wasm")),
-    build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
+    build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent", plugins: [hlsInitOwnership],
       define: { RELAYSWARM_PLAYBACK_QUALIFICATION: playbackQualification === true ? "true" : "false",
         RELAYSWARM_INLINE_POLICY_ENDPOINT: JSON.stringify(policySessionSnapshot ? INLINE_POLICY_ENDPOINT : null) } }),
     readFile(hlsWorkerUrl), readFile(new URL("../package.json", hlsWorkerUrl), "utf8"),

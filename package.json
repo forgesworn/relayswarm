@@ -44,7 +44,7 @@
     "test:broadcast:parent-recovery": "node test/broadcast-parent-recovery-browser.mjs",
     "broadcast": "node scripts/broadcast.mjs",
     "broadcast:install": "node scripts/install-test-mediamtx.mjs",
-    "test:media-browser": "node test/hls-fmp4-browser.mjs && node test/hls-media-browser.mjs && node test/hls-ll-browser.mjs",
+    "test:media-browser": "node test/hls-fmp4-cold-switch.mjs && node test/hls-fmp4-browser.mjs && node test/hls-media-browser.mjs && node test/hls-ll-browser.mjs",
     "native:fetch": "node scripts/native-client.mjs",
     "test:interop": "node test/interop-swift.mjs",
     "test:interop:kit": "node test/interop-current-sdk-browser.mjs",
