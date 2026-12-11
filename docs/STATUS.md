@@ -43,8 +43,61 @@ sender restarted after 3.91 s at each resolution. Chrome reported
 1.02–1.08 s after relaunch. The first complete fresh segment was observed
 at Sapflow after 2.03–2.04 s. Chrome completed its append after 2.20–2.22 s
 and resumed playing. The first whole-segment availability dominated the
-observed interval. The paired forced-restart and sustained quality gates
-remain open.
+observed interval. Paired forced-restart evidence at 720p and 2160p and
+sustained quality evidence are separate gates.
+
+In a matched 1080p30 sender-restart test, native Sapflow `e57b915` and
+stock FFmpeg 8.0.1 received the same AVC/AAC source with one-second GOPs
+and the same cut. The sender relaunched 3.901 s after exit in each arm.
+Chrome had 7.916 s of playable buffer in the Sapflow arm and 7.936 s in
+the stock arm at the pre-cut checks. Both existing pages played across
+the interruption with zero stalls and drops, and advanced into the next
+signed media context with decoded audio. The first fresh signed segment
+was observed 1.148 s after relaunch for Sapflow and 1.734 s for stock
+FFmpeg. This test used RelaySwarm `b70cfa0`, an eight-second live target
+and one local arm per origin. Its receipt manifest SHA-256 is
+`d6377be63cffc87cb84cd217944d793ae87d0502eaa1bb688be9c056eacb4531`.
+
+At 720p30 and 2160p30, both origins passed matched sender cuts with
+two-second GOPs and a ten-second test live target. All four arms had an
+outage of about 3.900 s, with zero stalls and drops and a 50.1 ms maximum
+visible frame gap. At 720p, near-cut playable reserve was 10.131 s for
+Sapflow and 9.818 s for stock FFmpeg. Fresh signed publication was
+observed 2.606 s and 2.296 s after relaunch, respectively. At 2160p the
+reserves were 10.530 s and 9.818 s, with fresh publication observed at
+2.225 s and 2.294 s. The independent packet readback verified the same
+terminal AAC access unit, 116 successive old AAC units and the same first
+60 fresh AVC packets. Each browser arm verified its own signed old and
+fresh objects against the raw reference. These are single matched loopback
+pairs at each resolution. The first runs exposed test assumptions about
+stock playlist duration, Sapflow AAC track runs and the mapping between
+Chrome and Node clocks. The final verdict uses the corrected test harness
+and keeps the earlier attempts in the receipt. Manifest SHA-256
+`f850b40c6e6df88bf18bd11ee044bf7659fc0e120359d8df7a1e2f2739f765d9`.
+
+A separate direct RTMP test measured first complete fMP4 availability
+at fixed one- and two-second keyframe intervals. Each packager received
+the same encoded input at each setting and resolution, twice with order
+reversed. The upper observation bounds from the first video IDR were
+1.00–1.02 s with one-second GOPs and 2.00–2.01 s with two-second GOPs for
+Sapflow at 720p30. At 2160p30 they were 1.01–1.03 s and 2.06–2.11 s.
+Stock FFmpeg measured 1.38–1.39 s and 2.02–2.04 s at 720p, and
+1.04–1.05 s and 2.07–2.09 s at 2160p. All 16 scored arms preserved source
+AVC and common interior AAC packets. The initial UHD encode exceeded
+Sapflow's 40 Mbit/s default input guard in a separate control. The passing
+UHD inputs used the same 22 Mbit/s encoder VBV cap at both GOP lengths. The
+observer read Sapflow HTTP responses and the stock muxer's local files.
+Encoder quality, request load and end-to-end playback were outside this
+test. Its receipt manifest SHA-256 is
+`d21e7570e25e69387272ac3b2b03ca9964664b0bd1fd02a6145c00cd88b46e7c`.
+
+An offline picture comparison decoded the first 209 frames of each
+encode against its source. At 720p the one-second input was 4.98% larger
+and measured 0.34 dB higher PSNR. At 2160p the one-second input was 0.07%
+larger, with PSNR 0.28 dB lower and SSIM lower by 0.00045. These results
+cover one seven-second excerpt per resolution. The picture comparison
+manifest SHA-256 is
+`458fb17c1a24d0344c7e5090cd943b85fc1e124aee1ff87e052f2c945ecd2b5e`.
 
 A separate paired 720p wire-hold test kept the same RTMP sender and held
 upstream bytes for 3.9 s. At measured forward reserves of approximately

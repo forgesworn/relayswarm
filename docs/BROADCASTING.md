@@ -171,7 +171,21 @@ temporary file of up to 16 MiB, then moves the complete object into the cache.
 The native path uses Sapflow to package compressed input. Local rendition
 encoding and RTMPS forwarding use the FFmpeg workflow.
 
+For quicker whole-segment availability, qualify a fixed one-second
+keyframe interval on the input encoder. This roughly halved the time to
+read the first complete Sapflow object in the paired 720p30 and 2160p30
+loopback tests. Measure display quality, request load and live reserve
+with the actual encoder and viewer profile before selecting a default.
+Keep the input within the configured Sapflow publish bitrate limit.
+[Measured comparison](STATUS.md#integrated-sapflow-publication-cache-11-december-2026)
+
 ### Compare native Sapflow with stock FFmpeg
+
+Qualify media changes with both native Sapflow and stock FFmpeg. Use the
+same compressed input, timing and player settings for each engine. Record
+720p and 2160p results separately, including decoded frames and drops,
+stalls, signed object availability and origin bytes. Record the RelaySwarm
+and Sapflow source revisions and the exact executable digests.
 
 The paired 720p browser runner lives on the separate, published experiment
 branch at `e6db1f10f2ea30eee619773f97e41a2505e55417`. Use the source command

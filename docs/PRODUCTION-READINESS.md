@@ -27,14 +27,26 @@ identical published bytes for each fixture. Both packagers passed the
 initial 720p and 2160p loopback playback windows. Sapflow resumed signed
 playback after a forced sender restart at both resolutions, with one
 stall per run. A separate matched 720p RTMP hold had no stalls or drops
-with about seven seconds buffered on either engine. The forced-restart
-and sustained browser quality requirements remain open.
+with about seven seconds buffered on either engine. Both engines then
+passed matched 720p30, 1080p30 and 2160p30 sender restarts with zero stalls
+and zero drops. The tests used a ten-second live target at 720p and UHD
+and an eight-second target at 1080p. Sustained browser quality remains open.
 [Integrated cache and playback results](STATUS.md#integrated-sapflow-publication-cache-11-december-2026)
 
 The exact `74e1340` Apple archive passed the maintained Swift protocol
 and range-transfer checks on an iPhone 16 Simulator running iOS 18.3.1.
 Physical iPhone and published package installation remain open.
 [Native package results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
+The exact `b70cfa0` field preflight passed ten peer deadline and discovery
+checks and 25 matched-room cost report checks. The candidate retries stale
+size evidence and can re-arm a spent stale-neighbour replacement. Holder
+wait still uses the receiver's origin latency estimate for the selected
+rendition. The exact fourteen-role field rerun requires the controller
+contract, an authorised room and separate TLS/TCP TURN. Per-viewer evidence
+must cover both decoded quality phases and verified bytes against the paired
+origin run. Offline preflight manifest SHA-256
+`fff1ea6dc3f68e5df1dca625a7e10614ad273c10bce0a7c50a5a5f8f1a622815`.
 
 The paired five-minute RelaySwarm audience tests measured higher and lower
 whole-room origin traffic with three seconds of extra delay in the reversed
