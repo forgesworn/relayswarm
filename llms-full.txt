@@ -4187,6 +4187,27 @@ retain the complete source and binary identities.
   `4301e19251d7d1a97fead5182c4de9a97856d4a716fffa93380d8fc8c72a4c1b`.
   Hosted peer transfer, quality switching, seek, durable upload quota
   and the origin kill control remain open on this candidate.
+- **P12 Firefox peer delivery.** Firefox 152.0.6 received zero peer bytes
+  in six loopback rooms on `74e1340`. The Sapflow release and stock
+  FFmpeg 8.0.1 arms both played 240p from origin for 19.0–20.1 s,
+  with 402–442 frame callbacks and zero stalls, fatal or native media
+  errors. Direct mode timed out twice per Firefox receiver. With Spry
+  TURN 0.2.1 over TCP, the Chrome contributors selected a relay pair
+  in every room and both Firefox receivers gathered zero candidates.
+  Enabling Mozilla's offline ICE loopback preference in a disposable
+  profile also yielded zero candidates at the application's deadline
+  in both arms.
+  [Mozilla's test preference](https://github.com/mozilla/gecko-dev/blob/master/modules/libpref/init/all.js#L263)
+  A standalone native Firefox peer connection reproduced the local
+  TURN/TCP failure without the media player. The default profile
+  completed gathering with zero candidates and ICE error 701. The
+  offline profile was still gathering at a four-second cutoff.
+  [ICE error reference](https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnectionIceErrorEvent/errorCode)
+  The hosted peer journey, both-quality switch, seek and origin kill
+  checkpoints remain open. Browser profiles, relays, listener sockets
+  and media scratch were closed and removed. The paired receipts and
+  standalone control are sealed under SHA-256
+  `75c3fe6346def94b126c81e5caefde212f052ce2ae9c779477b5d71af84a6c11`.
 - **Installed package.** A local JavaScript package built from `74e1340` passed
   installation and entry-point checks in a separate macOS arm64 consumer.
   Identical native build inputs were confirmed for the Apple and Android
