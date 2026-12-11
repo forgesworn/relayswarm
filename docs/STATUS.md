@@ -18,6 +18,27 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Broadcaster parent recovery on macOS (11 December 2026)
+
+On RelaySwarm `9a85b0b`, both broadcaster fixtures recovered after the
+publisher parent exited on SIGKILL. The replacement in each fixture
+preserved the publisher identity and permanent state lease files.
+
+With Sapflow `10d3caf` and a paced 720p RTMP input, the original Chrome
+page verified fresh signed bytes against the origin, decoded audio and
+video and advanced beyond its old buffer within 5.864 s. Sapflow and
+the RTMP sender kept their process identities. The replacement bound
+the listener in 825 ms. It confirmed valid blocking reloads on both
+sides of the crash with zero separate master requests.
+
+With stock FFmpeg 8.0.1 and MediaMTX 1.21.2, the original 360p and 720p
+Chrome pages decoded successor audio and video within 6.842 s using a
+synthetic two-rendition source. The original router and producer kept
+their identities and the writer audit verified retirement of the old
+generation. These macOS arm64 loopback fixtures used different sources
+and rendition counts. Manifest SHA-256
+`4f8ea11e681e7e99f1a91a0fb9e0fa6e291c302cdc507b530876ab967f03a326`.
+
 ## Sapflow publication snapshots (11 December 2026)
 
 RelaySwarm `9a85b0b` reads the master from the same private whole-segment
@@ -49,6 +70,39 @@ boundary bytes and packet sequences against its own raw source.
 Manifest SHA-256
 `bdb274d78624b8d1d73f1d94836ac68ca9da7a99b967891135a2964f9a734180`.
 
+## Paired Sapflow and stock FFmpeg resource use (11 December 2026)
+
+Sapflow `d917072` and stock FFmpeg 8.0.1 ingested the same compressed
+RTMP source and served the same complete-body HTTP observer in two
+orders at each resolution. Each 40-second arm verified 20 complete
+objects against the source AVC and common interior AAC.
+
+| Resolution | Sapflow CPU, one core | Stock CPU, one core | Sapflow sampled peak RSS | Stock sampled peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 720p30 | 0.5–0.6% | 0.8% | 13.6–20.1 MiB | 19.5–25.1 MiB |
+| 2160p30 | 0.7–1.1% | 1.4–2.0% | 50.1–106.3 MiB | 45.6–81.0 MiB |
+
+The resource figures cover the packager processes. Stock's separate
+HTTP adapter and filesystem cache sit outside those figures. Observed
+publication bounds overlap. The HTTP receipt manifest SHA-256 is
+`341352db83dc0df4c7449fb989b92e83062c0413b595b89f40e3ca8ed3cd9df2`.
+
+The follow-up used Sapflow `10d3caf` and stock FFmpeg 8.0.1 at 2160p30
+with a seven-segment live window and the same polling HTTP reader in
+every arm. Across both run orders, Sapflow with the default retention
+pool used 0.6–0.8% of one core and 69.0–83.7 MiB sampled peak RSS.
+Stock used 1.2–1.5% and 69.3–69.5 MiB. The stock fixture's separate
+HTTP adapter and filesystem cache sit outside those figures.
+
+Reducing the cap for media already outside Sapflow's live window from
+128 MiB to 8 MiB raised peak RSS from 69.0 to 82.6 MiB in one order
+and lowered it from 83.7 to 53.0 MiB in the reverse order. All six arms
+verified 120 complete objects in total. The four native arms produced
+identical init and media bytes and packet timing. The trial measured listed
+objects over loopback. Post-window availability and browser playback
+have separate gates. Manifest SHA-256
+`0e499a1d6ddcc78cec109a1b2bde3a864d728841ee7576a7ccfe7c5128aae7e8`.
+
 ## Sapflow whole-segment reloads (11 December 2026)
 
 RelaySwarm `be3fb57` negotiates a single wait for the next completed segment
@@ -70,18 +124,19 @@ Manifest SHA-256
 
 ## Local JavaScript release rehearsal (11 December 2026)
 
-The maintained release builder packaged RelaySwarm `be3fb57` offline into
+The maintained release builder packaged RelaySwarm `437ef47` offline into
 a 487-member development tarball at version 0.4.4, SHA-256
-`6411ed9807dcccb741086955ca3cb9945cb2510a697128a01ed712b1e88b034d`.
+`a16bc75b2f1359a8f485084554b27e810cde7b968d2f5a9a52d23e0c0e7b3726`.
 A fresh Node 24.21.0 consumer verified 131,097 bytes over HyperDHT with
-zero origin reads. A fresh Node 22.13.0 consumer verified the trusted
-HTTP fallback and exercised the corrupt-response and peer-only rejection
-paths. Both consumers imported all package entry points. The independent
+zero origin reads and refused to overwrite an output file. A fresh Node
+22.13.0 consumer verified the trusted HTTP fallback and rejected corrupt
+and peer-only responses without writing output. Both consumers imported
+all 13 ESM entries and read the package metadata. The independent
 offline installs used the locally cached compatible dependency metadata
 through 5 December 2026. The installed Sapflow pipeline suite passed all
-16 tests under Node 24. Hosted candidate CI and published release
+24 tests under Node 24. Hosted candidate CI and published release
 acceptance remain open. Manifest SHA-256
-`68308b16e10d9b3c365e53f38ce8e4a354be43e90f50515f6e5dcc2d44068ead`.
+`64073bff64237fb90cbac0888baf9088d009d4b6a33a37c41faddd48c56ba717`.
 
 ## Sapflow broadcaster readiness (11 December 2026)
 
