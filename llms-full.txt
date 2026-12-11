@@ -3672,6 +3672,15 @@ retain the complete source and binary identities.
   in one sequential room, so CPU pressure and container layout still need
   separate controls. The readback seal is
   `d7b39dd7d90f55a610b27211aab68f28994577366d05609139eaa2ec00f0e71f`.
+  In the final 15 s Chrome trace, the Sapflow donor and audience logged
+  885 and 893 video-renderer pulls. Both stock FFmpeg viewers logged 900.
+  All four viewers' samples remained at 2160p. In the trace's first
+  second, each stock viewer logged 60 pulls with 12.86% aggregate guest CPU
+  pressure. The Sapflow viewers logged 51 and 57 with 48.99% pressure.
+  This captures renderer cadence and guest contention during the same
+  clock window. Each packager still has one sequential room, with unequal
+  CPU pressure and different playback exposure. The cadence seal is
+  `93e3d7f4d0a22088c0140bb0bbe0f4573c158d789f92ee7a1d21fa7c9b6c3b14`.
   The first two-vCPU Sapflow room's qdisc read ended 6.334 ms outside the
   500 ms cutoff. It recorded zero shaped peer traffic and no peer
   connection in either seat. A sealed test-only overlay prearms that read
@@ -3707,10 +3716,25 @@ retain the complete source and binary identities.
   prepared Sapflow and stock FFmpeg objects. The frozen browser fixture
   supplies identical playlist and warm-delta behaviour, with both
   signed peer-part checkpoints retained. Two offline controls passed.
-  The seal is
+  The staging seal is
   `bf09f73a00afc5587baacfa30fc149b7ee8a9a4ac4add2a3f676bcbc7c1a75d6`.
-  Browser playback and native LL-HLS part, delta and blocking behaviour
-  remain open.
+  A macOS arm64 replay on exact candidate `74e1340` then passed both
+  packagers in Chrome 158. Each packager produced 80 complete one-second
+  objects for each of the shared 240p and 360p inputs, with checked AVC
+  payloads. The receiver accepted independently verified signed peer parts
+  before and after the warm-delta transition, and advanced more than three
+  seconds through it. Both the origin baseline and the peer receiver
+  consumed the delta response. The browser used the same RelaySwarm
+  playlist composer in both arms. Process and scratch cleanup verified.
+  The terminal seal is
+  `98ee6e16849d2992ddb8e04a62d0f09c8ec61c8ba53e74cfb1a23c5254eb652d`.
+- **Native Sapflow LL-HLS origin.** A separate request to Sapflow
+  `6fece55` for media sequence 9, part 0 was still pending after
+  120 ms. It returned HTTP 200 at 1,213 ms, and the newly listed part
+  returned 15,473 bytes of fMP4. A native `_HLS_skip=YES` request
+  returned the full playlist. The separate native observation in the
+  paired terminal is sealed as
+  `18fa799263a8769a451c018ddb1e9961d7ef7867c69a95d8a20dbd8d6aeb809d`.
 - **Paired fMP4 fixture admission.** The candidate's unpaced whole-object
   uploader admits up to 2,500,000 bytes per object at the maintained
   1,250,000 bytes/s contributor setting. All 159 retained UHD fragments per
@@ -3725,9 +3749,14 @@ retain the complete source and binary identities.
   interval expired about 1.48 seconds before the next accepted renewal.
   The demo withdrew upload consent and restored peer reception when policy
   returned. The upload allowance remained available and the receiver formed
-  two links. The cause of the delayed policy response remains open. The host
-  verified process, container and scratch cleanup.
-  The paired trial remains open with terminal seal
+  two links. The two overlapping policy fetches spent 4,479.7 ms and
+  2,479.4 ms waiting for JavaScript to observe response headers. Subtracting
+  the recorded body-read time from each completion places those header
+  observations within 2 ms of each other. The reported server handler
+  intervals were 71.5 ms and 12.0 ms. The receipt does not resolve delays
+  before the handler, in transport or within the browser. The host verified
+  process, container and scratch cleanup.
+  The initial paired trial is sealed as
   `0861b244114d8b2c0c16e50a8ca893614764809e0c5f5519c1941e3ae63ddbae`.
   This run exercised browser delivery of separately prepared media. The
   fixture producer used native Sapflow debug RTMP ingest and HTTP output,
@@ -3739,9 +3768,26 @@ retain the complete source and binary identities.
   with fresh policy and trusted upload consent before receiver playback.
   Both arms preserve the two 20-second peer checks and the five-second
   policy lifetime. The test rejects a withdrawal during either peer check.
-  Four offline controls passed. The live run is armed behind verified
-  release of the exact-candidate UHD lane. The launcher seal is
+  Four offline controls passed. The original launcher stopped before
+  provision because its predecessor verifier rejected an empty CPU
+  diagnostic log. The launcher seal is
   `8b2a1ef1e8ec4579a9f64429cd45f13ba18a5a79e871b5add757bc5cedee0748`.
+  A separate test-only observer records browser Resource Timing for the
+  same-origin policy and session routes, without additional requests.
+  Three offline tests passed under seal
+  `2318fbc9eb6698c5fe643576ef0163787b79195ba47dca36fb0447819881af21`.
+  A separate macOS arm64 retry on exact candidate `74e1340` used
+  45 two-second objects per packager and rendition, from shared 240p and
+  360p source input. Both Chrome 158 arms accepted independently verified
+  signed whole fragments from both renditions. Both downshifted and
+  upshifted automatically with the same 83,907 bytes/s and 30 ms Chrome
+  network constraint. Both donors held authority at all four checkpoints
+  without a fresh Apply in either arm. The low donors' completed policy
+  fetches reached JavaScript headers in at most 20.2 ms and 20.7 ms for
+  Sapflow and stock FFmpeg respectively. The earlier expiry did not recur
+  in this retry. All eight observers attached without evictions and the
+  host verified teardown. The terminal seal is
+  `5f5ccf7cfba283666bdadc615a15a78946cc0c475a4482b0ab6b468323a50a34`.
 - **Matched live packager benchmark.** A separate private runner uses the
   same paced RTMP input for the exact Sapflow release build and pinned
   Darwin arm64 stock FFmpeg. The two blocks reverse the engine order at
