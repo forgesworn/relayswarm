@@ -5,6 +5,9 @@ import { hlsInteger, parseHlsMaster, parseHlsMedia } from "./hls-media-catalogue
 const masterName = "index.m3u8";
 const mediaName = "stream.m3u8";
 const mediaPath = `/media/${mediaName}`;
+const wholeReloadHeader = "x-sapflow-whole-reload";
+const objectTimeoutMs = 2000;
+const maxReloadTimeoutMs = 30_000;
 const sourcePath = /^\/live\/event-[a-z0-9-]{1,122}\/?$/u;
 const initName = /^([a-f0-9]{12})_init(?:[1-9][0-9]{0,18})?\.mp4$/u;
 const segmentName = /^([a-f0-9]{12})_seg(?:0|[1-9][0-9]{0,18})\.mp4$/u;
@@ -115,7 +118,7 @@ export function parseSapflowMedia(text) {
       map: map.path, duration: durations[index] })) };
 }
 
-async function readSapflowObject(origin, name, { signal, maxBytes } = {}, destination) {
+async function readSapflowObject(origin, name, { signal, maxBytes } = {}, { destination, playlist, reload } = {}) {
   // Recheck the target even if the caller subsequently mutated a validated URL.
   const base = typeof origin === "string" ? validateSapflowOrigin(origin) : origin;
   if (!(base instanceof URL) || base.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(base.hostname) ||
@@ -127,15 +130,22 @@ async function readSapflowObject(origin, name, { signal, maxBytes } = {}, destin
   }
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid Sapflow response limit.");
 
-  const timeout = AbortSignal.timeout(2000);
-  const requestSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   const url = new URL(`${base.pathname.replace(/\/$/u, "")}/${name}`, base);
+  let timeoutMs = objectTimeoutMs;
+  if (reload) {
+    url.searchParams.set("_HLS_msn", String(hlsInteger(reload.msn)));
+    if (!/^[a-f0-9]{12}$/u.test(reload.prefix)) throw invalidPlaylist();
+    url.searchParams.set("sapflow_prefix", reload.prefix);
+    timeoutMs = Math.min(maxReloadTimeoutMs, 3000 * hlsInteger(reload.targetDuration) + 500);
+  }
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   // No shared/proxy agent, redirects, decoding or alternate routes for this loopback read.
   const response = await new Promise((resolve, reject) => {
     get(url, { agent: false, signal: requestSignal, headers: { "accept-encoding": "identity" } }, resolve).once("error", reject);
   });
   try {
-    if (response.statusCode === 404) return null;
+    if (response.statusCode === 404 || (reload && [409, 503].includes(response.statusCode))) return null;
     if (response.statusCode !== 200 || response.headers["content-range"] !== undefined ||
         ![undefined, "identity"].includes(response.headers["content-encoding"])) {
       throw new Error("Sapflow did not return a whole HTTP object.");
@@ -162,7 +172,8 @@ async function readSapflowObject(origin, name, { signal, maxBytes } = {}, destin
     }
     const chunks = [];
     for await (const bytes of checkedBody()) chunks.push(bytes);
-    return Buffer.concat(chunks, length);
+    const body = Buffer.concat(chunks, length);
+    return playlist ? { body, canBlockWhole: response.headers[wholeReloadHeader] === "1" } : body;
   } finally {
     if (!response.readableEnded) response.destroy();
   }
@@ -172,6 +183,10 @@ export function readSapflowFile(origin, name, options) {
   return readSapflowObject(origin, name, options);
 }
 
+export function readSapflowPlaylist(origin, options, reload) {
+  return readSapflowObject(origin, mediaName, options, { playlist: true, reload });
+}
+
 export function writeSapflowFile(origin, name, destination, options) {
-  return readSapflowObject(origin, name, options, destination);
+  return readSapflowObject(origin, name, options, { destination });
 }

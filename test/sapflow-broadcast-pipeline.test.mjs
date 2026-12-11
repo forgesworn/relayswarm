@@ -31,6 +31,168 @@ async function until(predicate, message) {
   assert.fail(message);
 }
 
+async function startSapflowReloadFixture(t, { publicationIntervalMs = 80, publicationNow, heldAsset } = {}) {
+  const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-reload-"));
+  const requests = [];
+  const origin = createServer((request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    const name = url.pathname.slice(sourcePath.length);
+    if (name === "stream.m3u8" || name === heldAsset) {
+      requests.push({ name, query: url.searchParams, receivedAt: performance.now(), response, closed: once(response, "close") });
+      return;
+    }
+    response.end(name === "index.m3u8" ? master : name);
+  });
+  let pipeline;
+  t.after(async () => {
+    try { await pipeline?.close(); }
+    finally {
+      origin.closeAllConnections();
+      if (origin.listening) await new Promise(done => origin.close(done));
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+  origin.listen(0, "127.0.0.1");
+  await once(origin, "listening");
+  pipeline = await startSapflowBroadcastPipeline({
+    origin: `http://127.0.0.1:${origin.address().port}${sourcePath}`, mediaDir, publicationIntervalMs, publicationNow,
+  });
+  return {
+    mediaDir, pipeline, requests, publicationIntervalMs,
+    requestAt: index => until(() => requests[index], `did not receive upstream request ${index + 1}`),
+    playlist: () => readFile(join(mediaDir, "stream.m3u8"), "utf8"),
+  };
+}
+
+function answerSapflowReload(request, body, { capability = true, status = 200, headers = {} } = {}) {
+  const respondedAt = performance.now();
+  request.response.writeHead(status, { ...(capability ? { "x-sapflow-whole-reload": "1" } : {}), ...headers });
+  request.response.end(body);
+  return respondedAt;
+}
+
+function assertSapflowReload(request, prefix, msn) {
+  assert.equal(request.name, "stream.m3u8");
+  assert.deepEqual([...request.query].sort(), prefix === undefined ? [] : [
+    ["_HLS_msn", String(msn)],
+    ["sapflow_prefix", prefix],
+  ]);
+}
+
+test("Sapflow keeps paced plain reloads for an origin without whole-reload support", async t => {
+  const fixture = await startSapflowReloadFixture(t);
+  const original = media(firstPrefix, 7, false);
+  let request = await fixture.requestAt(0);
+  for (let index = 1; index <= 2; index++) {
+    assertSapflowReload(request);
+    const answeredAt = answerSapflowReload(request, original, { capability: false });
+    request = await fixture.requestAt(index);
+    assert.ok(request.receivedAt - answeredAt >= fixture.publicationIntervalMs - 2);
+  }
+  assertSapflowReload(request);
+  assert.equal(fixture.pipeline.metrics().publications, 1);
+});
+
+test("Sapflow negotiates one whole-segment wait and validates its body before publication", { timeout: 8000 }, async t => {
+  const nextSegment = `${firstPrefix}_seg8.mp4`;
+  let publicationTime = 1000;
+  const fixture = await startSapflowReloadFixture(t, {
+    publicationIntervalMs: 4000, publicationNow: () => publicationTime, heldAsset: nextSegment,
+  });
+  const initial = await fixture.requestAt(0);
+  assertSapflowReload(initial);
+  answerSapflowReload(initial, media(firstPrefix, 7, false));
+  await fixture.pipeline.ready({ timeoutMs: 2000 });
+  const previous = await fixture.playlist();
+
+  const blocked = await fixture.requestAt(1);
+  assertSapflowReload(blocked, firstPrefix, 8);
+  publicationTime += 12_000;
+  assert.equal(fixture.pipeline.hasFreshPublication(), false);
+  answerSapflowReload(blocked, media(firstPrefix, 7, true));
+  const asset = await fixture.requestAt(2);
+  assert.equal(asset.name, nextSegment);
+  assert.deepEqual([...asset.query], []);
+  assert.equal(await fixture.playlist(), previous);
+  assert.equal(fixture.pipeline.hasFreshPublication(), false);
+  const nextPublication = fixture.pipeline.ready({ timeoutMs: 2000 });
+  asset.response.end(nextSegment);
+
+  await nextPublication;
+  const nextWait = await fixture.requestAt(3);
+  assertSapflowReload(nextWait, firstPrefix, 9);
+  assert.equal(await readFile(join(fixture.mediaDir, nextSegment), "utf8"), nextSegment);
+  assert.equal(fixture.pipeline.metrics().publications, 2);
+  await fixture.pipeline.close();
+  await nextWait.closed;
+  assert.equal(nextWait.response.writableEnded, false, "shutdown must cancel the parked request");
+  assert.equal(fixture.requests.length, 4);
+});
+
+test("Sapflow paces plain recovery after an unsuccessful negotiated wait", async t => {
+  const original = media(firstPrefix, 7, false);
+  const advanced = media(firstPrefix, 7, true);
+  const failures = [
+    { label: "server timeout", status: 503 },
+    { label: "unchanged playlist", body: original },
+    { label: "wrong prefix", body: media(secondPrefix, 8, false) },
+    { label: "invalid playlist", body: "not a playlist" },
+    { label: "lost capability", body: advanced, capability: false },
+    { label: "encoded playlist", body: advanced, headers: { "content-encoding": "gzip" } },
+  ];
+  for (const { label, body, ...options } of failures) {
+    await t.test(label, async t => {
+      let publicationTime = 1000;
+      const fixture = await startSapflowReloadFixture(t, { publicationNow: () => publicationTime });
+      const initial = await fixture.requestAt(0);
+      assertSapflowReload(initial);
+      answerSapflowReload(initial, original);
+      const blocked = await fixture.requestAt(1);
+      assertSapflowReload(blocked, firstPrefix, 8);
+      const previous = await fixture.playlist();
+      publicationTime += 12_000;
+
+      const answeredAt = answerSapflowReload(blocked, body, options);
+      const recovery = await fixture.requestAt(2);
+      assertSapflowReload(recovery);
+      assert.ok(recovery.receivedAt - answeredAt >= fixture.publicationIntervalMs - 2);
+      assert.equal(await fixture.playlist(), previous);
+      assert.equal(fixture.pipeline.hasFreshPublication(), false);
+      assert.equal(fixture.pipeline.metrics().publications, 1);
+
+      const recoveryAnsweredAt = answerSapflowReload(recovery, original);
+      const nextPlain = await fixture.requestAt(3);
+      assertSapflowReload(nextPlain);
+      assert.ok(nextPlain.receivedAt - recoveryAnsweredAt >= fixture.publicationIntervalMs - 2);
+      answerSapflowReload(nextPlain, advanced);
+      assertSapflowReload(await fixture.requestAt(4), firstPrefix, 9);
+      assert.equal(fixture.pipeline.metrics().publications, 2);
+    });
+  }
+});
+
+test("Sapflow resets a stale whole-reload coordinate and preserves the local timeline", async t => {
+  const fixture = await startSapflowReloadFixture(t);
+  const original = await fixture.requestAt(0);
+  assertSapflowReload(original);
+  answerSapflowReload(original, media(firstPrefix, 100, false));
+  const blocked = await fixture.requestAt(1);
+  assertSapflowReload(blocked, firstPrefix, 101);
+
+  const answeredAt = answerSapflowReload(blocked, undefined, { status: 409 });
+  const recovery = await fixture.requestAt(2);
+  assertSapflowReload(recovery);
+  assert.ok(recovery.receivedAt - answeredAt >= fixture.publicationIntervalMs - 2);
+  answerSapflowReload(recovery, media(secondPrefix, 2, false, { firstDiscontinuity: true }));
+  const nextWait = await fixture.requestAt(3);
+  assertSapflowReload(nextWait, secondPrefix, 3);
+
+  const published = parseSapflowMedia((await fixture.playlist()).replace(/^# relayswarm-sapflow:[^\n]+\n/mu, ""));
+  assert.deepEqual([published.firstSequence, published.lastSequence, published.lastDiscontinuity], [101, 101, 1]);
+  assert.equal(published.prefix, secondPrefix);
+  assert.equal(await readFile(join(fixture.mediaDir, `${firstPrefix}_seg100.mp4`), "utf8"), `${firstPrefix}_seg100.mp4`);
+});
+
 test("Sapflow wakes startup waiters when a complete snapshot becomes available", { timeout: 8000 }, async (t) => {
   const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-ready-"));
   const playlistRequest = Promise.withResolvers();

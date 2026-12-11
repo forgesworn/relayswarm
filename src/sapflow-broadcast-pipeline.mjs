@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { createBroadcastRetainedFiles } from "./broadcast-retained-files.mjs";
 import { acquireExclusiveStateLease } from "./exclusive-state-lease.mjs";
-import { parseSapflowMaster, parseSapflowMedia, readSapflowFile, validateSapflowOrigin, writeSapflowFile } from "./sapflow-hls.mjs";
+import { parseSapflowMaster, parseSapflowMedia, readSapflowFile, readSapflowPlaylist, validateSapflowOrigin, writeSapflowFile } from "./sapflow-hls.mjs";
 
 const PLAYLIST_BYTES = 64 * 1024;
 const ASSET_BYTES = 16 * 1024 * 1024;
@@ -162,6 +162,7 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
   const { signal } = abort;
   let sourceValidated = false, publications = 0, status = present && master ? "holding-publication" : "waiting-for-media", closing;
   let pendingPublication = null, lastCompletePublication = null;
+  let nextReload = null, lastRequestedReload = null;
   const readyWaiters = new Set();
 
   function hasFreshPublication() {
@@ -211,13 +212,22 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
   }
 
   async function publish() {
-    const attempt = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    const bytes = await readSapflowFile(upstream, "stream.m3u8", { signal: attempt, maxBytes: PLAYLIST_BYTES });
-    if (!bytes) { status = present ? "upstream-unavailable" : "waiting-for-media"; return; }
-    const next = nextPosition(parseSapflowMedia(bytes.toString("utf8")), present);
+    const reload = nextReload;
+    nextReload = null;
+    if (reload) lastRequestedReload = reload;
+    const publicationAttempt = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const fetchSignal = reload ? signal : publicationAttempt();
+    const playlist = await readSapflowPlaylist(upstream, { signal: fetchSignal, maxBytes: PLAYLIST_BYTES }, reload);
+    if (reload && !playlist?.canBlockWhole) return;
+    if (!playlist) { status = present ? "upstream-unavailable" : "waiting-for-media"; return; }
+    const source = parseSapflowMedia(playlist.body.toString("utf8"));
+    if (reload && (source.prefix !== reload.prefix || source.lastSequence < reload.msn)) return;
+    const next = nextPosition(source, present);
     const advanced = !present || next.lastSequence !== present.lastSequence;
     const needsValidation = !sourceValidated || advanced;
     if (needsValidation) {
+      // A parked playlist fetch has its own deadline. Begin the asset budget after it completes.
+      const attempt = reload ? publicationAttempt() : fetchSignal;
       const masterBytes = await readSapflowFile(upstream, "index.m3u8", { signal: attempt, maxBytes: PLAYLIST_BYTES });
       if (!masterBytes) { status = present ? "upstream-unavailable" : "waiting-for-media"; return; }
       const nextMaster = parseSapflowMaster(masterBytes.toString("utf8"));
@@ -260,12 +270,18 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
     status = hasFreshPublication() ? "publishing" : "holding-publication";
     if (needsValidation) for (const wake of readyWaiters) wake();
     await prune(new Set(present.files));
+    const msn = source.lastSequence + 1;
+    // Reacquire through paced plain reads after a refused or ineffective wait.
+    if (playlist.canBlockWhole && safeIndex(msn) &&
+        (lastRequestedReload?.prefix !== source.prefix || lastRequestedReload?.msn !== msn)) {
+      nextReload = { prefix: source.prefix, msn, targetDuration: source.targetDuration };
+    }
   }
 
   const worker = (async () => {
     while (!signal.aborted) {
       try { await publish(); } catch { if (!signal.aborted) { status = "publication-error"; sourceValidated = false; } }
-      if (!signal.aborted) await pause(publicationIntervalMs, undefined, { signal }).catch(error => { if (!signal.aborted) throw error; });
+      if (!signal.aborted && !nextReload) await pause(publicationIntervalMs, undefined, { signal }).catch(error => { if (!signal.aborted) throw error; });
     }
   })();
 

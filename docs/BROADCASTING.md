@@ -155,7 +155,13 @@ npm run broadcast -- \
 
 RelaySwarm copies complete fMP4 objects before it publishes the playlist.
 Its ordinary publisher handles range requests and signs media commitments
-against the local playlist. The last complete publication stays available
+against the local playlist. With a compatible Sapflow loopback origin,
+RelaySwarm can wait for the next complete segment in one playlist request.
+It discovers support from the source response and resumes paced playlist
+reads when the wait fails or the Sapflow presentation changes. Older
+Sapflow origins use paced playlist reads throughout.
+
+The last complete publication stays available
 during an upstream outage. After a restart with the same event and verified
 publisher state, the broadcaster can reopen that snapshot with the same
 publisher identity and media sequence. The signed advertisement at
