@@ -18,6 +18,58 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Integrated Sapflow publication cache (11 December 2026)
+
+RelaySwarm candidate `b70cfa0` carries the streamed cache write from
+`80d3031`. The separate memory replay measured a drop in peak broadcaster
+ArrayBuffer growth from 22.50 MB to 11.81–12.46 MB across native Sapflow
+and stock FFmpeg 2160p fixtures with identical published bytes per case.
+
+Native Sapflow `e57b915` and stock FFmpeg 8.0.1 both played 720p and
+2160p in loopback macOS arm64 Chrome 158 with zero drops and stalls during
+the initial windows. The served commitments, byte ranges and two opening
+AVC packet sequences were verified. Sapflow used paced RTMP and received
+a forced sender restart. The stock FFmpeg arm used a paced file and covered
+steady playback. Sapflow preserved the publisher identity and resumed
+signed playback at both resolutions. Chrome counted one stall in each
+restart and two drops at 720p and one at 2160p. The prior revision
+`1c1d5ab` also produced a stall at each resolution, with zero drops.
+The actual interruption time and the final old segment's packet count
+varied between versions.
+
+In a diagnostic repeat with the candidate's default live target, the
+sender restarted after 3.91 s at each resolution. Chrome reported
+42–43 ms of playable media remaining when it began waiting, about
+1.02–1.08 s after relaunch. The first complete fresh segment was observed
+at Sapflow after 2.03–2.04 s. Chrome completed its append after 2.20–2.22 s
+and resumed playing. The first whole-segment availability dominated the
+observed interval. The paired forced-restart and sustained quality gates
+remain open.
+
+A separate paired 720p wire-hold test kept the same RTMP sender and held
+upstream bytes for 3.9 s. At measured forward reserves of approximately
+four and seven seconds, both engines stalled once per four-second run.
+All four seven-second runs had zero stalls and drops. Both Sapflow
+four-second runs counted zero drops. Both stock FFmpeg four-second runs
+counted drops, and one lost its transport connection after resuming.
+This loopback comparison held transport on an existing connection and
+covered origin playback only.
+
+The same candidate passed local clean installation of the generated
+JavaScript tarball in Node 24.21.0 and 22.13.0. Node 24 verified peer bytes
+without origin reads. Node 22.13 verified the trusted HTTP fallback.
+The repository's immutable release policy was disabled at this reading.
+The latest published experimental v0.4.5 assets matched all 13 GitHub
+digests. Candidate hosted CI and published-asset acceptance remain open.
+
+The independently released Spry TURN v0.5.1 passed local TLS allocation
+expiry and fresh allocation. Chrome passed automatic credential rollover
+and natural-expiry origin fallback and explicit peer reapplication with a
+disposable certificate bypass. These Chrome runs used a stock FFmpeg
+fixture. A separate direct client verified scoped certificate trust.
+Firefox's private-interface controls gathered no relay candidates.
+Public routing, paired-media TURN tests and physical browsers remain open.
+
 ## Paired native Sapflow and stock FFmpeg qualification (10 December 2026)
 
 The recovery and reporting runs used clean RelaySwarm runtime `74e1340` on

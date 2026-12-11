@@ -20,10 +20,16 @@ private Linux guest and retained its certificates after Caddy recreation.
 Public DNS, certificate issuance and deployment remain open.
 [Matched packaging results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
 
-The local follow-up `80d3031` streams Sapflow media into the RelaySwarm
-publication cache. In the paired 2160p replay, peak broadcaster ArrayBuffer
+The local candidate `b70cfa0` carries the streamed Sapflow cache write
+from `80d3031`. In the paired 2160p replay, peak broadcaster ArrayBuffer
 growth fell from 22.50 MB to 11.81–12.46 MB across both packagers, with
-identical published bytes for each fixture. Publication timing varied.
+identical published bytes for each fixture. Both packagers passed the
+initial 720p and 2160p loopback playback windows. Sapflow resumed signed
+playback after a forced sender restart at both resolutions, with one
+stall per run. A separate matched 720p RTMP hold had no stalls or drops
+with about seven seconds buffered on either engine. The forced-restart
+and sustained browser quality requirements remain open.
+[Integrated cache and playback results](STATUS.md#integrated-sapflow-publication-cache-11-december-2026)
 
 The exact `74e1340` Apple archive passed the maintained Swift protocol
 and range-transfer checks on an iPhone 16 Simulator running iOS 18.3.1.
