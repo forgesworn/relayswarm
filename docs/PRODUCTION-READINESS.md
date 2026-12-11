@@ -52,6 +52,14 @@ contribution lead varied across runs. The exclusive HTTP range
 experiment failed the Sapflow playback quality gate in both orders.
 [Signed-piece comparison](STATUS.md#encrypted-4k-signed-pieces-and-origin-traffic-11-december-2026)
 
+The paired alternate-audio loopback fixture on `fcd4607` played cleanly
+with both packagers. The default 12-object cache missed the peer-audio
+gate in both arms. With a private 48-object override under the same
+64 MiB byte ceiling, both delivered signed audio and both video
+renditions from peers and completed a 240p-to-360p switch with zero
+stalls. Default-config and wider playback qualification remain open.
+[Alternate-audio comparison](STATUS.md#paired-alternate-audio-playback-and-peer-retention-11-december-2026)
+
 The exact `74e1340` Apple archive passed the maintained Swift protocol
 and range-transfer checks on an iPhone 16 Simulator running iOS 18.3.1.
 Physical iPhone and published package installation remain open.

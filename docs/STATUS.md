@@ -191,6 +191,43 @@ These Chrome measurements cover one rendition over macOS loopback.
 The peer contribution lead varied across runs. Manifest SHA-256
 `4e14fa33ed8afc6e31817049af8bbf8bf5cd0a9a0e11d866c1c1c1a9af6021fb`.
 
+## Paired alternate-audio playback and peer retention (11 December 2026)
+
+RelaySwarm `fcd4607` served alternate-audio fMP4 in macOS arm64 Chrome
+158. Native Sapflow `bdff065` via SRT and stock FFmpeg 8.0.1 packaged
+the same compressed AVC and AAC inputs. The static playlists kept
+each packager's actual fMP4 bodies and durations. They contained 25
+video fragments at each of 240p30 and 360p30, and 50 separate audio
+fragments of about one second each. Both packagers preserved all 1,500
+AVC frames per rendition and the same first 2,344 AAC access units.
+Sapflow also kept six valid AAC units at the tail.
+
+Each run used a contributor for each video rendition, an origin-only
+viewer and a receive-only viewer. With the default shared cache of
+12 objects, both receive-only viewers obtained signed low-rendition
+video from a peer and played with zero stalls or fatal errors. Both
+used HTTP for their audio and missed the 25-second signed peer-audio
+gate.
+
+Changing only the object limit in private bundles to 96 and then 48
+made both packagers pass in both configurations, with the packager
+order reversed between runs. The receive-only browser switched from
+240p to 360p, presented frames with advancing decoded audio and
+accepted signed low-rendition video, audio and high-rendition video
+from peers. Each accepted proof bound the media bytes to its exact
+playlist, sequence and media type. A separate HTTP capture matched the
+signed length and digest, and the receiving browser made no HTTP media
+request for those qualifying objects. All 16 viewers in the two
+override runs had zero stalls and fatal errors, and all four
+receive-only viewers uploaded zero bytes.
+
+The byte ceiling stayed at 64 MiB. With the 48-object limit, the four
+contributors held 1.37–3.07 MB of segment bodies at close. The fixture
+covers static loopback playback at these two renditions. The default
+remains 12, and the result leaves live-stream memory and delivery
+effects open. Evidence manifest SHA-256
+`064fd33dc0db6d9c49945618eb2b2cc4868d522bb7bcce7e30486250dff89f25`.
+
 ## Sapflow completed-segment storage pilot (11 December 2026)
 
 Standalone Sapflow `2efd436` stored a seven-segment window in one
