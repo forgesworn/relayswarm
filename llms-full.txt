@@ -3949,6 +3949,36 @@ retain the complete source and binary identities.
   The original Docker export provisioner could not verify its container
   teardown. The separate read-only VM replay provisioner verified teardown
   for each completed arm.
+- **Native Sapflow single-fragment pilot.** The opt-in server build uses
+  one MP4 fragment per complete HLS segment when it can preserve decode
+  time and admit the new header. Sapflow commit
+  `05a4092d615ff139a2e5799564c7b9754e19d3f3` matches the bytes of the
+  tested source. The macOS arm64 live RTMP pilot used
+  the same Sapflow release build in both layouts and stock FFmpeg 8.0.1.
+  All six arms captured 20 complete scored segments each. At both 720p
+  and 2160p, the three arms matched the source AVC and common interior
+  AAC. Between the two Sapflow layouts the initialisation objects and
+  per-track packet bytes, DTS, PTS, durations and flags matched exactly.
+  The complete Sapflow objects changed from ten `moof`/`mdat` pairs to
+  one. All three 720p arms passed the sender and publication timing
+  gates. Sampled packager CPU was 0.6% of one core for the single-fragment
+  layout, 0.8% for the original layout and 1.0% for stock. Stock used
+  local files and Sapflow used its HTTP origin for the object capture.
+  In the first 2160p round, the original Sapflow publication bracket
+  reached 150.642 ms and the single-fragment bracket reached 157.984 ms.
+  Both exceeded the 150 ms bound. Stock passed that round. The initial
+  live pilot seal is
+  `969346ed84f833b15420dc6df546ba7d088e2b2d070480348fa1a1974bda7206`.
+  The reverse-order 2160p repeat preserved the same binary, input and
+  150 ms bound. Both Sapflow layouts passed, with maximum observation
+  brackets of 122.5 ms for the original and 116.3 ms for the single
+  fragment. Their process CPU samples were 1.3% and 1.1% of one core.
+  The stock reference scored all 20 objects and exceeded the bound at
+  185.175 ms. Media and the native packet and layout check passed again.
+  Each 2160p round had a timing failure. The pilot leaves a fully
+  passing paired 2160p timing round open. The repeat verified teardown
+  under seal
+  `d8653658df9dc710373ac2c799faa2990ae8508caa2c2f6ae725966af63a3f3c`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
