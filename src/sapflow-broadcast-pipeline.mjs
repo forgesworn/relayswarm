@@ -14,6 +14,7 @@ const CACHE_FILES = 1024;
 const GRACE_MS = 120_000;
 const RETIREMENT_BYTES = 256 * 1024;
 const FRESHNESS_TARGET_DURATIONS = 6;
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 const assetName = /^[a-f0-9]{12}_(?:init\d*|seg\d+)\.mp4$/u;
 const positionPattern = /^# relayswarm-sapflow:([a-f0-9]{12}):(-?\d+):(-?\d+)$/mu;
 const safeIndex = value => Number.isSafeInteger(value) && value >= 0;
@@ -161,6 +162,7 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
   const { signal } = abort;
   let sourceValidated = false, publications = 0, status = present && master ? "holding-publication" : "waiting-for-media", closing;
   let pendingPublication = null, lastCompletePublication = null;
+  const readyWaiters = new Set();
 
   function hasFreshPublication() {
     if (signal.aborted || lastCompletePublication === null) return false;
@@ -214,7 +216,8 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
     if (!bytes) { status = present ? "upstream-unavailable" : "waiting-for-media"; return; }
     const next = nextPosition(parseSapflowMedia(bytes.toString("utf8")), present);
     const advanced = !present || next.lastSequence !== present.lastSequence;
-    if (!sourceValidated || advanced) {
+    const needsValidation = !sourceValidated || advanced;
+    if (needsValidation) {
       const masterBytes = await readSapflowFile(upstream, "index.m3u8", { signal: attempt, maxBytes: PLAYLIST_BYTES });
       if (!masterBytes) { status = present ? "upstream-unavailable" : "waiting-for-media"; return; }
       const nextMaster = parseSapflowMaster(masterBytes.toString("utf8"));
@@ -255,6 +258,7 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
       sourceValidated = true;
     }
     status = hasFreshPublication() ? "publishing" : "holding-publication";
+    if (needsValidation) for (const wake of readyWaiters) wake();
     await prune(new Set(present.files));
   }
 
@@ -277,16 +281,34 @@ export async function startSapflowBroadcastPipeline({ origin, mediaDir, publicat
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) throw new Error("Invalid broadcast startup timeout.");
       if (typeof allowHeldPublication !== "boolean") throw new Error("Invalid held-publication policy.");
       const hasPublication = () => hasFreshPublication() || (allowHeldPublication && present && master);
-      const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
-      while (!hasPublication() && !signal.aborted && Date.now() < deadline) {
-        await pause(Math.min(publicationIntervalMs, deadline - Date.now()), undefined, { signal }).catch(error => { if (!signal.aborted) throw error; });
-      }
       if (signal.aborted) throw new Error("Sapflow broadcast pipeline stopped.");
-      if (!hasPublication()) throw new Error("Sapflow did not publish playable media before the startup deadline.");
+      if (hasPublication()) return;
+      const startedAt = performance.now();
+      await new Promise((resolve, reject) => {
+        let timer;
+        function finish(error) {
+          readyWaiters.delete(wake);
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve();
+        }
+        function wake() {
+          if (signal.aborted) finish(new Error("Sapflow broadcast pipeline stopped."));
+          else if (hasPublication()) finish();
+        }
+        function waitForDeadline() {
+          const remaining = timeoutMs - (performance.now() - startedAt);
+          if (remaining <= 0) finish(new Error("Sapflow did not publish playable media before the startup deadline."));
+          else timer = setTimeout(waitForDeadline, Math.min(remaining, MAX_TIMER_DELAY_MS));
+        }
+        readyWaiters.add(wake);
+        if (timeoutMs) waitForDeadline();
+      });
     },
     close() {
       if (closing) return closing;
       abort.abort();
+      for (const wake of readyWaiters) wake();
       closing = worker.finally(() => { status = "stopped"; lease.close(); });
       return closing;
     },

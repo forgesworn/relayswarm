@@ -31,6 +31,47 @@ async function until(predicate, message) {
   assert.fail(message);
 }
 
+test("Sapflow wakes startup waiters when a complete snapshot becomes available", { timeout: 8000 }, async (t) => {
+  const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-ready-"));
+  const playlistRequest = Promise.withResolvers();
+  const origin = createServer((req, res) => {
+    const name = req.url.slice(sourcePath.length);
+    if (name === "stream.m3u8") playlistRequest.resolve(res);
+    else res.end(name === "index.m3u8" ? master : name);
+  });
+  let pipeline;
+  t.after(async () => {
+    try { await pipeline?.close(); }
+    finally {
+      origin.closeAllConnections();
+      if (origin.listening) await new Promise(done => origin.close(done));
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+  origin.listen(0, "127.0.0.1");
+  await once(origin, "listening");
+  let publicationTime = 1000;
+  pipeline = await startSapflowBroadcastPipeline({
+    origin: `http://127.0.0.1:${origin.address().port}${sourcePath}`, mediaDir,
+    publicationIntervalMs: 5000, publicationNow: () => publicationTime,
+  });
+  const playlistResponse = await playlistRequest.promise;
+  const ready = Promise.all([pipeline.ready({ timeoutMs: 0 }), pipeline.ready({ timeoutMs: Number.MAX_SAFE_INTEGER })]);
+  await assert.rejects(pipeline.ready({ timeoutMs: 25 }), /startup deadline/u);
+  playlistResponse.end(media(firstPrefix, 7, false));
+  const readyTooLate = Symbol();
+  const result = await Promise.race([ready, pause(1500, readyTooLate, { ref: false })]);
+  assert.notEqual(result, readyTooLate, "readiness should wake before the next publication poll");
+  assert.equal(pipeline.metrics().hls.state, "publishing");
+  assert.equal(await readFile(join(mediaDir, "master.m3u8"), "utf8"), master);
+  assert.equal(await readFile(join(mediaDir, `${firstPrefix}_seg7.mp4`), "utf8"), `${firstPrefix}_seg7.mp4`);
+
+  publicationTime += 12_000;
+  const stopped = assert.rejects(pipeline.ready({ timeoutMs: 0 }), /pipeline stopped/u);
+  await pipeline.close();
+  await stopped;
+});
+
 test("Sapflow publication holds a complete snapshot across a partial refresh and rebases a new presentation after restarting", { timeout: 15_000 }, async (t) => {
   const mediaDir = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-sapflow-source-"));
   const requests = new Map();
@@ -70,8 +111,9 @@ test("Sapflow publication holds a complete snapshot across a partial refresh and
   await until(() => pipeline.metrics().hls.state === "publication-error", "did not observe the interrupted master publication");
   assert.match(await localMedia(), /#EXT-X-MEDIA-SEQUENCE:7\b/u);
   assert.equal(pipeline.hasFreshPublication(), false);
+  const repaired = pipeline.ready({ timeoutMs: 2000 });
   await rmdir(masterPath);
-  await pipeline.ready({ timeoutMs: 2000 });
+  await repaired;
   assert.equal(pipeline.hasFreshPublication(), true);
   const original = await localMedia();
   assert.match(original, /#EXT-X-MEDIA-SEQUENCE:7\b/u);
