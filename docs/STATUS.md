@@ -18,6 +18,38 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## RTMP buffer capacity experiment (11 December 2026)
+
+Local Sapflow candidate `4ac6c8d` caps final RTMP message allocation
+growth at the message length. Reassembling 1,920 source frames at each
+resolution reduced the cumulative buffer capacity handed to ingest by
+25.7% at 720p and 21.2% at 2160p compared with Sapflow `d530f7d`. The
+largest UHD buffer fell from 524,288 to 292,581 bytes. All frame bytes
+matched and 965 focused release tests passed. In the isolated synthetic
+reassembly benchmark, median elapsed time rose from 372.5 to 395.7 ns
+per message across four alternating runs per build.
+
+The twelve paced macOS arm64 arms each verified 20 complete objects
+over loopback HTTP. Both native builds produced byte-identical init and
+media objects. Stock FFmpeg 8.0.1 preserved the same source AVC and
+common interior AAC. The HD block and the reverse UHD block met the
+strict timing bound. The forward UHD block and its repeat included
+observations wider than 150 ms. The earlier Sapflow build also exceeded
+the sender pacing bound on the repeat.
+
+| Qualified block | New Sapflow CPU, one core | Stock CPU, one core | New Sapflow peak RSS | Stock peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 720p30 | 0.6% | 0.9% | 16.0 MiB | 27.0 MiB |
+| 2160p30, reverse order | 1.0% | 1.8% | 75.6 MiB | 35.4 MiB |
+
+The stock HTTP adapter peaked at 81.5 MiB and 72.6 MiB, respectively,
+in those two blocks. Stock's filesystem cache sits outside the process
+figures. The native origin served a seven-segment playlist using the
+default retention pool. Seven two-second UHD GOPs contained 41.7–44.1 MiB
+of source packet payload at this bitrate. The UHD process RSS varied
+across run orders. The buffer change remains a local candidate. Manifest
+SHA-256 `ef117142dee3d29b760fa9d46c64d458815da1e9c67a4005e53dd855093825c1`.
+
 ## Durable reporting with both 720p packagers (11 December 2026)
 
 On RelaySwarm `09c6c50`, Chrome 158 on macOS arm64 played the fixture
