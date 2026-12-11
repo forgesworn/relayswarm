@@ -130,11 +130,66 @@ real loopback GET and HEAD for the init, file-backed whole segment and part.
 The same URIs and bytes remained available after publisher reconnection
 and a switch from AVC/AAC to AAC. They disappeared when the presentation
 closed. The focused release suite passed 923 tests with 13 ignored, and
-Clippy passed for both crates and all their targets. The prototype
-changes the published Rust part and segment data API. It remains local
-pending an additive interface and separate Linux and fan-out qualification.
-Manifest SHA-256
+Clippy passed for both crates and all their targets. Manifest SHA-256
 `7224d9295a46165d7c6c35c13f718bc7282fdfeef06ca0ef94f12f0d79590bbd`.
+
+The local follow-up `a657089` restores the published part and
+configuration struct literals, the two concrete lookup enums and the
+borrowed segment byte views. The server uses the additive
+`sapflow_hls::archive` API for storage and recording cut metadata.
+The configured duration limit also survives an ingest reset after
+late audio invalidates a provisional muxer. The focused release suite
+passed 925 tests with 13 ignored, including downstream-style API use
+and that reconnect transition. Scoped Clippy, rustdoc link checks and
+compilation of the existing timing fuzz target passed.
+
+The `a657089` macOS arm64 release binary repeated the 720p30 and 2160p30
+comparison with one arm per configuration. All 120 HTTP objects, both
+sets of source packet checks, the 150 ms publication bracket and all
+six slow reads passed. Each of the 40 scored file-backed segments had
+been promoted. Native RAM and file outputs matched byte for byte.
+
+| Resolution and backing | CPU, one core | Sampled peak RSS | Manifest to verified body, p95 |
+| --- | ---: | ---: | ---: |
+| 720p30 Sapflow file | 0.6% | 9.8 MiB | 5.8 ms |
+| 720p30 Sapflow RAM | 0.5% | 17.0 MiB | 5.4 ms |
+| 720p30 stock FFmpeg 8.0.1 | 0.7% | 22.2 MiB | 5.3 ms |
+| 2160p30 Sapflow file | 1.2% | 24.4 MiB | 42.7 ms |
+| 2160p30 Sapflow RAM | 0.9% | 69.3 MiB | 29.0 ms |
+| 2160p30 stock FFmpeg 8.0.1 | 2.0% | 52.5 MiB | 37.0 ms |
+
+The 4K file arm used 54% less packager RSS and 40% less of one core
+than the stock packager. Its verified-body p95 was 5.8 ms higher.
+This screen used one order per resolution on loopback. The figures
+exclude the stock HTTP adapter and filesystem cache. Manifest SHA-256
+`5108b8e50db74513a598717983faf11cd5370a2178e7b63a70123e7a20d84b46`.
+
+The same source was cross-built for Linux arm64 with binary SHA-256
+`c2558d154ac508392e54e634a92ff72a340749020a8c204ad5c7ffb573e92ce6`.
+An offline Ubuntu VFKit guest compared it with the authenticated Ubuntu
+FFmpeg 6.1.1-3ubuntu5 package. The two resolutions each ran the stock,
+RAM and file configurations. Sixteen simultaneous readers fetched each
+of eight consecutive whole segments per arm. All 768 bodies had the
+expected length and matched their fellow readers' hashes. Sapflow's
+RAM and file bytes matched, and all 16 scored file segments had moved
+to a backing file before their first request.
+
+| Resolution and backing | CPU, one core | End process RSS | Complete HTTP body, p95 |
+| --- | ---: | ---: | ---: |
+| 720p30 Sapflow file | 1.84% | 10.1 MiB | 16.0 ms |
+| 720p30 Sapflow RAM | 1.21% | 13.4 MiB | 13.2 ms |
+| 720p30 stock FFmpeg | 2.35% | 51.1 MiB | 38.0 ms |
+| 2160p30 Sapflow file | 6.31% | 31.4 MiB | 77.2 ms |
+| 2160p30 Sapflow RAM | 2.77% | 67.5 MiB | 66.4 ms |
+| 2160p30 stock FFmpeg | 8.59% | 69.3 MiB | 115.7 ms |
+
+The stock packager had a separate HTTP adapter. Its process used
+4.27% of one core and ended at 23.3 MiB RSS at 720p, and used 6.67%
+and ended at 23.7 MiB at 4K. The screen measured a single order per
+resolution with loopback readers in the same guest. It measured
+complete HTTP bodies and process RSS, with filesystem cache outside
+that RSS. Receipt SHA-256
+`672032bbf749330bc36c73f7e25c68d340913dfc65d0b82826ff75c7bc320b74`.
 
 ## Sapflow fMP4 fragment admission (11 December 2026)
 
