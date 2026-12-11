@@ -3556,9 +3556,46 @@ was 795,712 bytes and the stock object was 793,216 bytes. Each player
 displayed video inside the fragment's independently measured media
 interval, kept decoding AAC and made zero receiver HTTP requests for
 that fragment or uploads. The macOS loopback fixture used an eight-second
-donor and eleven-second receiver target. Encrypted UHD, additional
-browsers and physical devices remain open. Manifest SHA-256
+donor and eleven-second receiver target. Manifest SHA-256
 `8c077831872b3ebed172bde8d29113bbd9cb017c9f2e860e19c62760f3f68985`.
+
+The 2160p30 repeat used the same RelaySwarm source, file-backed
+Sapflow `bdff065` and stock FFmpeg 8.0.1. Both packagers preserved all
+1,800 source AVC frames and contiguous AAC from the same paced RTMP
+input. The fixture encrypted the complete fragments after capture and
+published an advancing playlist. With the demo's highest normal upload
+allowance of 1.25 MB/s, both receivers displayed the new sequence 15
+from HTTP, with zero accepted peer bytes. Each fragment exceeded 6 MB.
+
+With an 8 MB/s donor allowance set for the private fixture, the
+reverse-order run passed for both packagers. Each receive-only Chrome
+player verified and displayed a new peer fragment at 3840 × 2160 with
+advancing AAC, zero receiver uploads, and zero receiver HTTP requests
+for the fragment. Sapflow delivered 6,497,200 bytes and stock FFmpeg
+delivered 6,063,264 bytes. The first qualifying peer handoff followed
+the receiver's Start by 15.88 s and 5.69 s respectively. The first
+order also displayed peer fragments and measured 32.39 s and 5.41 s.
+That run failed the strict HTTP check after all three Sapflow fixture
+players received a nonfatal playlist 503, just over six seconds after
+the fixture's final publication. The timing matches the shared
+demo's blocking reload deadline. The reversed run had no playlist
+errors. The handoff timings cover donor readiness, browser scheduling,
+signalling and transfer. The individual contribution of each stage
+remains open.
+
+A subsequent private replay enabled the SDK's bounded request trace.
+Sapflow displayed a signed 6,364,112-byte peer fragment. The stock
+FFmpeg receiver decoded through HTTP and accepted zero peer bytes.
+The shared player gave it zero peer wait on 23 of 28 requests. On
+22 of the 23 requests, its measured HTTP recovery allowance was at
+least as long as the two-second fragment. The receiver's target
+remained eleven seconds in both runs. The three pairs establish no
+repeatable packager ranking for first peer delivery.
+
+The loopback tests used one rendition on macOS arm64 Chrome 158.
+Direct encrypted ingest, other browsers and physical devices remain
+open. Manifest SHA-256
+`42442449932a0863d65ae0c725b0a4ffc8cb37dded3dca5c8221a9d97555aa71`.
 
 ## Sapflow completed-segment storage pilot (11 December 2026)
 
@@ -12985,7 +13022,7 @@ requirements for production acceptance.
 |---|---|---|---|
 | P01 | Reliable live-edge peer delivery and adaptive quality | Unmodified live playlists, simultaneous viewers, quality changes and bounded fallback; paired origin baseline | 21 October, `140c256`: nine-job CI, 286-member consumption, guarded deployment and its review pass. Short qualifier R66 GREEN, 16 of 16 gates including `each4BothQualityPeer` (302.823 s, 1,250,000 B/s contributors, relay-only TURN over TLS/TCP). Receivers used 31.5% less origin traffic than matched baselines; total egress across the origin and TURN hosts rose by roughly 85 to 100 MB, and marginal cost is not determined. On deployed `1d54538` (v0.2.1, runtime identical apart from version fields) R68 is RED, 15 of 16 gates: `each4BothQualityPeer` failed (receivers switching to high got no high-quality peer segment; R66 had passed it by one segment). The sustained 7,200 s/churn run (Item 5) is RED and stopped by decision: harness faults in R37 and R38, and no matching qualifier on `1d54538` |
 | P02 | Resolve intermittent MSE playback failure | Reproduction or supported diagnosis, regression and repeated concurrent hosted playback without fatal media errors | Exact later-retained sparse-AAC bytes reproduce the low-only failure; recovery restored video/audio in 403 ms with the original fatal retained; f999 maintained regression, required CI and repeated short concurrent public playback pass without fatal/native errors; original missing bytes do not establish historical causation, and sustained contribution remains separately open |
-| P03 | Wider HLS media support | Signed exact-context tests and actual playback for fMP4, alternate audio, supported encryption, parts/deltas and mixed variants | Loopback Chrome played signed peer-delivered encrypted 720p30 fMP4 from an advancing playlist with both Sapflow and stock FFmpeg. [Live evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#encrypted-fmp4-with-both-packagers-11-december-2026) covers displayed video, decoded audio and the signed ciphertext. Encrypted UHD remains open. Physical/browser coverage is recorded under P12 |
+| P03 | Wider HLS media support | Signed exact-context tests and actual playback for fMP4, alternate audio, supported encryption, parts/deltas and mixed variants | Loopback Chrome displayed signed peer-delivered encrypted fMP4 at 720p30 and 2160p30 from advancing playlists prepared with both Sapflow and stock FFmpeg. The 2160p30 run used a private 8 MB/s donor allowance. Both arms fell back to HTTP at the demo's highest normal setting. [Live evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#encrypted-fmp4-with-both-packagers-11-december-2026) covers presented video, decoded audio and signed ciphertext. Physical/browser coverage is recorded under P12 |
 | P04 | Production admission and adversarial resource defence | Key-bound expiring tickets, revocation, bounded issuance and verification; flood/exhaustion/withholding regressions | Exact3f selects four demo neighbours and address budget900, retaining SDKdefault6/default600/global2048. Historical R54 admission checks pass with0refusals/unknowns and provider peak731/alignedminute; full field capacity remains unqualified |
 | P05 | Durable operational measurements | Private persistence, cumulative-report deduplication, restart recovery, explicit reporting consent and bounded retention | Real-browser acceptance PASS on `3f706a9` and again on `140c256` (natural expiry after 303,923 ms; reporting restored OFF; independent review). Other browser/load requirements remain under P12 |
 | P06 | Persistent upload budgets and their device/account scope | Atomic persistent reservations, failure handling and actual reload/multiple-tab tests; a shared account cap across devices; uploading still requires new consent | Nostr and authenticated host-supplied account API supported; Nostr-only pilot valid, no named website/human wallet required. Public cross-Mac shared-cap API PASS and focused LOW lifecycle PASS (74.412 s/seven gates) cover low verified media/reservations, reload/new key/spend, reconnect OFF/fresh consent and state withdrawal. The 3 MB both-quality shared-cap lifecycle is RED and open on `140c256` (21 October): low verified peer media reached the receiver, three accepted 720p reservations (659,128, 673,604 and 659,692 B) were charged without completing as verified peer media, and the fourth was refused as exhausted at 2,625,232 of 3,000,000 B. Same class as the a416f7e third run; a design limitation under relay throughput (about 255 KB/s best link), one high-quality holder and a 3 MB cap, with the allowance behaving as documented. No re-run on this source. On deployed `1d54538` at a user-chosen 6 MB starting allowance, high-quality verified peer media passed (seven of eight 720p reservations) but the lifecycle stayed RED at natural exhaustion: each page's cap snapshot refused locally before the account could. P06 is stopped by decision. Desktop Firefox 152.0.6 and Safari 26.6.2 explicit-upload and reload-retains-usage checkpoints pass within desktop scope. Complete shared-media/physical acceptance remains open |

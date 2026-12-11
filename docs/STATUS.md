@@ -74,9 +74,46 @@ was 795,712 bytes and the stock object was 793,216 bytes. Each player
 displayed video inside the fragment's independently measured media
 interval, kept decoding AAC and made zero receiver HTTP requests for
 that fragment or uploads. The macOS loopback fixture used an eight-second
-donor and eleven-second receiver target. Encrypted UHD, additional
-browsers and physical devices remain open. Manifest SHA-256
+donor and eleven-second receiver target. Manifest SHA-256
 `8c077831872b3ebed172bde8d29113bbd9cb017c9f2e860e19c62760f3f68985`.
+
+The 2160p30 repeat used the same RelaySwarm source, file-backed
+Sapflow `bdff065` and stock FFmpeg 8.0.1. Both packagers preserved all
+1,800 source AVC frames and contiguous AAC from the same paced RTMP
+input. The fixture encrypted the complete fragments after capture and
+published an advancing playlist. With the demo's highest normal upload
+allowance of 1.25 MB/s, both receivers displayed the new sequence 15
+from HTTP, with zero accepted peer bytes. Each fragment exceeded 6 MB.
+
+With an 8 MB/s donor allowance set for the private fixture, the
+reverse-order run passed for both packagers. Each receive-only Chrome
+player verified and displayed a new peer fragment at 3840 × 2160 with
+advancing AAC, zero receiver uploads, and zero receiver HTTP requests
+for the fragment. Sapflow delivered 6,497,200 bytes and stock FFmpeg
+delivered 6,063,264 bytes. The first qualifying peer handoff followed
+the receiver's Start by 15.88 s and 5.69 s respectively. The first
+order also displayed peer fragments and measured 32.39 s and 5.41 s.
+That run failed the strict HTTP check after all three Sapflow fixture
+players received a nonfatal playlist 503, just over six seconds after
+the fixture's final publication. The timing matches the shared
+demo's blocking reload deadline. The reversed run had no playlist
+errors. The handoff timings cover donor readiness, browser scheduling,
+signalling and transfer. The individual contribution of each stage
+remains open.
+
+A subsequent private replay enabled the SDK's bounded request trace.
+Sapflow displayed a signed 6,364,112-byte peer fragment. The stock
+FFmpeg receiver decoded through HTTP and accepted zero peer bytes.
+The shared player gave it zero peer wait on 23 of 28 requests. On
+22 of the 23 requests, its measured HTTP recovery allowance was at
+least as long as the two-second fragment. The receiver's target
+remained eleven seconds in both runs. The three pairs establish no
+repeatable packager ranking for first peer delivery.
+
+The loopback tests used one rendition on macOS arm64 Chrome 158.
+Direct encrypted ingest, other browsers and physical devices remain
+open. Manifest SHA-256
+`42442449932a0863d65ae0c725b0a4ffc8cb37dded3dca5c8221a9d97555aa71`.
 
 ## Sapflow completed-segment storage pilot (11 December 2026)
 
