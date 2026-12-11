@@ -88,6 +88,47 @@ request timing, slow clients and restart under file backing remain
 open. Manifest SHA-256
 `36851ac292bb4da7f3b64923d9ccddfb53a5ec28857cdf5e29137fe6624bb1b0`.
 
+## Live file-backed Sapflow versus stock FFmpeg (11 December 2026)
+
+Opt-in Sapflow `f4e5231` promoted completed segments and their parts
+from the RAM window to a shared backing file. The release executable
+was built on macOS arm64. Its SHA-256 was
+`68b49daa127054c86155c3f3d29a8c131e1b101e3b68ac2172e2663581c5db54`.
+The same executable ran in RAM and file modes. Stock FFmpeg 8.0.1
+received the same paced H.264/AAC RTMP input.
+
+Twelve runs covered 720p30 and 2160p30 in both orders. Each verified
+20 complete HTTP objects over 40 seconds and passed the existing
+150 ms publication bracket. Each slow response began while its
+segment was listed and finished with the expected SHA-256 after the
+seven-entry playlist advanced past that segment. The four file arms
+logged successful promotion of all 80 scored segments. Each file-arm
+slow request began after its own segment's promotion. Native RAM and
+file objects were byte-identical. All arms preserved the same source
+AVC and common interior AAC.
+
+| Resolution and backing | CPU, one core | Sampled peak process RSS |
+| --- | ---: | ---: |
+| 720p30 Sapflow file | 0.7% | 9.1 MiB |
+| 720p30 Sapflow RAM | 0.6–0.7% | 9.5–11.9 MiB |
+| 720p30 stock FFmpeg | 0.8–0.9% | 14.0–19.3 MiB |
+| 2160p30 Sapflow file | 1.0–1.2% | 21.1–25.4 MiB |
+| 2160p30 Sapflow RAM | 0.7–0.9% | 42.5–63.9 MiB |
+| 2160p30 stock FFmpeg | 1.6% | 46.1–51.8 MiB |
+
+These RSS readings cover the packager processes. Stock FFmpeg's
+separate HTTP adapter peaked at 84.3–84.5 MiB in the 4K arms. The
+filesystem cache sits outside process RSS. File-backed 4K arms
+reduced Sapflow's process RSS by 50–60% in the paired orders and
+added 0.3 percentage points of one core to its RAM control. The 4K
+95th percentile from manifest capture to verified HTTP body was
+34.9–36.5 ms for file backing, 27.7–34.3 ms for RAM backing and
+24.5–37.9 ms for stock FFmpeg. The current prototype changes the
+published Rust part and segment data API. It remains local pending
+an additive interface and separate Linux and fan-out qualification.
+Manifest SHA-256
+`7224d9295a46165d7c6c35c13f718bc7282fdfeef06ca0ef94f12f0d79590bbd`.
+
 ## Sapflow fMP4 fragment admission (11 December 2026)
 
 Local Sapflow `0b6af2d` reserves the calculated byte budget before
