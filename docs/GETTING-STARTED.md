@@ -4,7 +4,13 @@
 
 Install from the experimental [v0.4.5 GitHub prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5),
 the v0.4.4 source with a `ws` security pin.
-Use Node 22.13 or newer. CI runs Node 24.
+The base Node package requires 22.13 or newer. CI runs Node 24.
+For the published v0.4.5 native CLI or `relayswarm/native-client`, use Node 24
+or the verified Node 22.19.0 runtime. On macOS arm64, installing v0.4.5 on
+Node 22.13.0 succeeds, then the native import can crash. Current development
+source runs verified HTTP fallback on Node 22.13.0 and reports the
+Node-API 10 requirement for a peer-only request. See
+[Native transport](NATIVE-TRANSPORT.md#installed-client-and-verified-http-fallback).
 
 ## Install for a host application
 

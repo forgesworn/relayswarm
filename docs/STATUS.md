@@ -63,10 +63,20 @@ the peer fragment and then to 34.267 s after it. FFprobe independently
 placed the exact fragment's video at 32.000–33.967 s relative to the
 first frame. Displayed frames and decoded AAC bytes advanced through
 all three samples at normal speed, with zero seeks, media errors,
-receiver uploads or origin requests for sequence 23. Live and UHD
-encrypted playback, other browsers and physical devices remain open.
-Manifest SHA-256
+receiver uploads or origin requests for sequence 23. Manifest SHA-256
 `396e0a3d13426fd1bf0e4c3539c14aae597df63f32321725d5cbd8d2f40b26d1`.
+
+The advancing 720p30 playlist test used RelaySwarm `75992cf`, Sapflow
+`a657089` with resident storage and stock FFmpeg 8.0.1. Both receive-only
+Chrome players verified their newly published, peer-delivered sequence
+15 against its author-signed ciphertext digest. The Sapflow object
+was 795,712 bytes and the stock object was 793,216 bytes. Each player
+displayed video inside the fragment's independently measured media
+interval, kept decoding AAC and made zero receiver HTTP requests for
+that fragment or uploads. The macOS loopback fixture used an eight-second
+donor and eleven-second receiver target. Encrypted UHD, additional
+browsers and physical devices remain open. Manifest SHA-256
+`8c077831872b3ebed172bde8d29113bbd9cb017c9f2e860e19c62760f3f68985`.
 
 ## Sapflow completed-segment storage pilot (11 December 2026)
 
@@ -191,6 +201,54 @@ complete HTTP bodies and process RSS, with filesystem cache outside
 that RSS. Receipt SHA-256
 `672032bbf749330bc36c73f7e25c68d340913dfc65d0b82826ff75c7bc320b74`.
 
+RelaySwarm `75992cf` ran the same file-backed Sapflow build and stock
+FFmpeg 8.0.1 through signed 720p30 and 2160p30 live playback in Chrome
+158 on macOS arm64. Each paired arm used the same paced two-second-GOP
+RTMP source, a natural sender exit and relaunch after 3.90–3.91 s, and a
+ten-second player target. All four pages kept their publisher identity
+and played decoded audio and video in the new context with zero stalls
+or dropped frames. The longest observed frame gap was 50.1 ms. The
+first fresh signed publication was observed 2.25–2.44 s after relaunch.
+
+The last old segment and first fresh segment of each arm matched the
+whole-body digest and ordered packet hashes of an independent origin
+capture. For Sapflow, both direct boundary reads began after promotion
+to a backing file. The independent browser runs also logged promotion of
+both signed boundary segments. This trial used one origin-only loopback
+pair per resolution. Manifest SHA-256
+`be29763b6eb0d5c1de0ef9fd272b44841bf7ba27cf022a04c1270a041e0043ac`.
+
+Sapflow `bdff065` combined the file-backed build with negotiated whole
+segment waits and the attached master on the private loopback origin.
+With the same RelaySwarm source and playback settings, all four 720p30
+and 2160p30 restart runs again had zero stalls and dropped frames. Both
+signed boundary objects in each arm matched the independent origin
+bytes and packet order. Times below are measured from sender relaunch.
+
+| Resolution and packager | First fresh publication | Chrome accepted the fresh segment | Fresh video and audio observed |
+| --- | ---: | ---: | ---: |
+| 720p30 Sapflow | 2.094 s | 2.180 s | 7.563 s |
+| 720p30 stock FFmpeg | 2.227 s | 2.335 s | 6.751 s |
+| 2160p30 Sapflow | 2.146 s | 2.297 s | 7.246 s |
+| 2160p30 stock FFmpeg | 2.344 s | 3.302 s | 6.695 s |
+
+The Sapflow browsers held 10.79 s and 10.51 s of playable media at the
+cut. Stock held 10.07 s and 10.05 s. The decoded playback observation
+includes the time to play through that remaining media.
+
+Two exact mirrors then read the same Sapflow origin and measured nine
+shared playlist snapshots per resolution. Negotiation reduced the
+number of media playlist requests from 71 to 8 at each resolution.
+After startup, the eight HD advances appeared 50–194 ms sooner. Seven
+UHD advances appeared 51–223 ms sooner and one tied within 0.1 ms.
+The mirrors verified the same signed media and init digests. Stock
+FFmpeg used 63 and 62 polls per mirror at HD and UHD, respectively.
+These are loopback tests with one run per resolution and engine. The
+Sapflow macOS arm64 release binary SHA-256 was
+`65fb48a0111d938172397239e4cb3bb1f76e7e1e74d062d3c7d9ba1371bd4eb1`.
+Manifest SHA-256
+`2ca3958e06233e138e37b0e9decacf6d2b9519eed7c68ae50fab9a76923a74b2`.
+
 ## Sapflow fMP4 fragment admission (11 December 2026)
 
 Local Sapflow `0b6af2d` reserves the calculated byte budget before
@@ -267,6 +325,19 @@ the experimental prerelease have separate source identities. Hosted
 final-source CI and downloaded final-release acceptance remain open.
 Manifest SHA-256
 `4f5f10ae92f2dcc326daf45b17a9bb2f141704b912413b19a8a976ffd385a191`.
+
+A fresh readback of GitHub v0.4.5 and the exact upstream `main` build
+at `5f9f66a` passed independent installed native transfer and verified
+HTTP fallback on macOS arm64 Node 22.19.0. Both passed overwrite refusal
+and rejected corrupt or unavailable bodies. Current `main` on Node
+22.13.0 imported its public exports, verified the HTTP fallback without
+opening a peer relay and returned the Node-API requirement for peer-only
+requests. The downloaded v0.4.5 build reproduced the Node 22.13.0 crash
+at native import, with `udx-native.node` loaded and a fault in Node's
+add-on registration. The released tarball matched its published digest.
+GitHub reported release ID `467443163` with `immutable: false` and an
+unsigned annotated tag. Receipt manifest SHA-256
+`2098a21fb343a7236aa61f90cabf8200db39766893c6574e108db8a4eb595e85`.
 
 ## RTMP buffer capacity experiment (11 December 2026)
 

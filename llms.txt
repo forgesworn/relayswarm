@@ -235,7 +235,8 @@ they do not establish physical-phone, varied-NAT or sustained operation readines
 Peer-first media loads/bytes avoided are not net connection-data savings, and
 upload counters measure committed media payload rather than acknowledged delivery.
 Pending durable reservations can consume quota without entering those counters.
-Documentation on main can include corrections after the immutable releases.
+Documentation on main can include corrections after a release. Verify
+downloaded bytes against that release's published checksums.
 v0.3.0 added the opt-in Rust/WASM core, experimental schema 3 piece commitments
 and multi-holder transfers, UniFFI Swift/Kotlin bindings, advisory peer supply
 hints and receipt switch-cost reporting. Core bindings do not include a native
