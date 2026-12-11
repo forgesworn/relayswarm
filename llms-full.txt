@@ -4268,6 +4268,20 @@ retain the complete source and binary identities.
   Calibration namespaces, guest mounts and the VM were cleaned up.
   The terminal seal is
   `08bb2c5d6cbaac3b5a8996ddbf4088fa755c42edba83af73c3c4bb530eb58e37`.
+  The retry calibrated at 9.14 Mbit/s and emitted receipts for all eight
+  five-minute rooms. The maintained scorer admitted no complete room.
+  Seven qdisc readbacks ended after the 500 ms capture limit, and some
+  viewer captures missed the same limit. The donor serving witness was
+  false in three six-second rooms. The final CPU pressure sample's
+  `some avg300` was 50.19%, compared with 17.03% in the earlier
+  paired delay experiment. The CPU quota evidence was unchanged before
+  and after the retry. The terminal classified both packagers as
+  incomplete. All expected browser workers, namespaces, mounts and the
+  VM were verified closed, although the stock FFmpeg arm failed the
+  in-room cleanup gate after browser operation timeouts. These rooms
+  establish no qualified origin or playback effect for the six-second
+  buffer. The terminal seal is
+  `a296aca562a34aeba1b02ac34f96b0854e6b816591bcb862eaa70bf7de63422c`.
   A separate origin-only Chrome diagnostic compares the default frame
   setting and `OnBeginFrameThrottleVideo` disabled in two reversed
   30-second pairs on the same four-vCPU guest, browser binary and stock
@@ -4307,6 +4321,38 @@ retain the complete source and binary identities.
   scoring replay, guest unmount, Chrome worker exits and VM reaping
   passed under terminal manifest SHA-256
   `19433c768728a01f69ba69476af6af0d5dc65c7bed9543287da6ea371f2941db`.
+  The three-layout follow-up used paced 720p30 and 2160p30 inputs through
+  Sapflow `e57b915` in its parts and single-fragment layouts and through
+  stock FFmpeg 8.0.1. All six playlists supplied 31 complete two-second
+  objects. The native layouts preserved the media payloads and per-track
+  sample clocks. Stock matched the source video and the common interior
+  AAC payloads. The first complete capture stopped before playback because
+  the fixture adapter expected the wrong filename extension. The revised
+  adapter passed checks with the real capture manifest and rejected a
+  corrupted media object in the offline integration test. The subsequent
+  203-file media seal is
+  `44e74714f3b3e69e5d7d6bd1be302e7216de3dcb6d862972c4e33e52127737b4`.
+  That guest stopped before starting Chrome. The capped UDP receiver
+  measured 8.75 Mbit/s against the 9.0 Mbit/s floor. Both calibration
+  namespaces and all guest mounts closed, and the host reaped the VM.
+  The terminal seal is
+  `44ef150a0fb19dd437ff4e3946405466af096e499f30d4b4ad9f53363217e662`.
+  The next guest kept the same calibration thresholds and passed on its
+  first probe at 9.24 Mbit/s. All six origin-only Chrome rooms completed
+  their individual trace and cleanup checks. The planned comparison
+  across both run orders failed because the first stock FFmpeg donor
+  stayed at 720p. The full guest seal is
+  `e5d982f39cf1e811dcf639894725d84af8ccfa5880d4ac775519731931210921`.
+  A separate analysis of the reverse-order rooms kept the same lag,
+  origin attribution, UHD exposure and source timestamp checks. Across
+  the 9.633 s common interval, Chrome selected and submitted all 290
+  matched UHD source frames in each layout. Sapflow parts, Sapflow
+  single-fragment and stock recorded 290, 284 and 287 matching page
+  callbacks respectively. All three still failed the browser drop-counter
+  gate. Both seats in each room recorded zero stalls and fatal errors.
+  This one matched run order shows identical compositor coverage for
+  the three layouts. The reverse-order analysis seal is
+  `cfc2adfb236da50f54dd3633c1c91094e176c84bc6390888476da82d8c9dabd2`.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
