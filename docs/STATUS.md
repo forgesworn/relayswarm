@@ -18,6 +18,36 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Local candidate checks on macOS (11 December 2026)
+
+An exact archive of `fcd4607` on macOS arm64 with Node 24.21.0 passed
+55 native transport checks, five fixture checks, 65 committed WASM
+checks, 14 committed worker checks and 78 qualification-report checks.
+Rust formatting and Clippy passed, along with 112 Rust tests and 49
+checks on a fresh WASM build. The Swift C ABI and Kotlin JNI smokes
+passed the shared vectors and traces. Kotlin's first run used an ASCII
+JVM stdout and failed two Unicode vectors in the printed output.
+The same source passed with UTF-8 stdout.
+
+The JavaScript and committed-WASM loader suites reached local limits
+of 600 and 610 seconds. The WASM run also reported failures in two
+timing-sensitive fixtures. A focused rerun missed the corruption
+counter in the delivery-observation fixture. Local `5464271` gives
+those fixtures longer delivery budgets and checks verified shadow samples
+across both timing buckets. Both focused suites then passed all six
+checks each. The change only touches the test fixtures.
+
+The macOS publisher suite passed 472 checks, failed six, cancelled
+three and skipped two. The failures included filesystem inspection
+deadlines, fixture startup deadlines and a presence-churn assertion.
+A serial rerun passed all nine affected publisher checks and the
+broadcaster writer-lock case from the launcher run. A separate serial
+rerun passed the Sapflow retained-presentation reopen case after its
+initial player startup timeout. The complete loader and publisher
+checks remain open on the final candidate, along with hosted CI.
+Evidence manifest SHA-256
+`e6e412852d1ff521cca4695b3f867a03a0da520a245206d3e332118f1ff8c58b`.
+
 ## Local JavaScript and WASM package qualification (11 December 2026)
 
 The 487-member candidate package from `999b4d8` passed offline

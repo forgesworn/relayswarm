@@ -189,6 +189,11 @@ The October entries record earlier deployed pilots.
   The local `999b4d8` candidate then passed copied JavaScript/WASM asset
   verification, offline installation and native/HTTP consumer checks.
   [Local package qualification](STATUS.md#local-javascript-and-wasm-package-qualification-11-december-2026)
+  On exact `fcd4607`, local macOS native, Rust, WASM vector and binding
+  checks passed. Focused reruns covered the observed publisher failures
+  and the follow-up loader fixture changes. The complete loader and
+  publisher checks and final hosted CI remain open.
+  [Local candidate checks](STATUS.md#local-candidate-checks-on-macos-11-december-2026)
 - **P10 transport.** On macOS arm64 loopback, the pinned Swift SDK verified
   108,347 object bytes from two Chrome holders with zero Swift origin bytes.
   [Hosted interoperability](STATUS.md#hosted-swift-and-chrome-object-transfer-8-december-2026)
