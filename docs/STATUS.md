@@ -18,6 +18,83 @@ prerelease of 21 October 2026, including failures recorded then, is in
 | Field status of unreleased loader changes | The [startup reservoir release rules](#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](../README.md#privacy-and-limits) and the [field gates](FIELD-TEST.md). |
 
+## Sapflow fMP4 fragment admission (11 December 2026)
+
+Local Sapflow `0b6af2d` reserves the calculated byte budget before
+allocating and filling each fMP4 part. In a generated test with 1 KiB
+of quota remaining, median fragment rejection time fell from 212.25 µs
+on `d917072` to 2.85 µs. Both builds rejected at the same frame and
+returned the budget to zero after each run. The focused release suites
+passed 902 tests with 13 ignored.
+
+Nine paced macOS arm64 arms each verified 20 complete loopback HTTP
+objects in a seven-segment live window and met the 150 ms publication
+timing bound. Both Sapflow builds emitted byte-identical init and media
+objects. Stock FFmpeg 8.0.1 preserved the same source AVC and common
+interior AAC.
+
+| Paired run | New Sapflow CPU, one core | Stock CPU, one core | New Sapflow peak RSS | Stock peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 720p30 | 0.7% | 0.9% | 9.9 MiB | 33.9 MiB |
+| 2160p30, first order | 1.1% | 1.7% | 31.5 MiB | 66.5 MiB |
+| 2160p30, reverse order | 0.9% | 1.5% | 72.8 MiB | 57.3 MiB |
+
+The peaks are process RSS samples taken once a second. The separate
+stock HTTP adapter peaked at 85.6–86.9 MiB. Filesystem cache sits outside
+these readings. Publication intervals overlap, and 4K peak memory
+varied with run order. Manifest SHA-256
+`fbc41bccdb5ee476559ec255022c5def72aa23d10b71ec668be756c7aea94e61`.
+
+## Concurrent Chrome media recovery with both packagers (11 December 2026)
+
+On RelaySwarm `c394870`, headless Chrome 158 on macOS arm64 recovered
+the maintained sparse-AAC fixture in 603 ms, decoded 60 video frames
+and 4,206 AAC bytes, and kept the original fatal event in its report.
+It recovered from the second fragment without reloading the video-only
+prefix.
+
+Two isolated viewer contexts shared one signed 720p30 loopback origin
+per arm. Both original fragment requests arrived and verified before
+the test returned the damaged bodies. Each viewer recorded a real
+SourceBuffer error and one fatal. Both healthy origin responses completed
+before either viewer reported recovery. Each viewer then advanced its
+playhead with decoded audio and video and restored the original loader.
+Reporting and uploads were off and each viewer retained its 1,234-byte
+durable spend. Recovery took 603 and 604 ms for native Sapflow `d917072`
+and 803 and 802 ms for stock FFmpeg 8.0.1. Both fixtures used twelve
+two-second fragments from the same encoded source with matching AVC and
+source-matched AAC. The four timings are browser observations within
+the loopback VOD fixture. Concurrent hosted and deployed restart
+playback remain open. Manifest SHA-256
+`d68473f1e00c17b97b5bf5739020ba5336b77326950d8b4bb9792bbcffbed302`.
+
+## Candidate and downloaded package consumption (11 December 2026)
+
+The exact RelaySwarm `c394870` JavaScript builder produced a 487-member
+development tarball at version 0.4.4, SHA-256
+`36c7848a3e1baf23897fa10ef589fe6c7eac93ac0999aaaacf92cab5db6c9b9b`.
+On macOS arm64, its fresh Node 24.21.0 installation verified 131,097
+bytes in an independent HyperDHT transfer with zero origin requests
+and refused overwrite. The installed binary also verified HTTP
+fallback and rejected corrupt and unavailable bodies. The fresh Node
+22.13.0 installation verified the origin-only path without opening a
+peer relay. The installed WASM matched the standalone module and its
+verified source stamp. Headless Chrome 158 imported the standalone
+browser loader and used the installed client with the standalone
+module worker and WASM. The worker verified a 10,240-byte HTTP 206
+response and freed the transfer.
+
+The separately downloaded GitHub v0.4.5 prerelease was verified against
+the fixed hashes and its release manifest. The clean Node 24.21.0
+consumer passed the independent HyperDHT and verified HTTP paths. On
+Node 22.13.0 the install succeeded, then the consumer exited with
+`SIGSEGV` before transfer setup. All four installations resolved the
+same HyperDHT, dht-rpc and udx-native versions. The local candidate and
+the experimental prerelease have separate source identities. Hosted
+final-source CI and downloaded final-release acceptance remain open.
+Manifest SHA-256
+`4f5f10ae92f2dcc326daf45b17a9bb2f141704b912413b19a8a976ffd385a191`.
+
 ## RTMP buffer capacity experiment (11 December 2026)
 
 Local Sapflow candidate `4ac6c8d` caps final RTMP message allocation
