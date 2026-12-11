@@ -4021,6 +4021,18 @@ retain the complete source and binary identities.
   covers one run per resolution and packager on loopback. The compact
   smoke SHA-256 is
   `abf85e83967cccca1317716d90ee83984140fc185f5c88f5cd54b24e9446ce6e`.
+  The reversed-order repeat rebuilt `d917072` to the same release
+  binary SHA-256. All eight matched HTTP arms passed the 150 ms
+  observation-bracket gate with 20 objects each. The widest bracket
+  was 103.30 ms. Both resolutions matched the encoded video and
+  common interior AAC, and both Sapflow repeats produced byte-identical
+  single-fragment segments at each resolution. At 720p, packager CPU
+  was 0.5–0.6% of one core for Sapflow and 0.8% for stock FFmpeg.
+  At 2160p it was 0.7–1.1% and 1.4–2.0%, respectively. These figures
+  exclude the stock HTTP server. The p95 observation intervals overlapped
+  at both resolutions. All eight arms released their processes and
+  scratch. The repeat manifest SHA-256 is
+  `341352db83dc0df4c7449fb989b92e83062c0413b595b89f40e3ca8ed3cd9df2`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -4114,8 +4126,8 @@ retain the complete source and binary identities.
   actual argument parity, the exact accepted media and lag comparison,
   and preservation of a failed quality verdict. The input manifest is
   `62cda474d40273d575829c0aa60839d1413626c91926fa638ad511d5168bacf0`.
-  The diagnostic is queued after the matched Sapflow and stock FFmpeg
-  packaging repeat verifies release of all eight arms.
+  The serial handoff verified release of all eight packaging arms
+  and started the diagnostic.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
