@@ -3682,6 +3682,19 @@ retain the complete source and binary identities.
   verified process, container and scratch cleanup.
   The paired trial remains open with terminal seal
   `0861b244114d8b2c0c16e50a8ca893614764809e0c5f5519c1941e3ae63ddbae`.
+  This run exercised browser delivery of separately prepared media. The
+  fixture producer used native Sapflow debug RTMP ingest and HTTP output,
+  and stock FFmpeg read the corresponding FLV files directly and wrote HLS
+  to disk. Ranking live packaging cost requires the same paced input and
+  output observation boundary for both packagers, using a Sapflow release
+  build and the pinned stock FFmpeg binary.
+- **Paired fMP4 retry.** The test overlay requires visible contributors
+  with fresh policy and trusted upload consent before receiver playback.
+  Both arms preserve the two 20-second peer checks and the five-second
+  policy lifetime. The test rejects a withdrawal during either peer check.
+  Four offline controls passed. The live run is armed behind verified
+  release of the exact-candidate UHD lane. The launcher seal is
+  `8b2a1ef1e8ec4579a9f64429cd45f13ba18a5a79e871b5add757bc5cedee0748`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -3735,6 +3748,16 @@ retain the complete source and binary identities.
   completed the R8 command and failed the output inventory check before
   APK assembly. It verified scratch cleanup. Its terminal seal is
   `e76ef78e284228535f1a5044b2aa86d796144c3d4fafb956bfb2254d3ce3bd61`.
+  The staged Gradle retry maps the plugin ID to the cached AGP module. Its
+  offline check found all 54 direct AGP dependencies. The exact AAPT2 cache
+  entry is absent. The staged override identifies a separately hashed AAPT2
+  executable with the same build number from the AGP 8.13.0 cache. The
+  independent SDK retry preserves the complete R8 output inventory and
+  requires one valid DEX containing the app activity before the original
+  native library and alignment checks. Both adapters passed offline tests.
+  Their respective input seals are
+  `041603f750905f24c2686aae7f5a92a16b651062fd84f56a49a60be8991601f1` and
+  `42bc4434ceb0804f8171303cb2e2daf860dca83a9998a1963751b43192247b83`.
   Android APK build, JNI execution and physical-device playback remain open.
   [Hosted native package](https://github.com/forgesworn/relayswarm/actions/runs/48260659583)
 - **Stock container configuration.** Offline Compose rendering on `74e1340`
@@ -3755,6 +3778,11 @@ retain the complete source and binary identities.
   started. The terminal receipt confirms cleanup and keeps signed-HLS
   playback open. Its seal is
   `d46fdc47a53d5aa9d8204c145ee225325b0c7c912d52470cbe3311e9682a6917`.
+  The staged retry allows 30 seconds for process observation and one retry
+  after a timeout. It retains the exact six cases and requires clean,
+  verified serial release before launch. Eleven offline tests passed. Its
+  input seal is
+  `ca54e6b987693254b5f1fdb0dbaae845b0b10f74b243c7ad7e7bd24cdb39aa96`.
 
 ## Live delivery qualification (8 December 2026)
 
