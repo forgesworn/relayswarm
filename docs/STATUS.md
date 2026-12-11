@@ -176,7 +176,13 @@ retain the complete source and binary identities.
   receipts. The controller retains the four five-minute rooms per packager
   and the matched donor cap on delay candidate `9d946d0`. Its arm seal is
   `8578b6a96191ce67ca329eb0837ec139adf2e274843a4fd87c35d3b7e44806e6`.
-  Both measurements remain open.
+  V12 provisioned the signed Ubuntu guest and matched the sealed source,
+  software, provisioning and fixture identity. Native Chrome smoke passed
+  in both CPU masks, including both paced fixture probes and verified guest
+  teardown. Its seal is
+  `681d46faa311d913dfe3f454668f4ded694d222cd4e063f59c8d5cb6a90d5f57`.
+  The first timed block booted. The timed CPU and linked delay results
+  remain open.
 - **P03 wider HLS with stock FFmpeg fixtures.** Chrome 158 on macOS arm64
   loopback passed on exact candidate `74e1340`. Eight signed-context tests
   passed. The 240p/360p fMP4 receiver accepted verified peer fragments at
@@ -219,6 +225,16 @@ retain the complete source and binary identities.
   Four offline controls passed. The live run is armed behind verified
   release of the exact-candidate UHD lane. The launcher seal is
   `8b2a1ef1e8ec4579a9f64429cd45f13ba18a5a79e871b5add757bc5cedee0748`.
+- **Matched live packager benchmark.** A separate private runner uses the
+  same paced RTMP input for the exact Sapflow release build and pinned
+  Darwin arm64 stock FFmpeg. The two blocks reverse the engine order at
+  720p, 1080p and 2160p. A bounded sender witness and independent playlist
+  observation bracket complete segment publication. The scorer checks
+  AVC and AAC against the common source before computing publication and
+  per-process CPU and RSS results. Twelve offline tests passed. The kit
+  seal is
+  `15b3615a55d6fb4c10a5f6ebf04d0bdcace17494bc18f9c5d87c157f36902c0c`.
+  The release build and live measurements remain open.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -307,6 +323,11 @@ retain the complete source and binary identities.
   verified serial release before launch. Eleven offline tests passed. Its
   input seal is
   `ca54e6b987693254b5f1fdb0dbaae845b0b10f74b243c7ad7e7bd24cdb39aa96`.
+  A passive successor is armed behind the exact P03 watcher. Four offline
+  checks passed, and the successor registered the P03 exit event. It
+  requires four clean linked terminal receipts before invoking the
+  existing P10 retry. Its seal is
+  `96edee039a61834e8219ca2a41ece8af53e0864346e0106079ea21242ed56be1`.
 
 ## Live delivery qualification (8 December 2026)
 
