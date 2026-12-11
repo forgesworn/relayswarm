@@ -557,6 +557,14 @@ retain the complete source and binary identities.
   at both resolutions. All eight arms released their processes and
   scratch. The repeat manifest SHA-256 is
   `341352db83dc0df4c7449fb989b92e83062c0413b595b89f40e3ca8ed3cd9df2`.
+  Local integration `e57b915` combines `d917072` with Sapflow main
+  `c930bea`. Its workspace suite passed 1,895 tests with 28 ignored.
+  Clippy and formatting passed. The first test wrapper's restrictive
+  umask hid the permissions on a deliberately readable replay-store
+  fixture. The exact fixture and full suite passed under the normal
+  test umask. The HTTP figures above use the packaging parent `d917072`.
+  The integration check manifest SHA-256 is
+  `697e18539799c957344d32c4ea54f63d0646109fbae0293bf4b3cdbbb53bb94d`.
 - **Exact-candidate UHD comparator.** The five-minute capped engine test on
   `74e1340` uses an 8-second donor target and an 11-second audience target
   in both arms. Its fixture pacer emits an MPEG-TS playlist. The offline
@@ -643,15 +651,30 @@ retain the complete source and binary identities.
   quality gate throughout. VM and guest cleanup verified under the
   terminal manifest SHA-256
   `c68b96e5671f029c53e4ba785b3313f823e50f2e40d904a82d9b357d67530973`.
-  A separate origin-only Chrome diagnostic is staged on the same
-  four-vCPU guest, browser binary and stock fMP4 fixture. It compares
-  the default frame setting and `OnBeginFrameThrottleVideo` disabled
-  in two reversed 30-second pairs. The offline checks exercised
-  actual argument parity, the exact accepted media and lag comparison,
-  and preservation of a failed quality verdict. The input manifest is
-  `62cda474d40273d575829c0aa60839d1413626c91926fa638ad511d5168bacf0`.
-  The serial handoff verified release of all eight packaging arms
-  and started the diagnostic.
+  A separate origin-only Chrome diagnostic compares the default frame
+  setting and `OnBeginFrameThrottleVideo` disabled in two reversed
+  30-second pairs on the same four-vCPU guest, browser binary and stock
+  fMP4 fixture. The first attempt stopped before playback in all four
+  rooms. The harness discarded the returned browser arguments and the
+  verifier could not reconstruct the incomplete score after JSON
+  readback. The terminal evidence and teardown verified under manifest
+  SHA-256 `fc5d9a9165a6f7c45836fa84bb89a88970df4882e13c295c114e5703d8433cae`.
+  The revised harness checks argument parity across seats and rooms
+  before playback. It also reconstructs and verifies the sealed failure
+  score. Those tests passed offline under input manifest SHA-256
+  `bcbc38828b4258502a9a3c22ce8a867b92bc5d761311e66a817838cbe5eae3cd`.
+  The revised live diagnostic completed all four rooms. Both comparisons
+  matched the signed publication clock, accepted media and origin body
+  bytes for each seat, with lag differences smaller than 168 ms at p50
+  and p95. Disabling the feature changed terminal drop counts by +1 and
+  0 in the first pair and by −3 and −2 in the reverse pair. Chrome still
+  reported 885–890 drops and 887–892 frames submitted for composition
+  over 30 seconds per viewer, with no stalls or fatal errors. Both
+  settings failed the original quality gate on this guest. The counts
+  describe browser-reported events. Physical display output and the cause
+  of the counts remain open. Guest teardown and VM reaping passed under
+  terminal manifest SHA-256
+  `805aa0a7cc05017d479a3c2e2af3319ba36d79721036d2b9f54817e0e1ed014f`.
 - **P12 desktop Firefox startup.** Stock Firefox 152.0.6 on macOS arm64
   passed independent local playback at 240p and 360p in both packager
   arms on `74e1340`. All four cases used a trusted visible Start and
