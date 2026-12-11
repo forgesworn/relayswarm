@@ -4247,6 +4247,27 @@ retain the complete source and binary identities.
   quality gate throughout. VM and guest cleanup verified under the
   terminal manifest SHA-256
   `c68b96e5671f029c53e4ba785b3313f823e50f2e40d904a82d9b357d67530973`.
+  All eight audiences had one connected donor at capture. In the first
+  eleven-second room for each packager, no peer decision saw a matching
+  availability announcement on entry. The announcements arrived during
+  the wait for 135 Sapflow decisions and 141 stock FFmpeg decisions.
+  The reverse-order eleven-second rooms started with matching announcements
+  on 72 and 27 decisions, respectively. Audience verified peer bytes
+  rose from 15.89 MB to 79.51 MB across the two eleven-second Sapflow rooms
+  and from 15.12 MB to 37.36 MB across the stock rooms. These counts
+  describe availability and accepted delivery in individual rooms. The
+  comparison varied audience delay and left the player buffer setting fixed.
+  A separate fixed-delay comparison stages stock 20/30-second and
+  six-second audience forward buffers. It retains the eight-second
+  donor target, eleven-second audience target and 10 Mbit/s donor cap
+  in every room. The prepared fMP4 overlay and terminal verifier passed
+  eleven offline checks. The source seal is
+  `456342cfb706871faa4a66c064de3e322a71ee04b9575a06a1403d665a12d20a`.
+  The first Linux launch stopped before any viewer started. Its capped
+  UDP median was 8.28 Mbit/s, below the 9.00 Mbit/s calibration floor.
+  Calibration namespaces, guest mounts and the VM were cleaned up.
+  The terminal seal is
+  `08bb2c5d6cbaac3b5a8996ddbf4088fa755c42edba83af73c3c4bb530eb58e37`.
   A separate origin-only Chrome diagnostic compares the default frame
   setting and `OnBeginFrameThrottleVideo` disabled in two reversed
   30-second pairs on the same four-vCPU guest, browser binary and stock
@@ -4366,8 +4387,17 @@ retain the complete source and binary identities.
   packaging scripts then built and verified private Apple XCFramework and
   Android AAR archives from exact `74e1340`. A separate macOS arm64 SwiftPM
   consumer of those Apple archives matched the committed vectors and link
-  traces and verified a 263,144-byte range transfer. A separate consumer of
-  that Android AAR compiled against API 35 using Kotlin 2.2 language and API
+  traces and verified a 263,144-byte range transfer. An independent Swift
+  consumer also compiled and linked for arm64 iOS and arm64 iOS Simulator
+  with Xcode 16.2 and the iOS 18.2 SDKs, targeting iOS 16.0. Each unsigned
+  build linked 32 objects from its byte-identical archived XCFramework
+  slice. The executable and link map verified the ABI version, call,
+  range-request and transfer-start symbols. Build scratch was removed.
+  Runtime and downloaded release acceptance remain open. The linkage
+  evidence seal is
+  `678d7b33d3290e337fb30293d46c8ed6e2ea435efb1058395bafb97393e64f8f`.
+  A separate consumer of that Android AAR compiled against API 35 using
+  Kotlin 2.2 language and API
   settings and emitted Java 11 bytecode. A separate minified Android
   consumer reached the Gradle dependency gate. Its cached AGP 9.1.1 toolchain
   lacked the required Kotlin plugin JARs. The direct Android SDK retry
