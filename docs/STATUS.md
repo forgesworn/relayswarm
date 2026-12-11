@@ -324,9 +324,23 @@ retain the complete source and binary identities.
   FFmpeg, with overlapping intervals in both pairs. At 2160p, two Sapflow
   arms and one stock FFmpeg arm exceeded the 150 ms publication observation
   bracket. The observed bracket includes the time to read the full object.
-  The 2160p comparison remains incomplete. The repeat cleaned up and sealed
-  its result as
+  This repeat left the 2160p comparison incomplete and verified cleanup
+  under seal
   `85905da8abc1ad40dd9cddeface92c6cd65b19fd27caf5721923f8dc6036da02`.
+  A further Darwin 2160p repeat kept the input, binaries, pacing and
+  150 ms bracket limit. It recorded the time between playlist polls, the
+  playlist read and the complete object capture. All four arms passed in
+  opposite engine orders. All 80 scored segments matched the source AVC
+  packets. Interior AAC hashes matched across engines. Sapflow used
+  1.1–1.2% of one CPU core and 69.1–90.6 MiB of sampled peak process RSS.
+  Stock FFmpeg used 2.1–2.3% and 62.2–65.0 MiB. The p95 readiness upper
+  bounds were 51.1–51.5 ms for Sapflow and 63.0–67.0 ms for stock FFmpeg.
+  The matching readiness intervals overlap. Median full object capture
+  took 24.2–30.3 ms from the Sapflow HTTP origin and 16.6–17.3 ms from
+  the stock FFmpeg local files. The RSS and capture measurements cover
+  different output paths. FFmpeg's filesystem cache is outside its process
+  RSS. The repeat verified cleanup under seal
+  `c1cbf91e0128eb7abbfbff708d63369c9aec224c23cc6729a9797533cd750883`.
 - **Prepared fMP4 layout.** An offline inspection verified all eight
   sampled media bodies against the sealed V12 fixture catalogue. Each
   Sapflow two-second segment contained ten `moof`/`mdat` pairs. Each
