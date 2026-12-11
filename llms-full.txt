@@ -4053,9 +4053,14 @@ retain the complete source and binary identities.
   Chrome 159.0.8154.58. Guest teardown, VM reaping and both evidence
   manifests verified. Chrome's frame-drop counter failed the quality
   gate in all eight windows, including the four origin-only controls.
-  Viewers recorded approximately 8,100–9,000 frame callbacks and
-  similarly high drop counters per window, with zero stalls or fatal
-  errors. The playback cause is open.
+  Per viewer, Chrome reported 99.83–99.93% drops and 27–30 frames
+  submitted for composition per second over the full window.
+  There were zero stalls or fatal errors. A separate hosted Chrome
+  test across both packagers measured 217 drops with default frame
+  throttling and zero with `OnBeginFrameThrottleVideo` disabled.
+  Its lag-matched comparison SHA-256 is
+  `cb7bdcdd644dbb8cd21a6d13672a89d5d485178684c5e8676fc1d56c4b83af46`.
+  The cause of this VM run's drop counts remains open.
   The Sapflow arm used the retained `6fece55` fixture. Its first pair
   measured 81.23 MB less matched origin traffic and 81.68 MB verified
   audience peer bytes, with about 10 seconds added median lag.
