@@ -28,6 +28,14 @@ commitments.
 
 ## Build & Test
 
+When qualifying use of the FFmpeg executable, run equivalent cases with stock
+FFmpeg and the team's verified in-house FFmpeg build. Use the
+[two-build qualification command](docs/FIELD-TEST.md#qualify-live-playback-with-both-ffmpeg-builds)
+for the sustained playback profile. For native Sapflow ingest and H.264/AAC
+packaging, use the [paired Sapflow and stock FFmpeg recipe](docs/BROADCASTING.md#compare-native-sapflow-with-stock-ffmpeg)
+on one pre-encoded input. In both cases retain separate results and exact
+source and executable identities. Record a missing arm as pending.
+
 | Command | Purpose |
 |---------|---------|
 | `npm ci` | Install dependencies |

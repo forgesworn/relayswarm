@@ -98,6 +98,13 @@ acceptance.
 
 No separately completed 37-item review ledger has been located. Do not turn old
 references to 37 review items into a claim that such a ledger is complete.
+The 10 December 2026 provenance check inspected 100 accessible description
+revisions of [PR #8](https://github.com/forgesworn/relayswarm/pull/8). Its nine
+references to the 37-item scope link to three historical readiness snapshots
+that track P01–P12. The PR had no conversation comments, submitted reviews or
+inline review comments. Both 14 October field checkpoints record
+`separate37RowLedgerLocated: false`. Closure still requires the original
+itemised review text, export or permalink.
 
 ## Progress on 19 October 2026 (after the snapshot above)
 

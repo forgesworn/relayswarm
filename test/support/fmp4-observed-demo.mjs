@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { build } from "esbuild";
+import { hlsInitOwnership } from "../../demo/hls-init-ownership.mjs";
 import { startDemoServer } from "../../demo/server.mjs";
 export function observedFmp4Client(original) {
   const marker = "      initialLoader = hls.config.fLoader;", videoMarker = 'const video = document.querySelector("video");';
@@ -20,7 +21,7 @@ export function observedFmp4Client(original) {
 export async function startObservedFmp4Demo(options) {
   const path = fileURLToPath(new URL("../../demo/client.mjs", import.meta.url));
   const original = await readFile(path, "utf8"), contents = observedFmp4Client(original);
-  const built = await build({ stdin: { contents, resolveDir: dirname(path), sourcefile: path }, bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent" });
+  const built = await build({ stdin: { contents, resolveDir: dirname(path), sourcefile: path }, bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent", plugins: [hlsInitOwnership] });
   const bytes = built.outputFiles[0].contents;
   let server, demo; const create = http.createServer;
   try {

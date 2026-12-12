@@ -49,6 +49,39 @@ test("failed refresh retains unexpired credentials, expiry revokes once and neve
   f.fetch(async () => jsonResponse(f.payload())); assert.equal(await f.client.acquire(), true);
   assert.equal(f.events.includes("refresh"), false, "Explicit reacquisition cannot invoke the active-peer refresh callback"); f.client.close();
 });
+test("issuer failure leaves at least one second between retries through natural expiry", async t => {
+  for (const recovers of [false, true]) await t.test(recovers ? "issuer recovers before expiry" : "issuer remains unavailable", async () => {
+    const f = fixture();
+    const attempts = [];
+    const issuedAt = f.payload(30).issuedAt;
+    f.client.configure(descriptor, "session");
+    f.fetch(async () => jsonResponse(f.payload(30)));
+    try {
+      assert.equal(await f.client.acquire(), true);
+      const original = f.client.snapshot().lease;
+      f.fetch(async () => {
+        const age = f.payload().serverTime - issuedAt;
+        attempts.push(age);
+        if (recovers && age >= 29_500) return jsonResponse(f.payload(30, "successor"));
+        return new Response(null, { status: 503 });
+      });
+      await f.advance(29_999);
+      assert.deepEqual(attempts, [20_000, 25_000, 27_500, 28_750, 29_750]);
+      assert.equal(f.client.fresh(), true);
+      assert.equal(f.client.snapshot().authorityEpoch, original.authorityEpoch);
+      assert.equal(f.client.snapshot().lease.leaseOrdinal, original.leaseOrdinal + Number(recovers));
+      assert.equal(f.events.filter(event => event === "refresh").length, Number(recovers));
+      await f.advance(1);
+      assert.equal(f.client.fresh(), recovers);
+      assert.equal(f.events.filter(event => event === "expired").length, Number(!recovers));
+      await f.advance(5000);
+      assert.equal(attempts.length, 5);
+    } finally {
+      f.client.close();
+      assert.equal(f.timers.size, 0);
+    }
+  });
+});
 test("expiry uses original request clocks and generation fences late replies after suspend or identity change", async () => {
   const f = fixture(); f.client.configure(descriptor, "session"); let resolve;
   f.fetch(() => new Promise(r => { resolve = r; })); const first = f.client.acquire(); await flush();

@@ -105,6 +105,102 @@ those opt-ins. An operator's origin-only policy stops uploading immediately.
 Local receipts retain failed control requests and bounded renewal observations;
 these timings do not identify the cause of a network timeout.
 
+## Qualify live playback with both FFmpeg builds
+
+This profile qualifies playback with two actual FFmpeg executables. For native
+Sapflow ingest and packaging, use the [paired Sapflow and stock FFmpeg fixture](BROADCASTING.md#compare-native-sapflow-with-stock-ffmpeg).
+It needs one stock FFmpeg executable and uses a shared pre-encoded input. Its
+fixed 720p loopback result covers packaging and origin playback. Apply the
+field criteria in this guide separately.
+
+Use a trusted, clean Linux checkout with Node, the repository dependencies,
+Chrome and jq. For the calibrated five-minute comparison, also install
+Python 3, iproute2, util-linux and iperf3 3.16 or later. Run as a normal user
+with non-interactive sudo for its network namespaces and traffic shaping.
+The command saves the calibration and Chrome routing smoke alongside the
+five-minute playback receipts. Supply an upstream FFmpeg executable and an in-house
+executable from the team's verified build. Both need libx264, AAC and HLS
+support. Keep the builds and their dependencies fixed throughout the run.
+Record the in-house executable's SHA-256 in its build record, including for a
+reproducible build you make yourself. Set `RELAYSWARM_IN_HOUSE_FFMPEG_SHA256` to that
+independently recorded digest. The launcher checks the digest before
+calibration or encoding. The build record establishes provenance and the
+digest identifies the executable measured in the qualification receipt.
+Use a new results directory under ignored `artifacts/` or outside the checkout.
+
+```bash
+scripts/qualify-live-ffmpeg-builds.sh \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
+  artifacts/live-ffmpeg-qualification
+```
+
+The command runs two reversed-order five-minute comparisons per build.
+Pass an optional final `1` for one comparison per build. Each build encodes
+its own fixture and uses it for both playback engines. Both attempts run
+even if the first fails, and each leaves its own receipt. The command
+requires both strict playback and origin-savings verdicts to pass, the
+selected encoder hashes to match the receipts, and the same Chrome build
+throughout.
+
+To measure the effect of the extra three seconds themselves, add
+`--audience-delay` as the first argument and use a fresh results directory.
+This runs the two reversed-order, 30-second loopback pairs for each build,
+with the donor's target held at 8 seconds and the audience targeting 8 and
+11 seconds. It uses the same Chrome build for both encoders. The loopback run
+uses neither the calibrated peer-interface cap nor sudo. Each build saves a
+`live-audience-delay.json` receipt. The command succeeds only when both
+builds pass the existing delay comparison. A completed comparison that
+fails a playback or savings gate still leaves its receipt.
+
+For the forward-buffer comparison, use `--audience-horizon` for 30-second
+pairs or `--sustained-audience-horizon` for two five-minute pairs in reversed
+order. Use a fresh results directory. Both profiles use the calibrated cap,
+with 8-second donor and 11-second audience targets throughout. Each pair tests
+the stock buffer and a 6-second audience buffer with RelaySwarm. Each build
+saves `live-audience-horizon.json` with a separate verdict. The launcher
+requires both builds to pass and keeps complete receipts for failed comparisons.
+
+See [all two-build playback profiles](PERFORMANCE.md#run-comparisons-with-both-ffmpeg-builds).
+
+To qualify size-scoped projection freshness, use a clean candidate checkout
+and pin the legacy WASM to the prepared checkout before the freshness change.
+Both Core builds include the same link backpressure fix.
+
+```bash
+scripts/qualify-live-ffmpeg-builds.sh \
+  --projection-baseline 7af52cd5b133c339b1f84b4b7c794a41da0baa71 \
+  --in-house-sha256 "$RELAYSWARM_IN_HOUSE_FFMPEG_SHA256" \
+  /usr/bin/ffmpeg /path/to/in-house/ffmpeg /opt/google/chrome/chrome \
+  artifacts/live-ffmpeg-projection
+```
+
+Each encoder runs two reversed five-minute pairs using the same candidate
+client and media, stock player buffers, 8-second donor and 11-second audience
+targets, and a calibrated 10 Mbit/s donor peer egress cap. Both viewers must
+receive the pinned WASM bytes and use its selector without a fallback. Before
+calibration, the launcher checks that the legacy commit is an ancestor and the
+Core and build inputs differ only in the selection implementation and its WASM
+export. It checks the candidate against the tracked WASM bytes and pins both
+module digests in the encoder receipts. Each saves a
+`live-projection-comparison.json` receipt with playback quality, lag, peer
+bytes, total HTTP media body bytes and matched HTTP media body bytes. The
+projection diagnostics count how often stale size-specific evidence relaxed an
+audience projection that the global timestamp would have rejected. The legacy
+arm must report zero such evaluations and the candidate must report at least
+one in each pair. Each pair must also meet the playback and lag gates, reduce
+whole-room and matched HTTP bytes, reduce matched audience HTTP bytes and
+increase verified audience peer bytes. The peer-byte comparison covers the
+audience capture as a whole. An individual projection evaluation does not
+identify which transfer supplied the bytes.
+
+The five-minute reports also break out matched HTTP body bytes for donor and
+audience in `publicationCohorts`. Each 60-second cohort groups common accepted
+objects by their nominal fixture availability, with the initial playlist in
+the first cohort. Bytes are counted through the same full-run cutoff, so
+the cohort shows which content saved HTTP traffic. Request and transfer
+timing would require separate evidence. The verdict uses the whole window.
+
 ## Publish your own media
 
 ```bash

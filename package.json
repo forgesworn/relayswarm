@@ -1,6 +1,6 @@
 {
   "name": "relayswarm",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Experimental peer-assisted HLS video over WebRTC and Nostr relays, with signed segment commitments and a native HyperDHT proof of concept",
   "scripts": {
     "poc": "node poc.mjs",
@@ -39,12 +39,12 @@
     "docs:generate": "node scripts/build-ai-context.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "test:operator": "node test/operator-browser-suite.mjs",
-    "test:broadcast": "node scripts/install-test-mediamtx.mjs && node --test test/broadcast-guards.test.mjs test/exclusive-state-lease.test.mjs test/broadcast-integration.test.mjs",
+    "test:broadcast": "node scripts/install-test-mediamtx.mjs && node --test test/broadcast-guards.test.mjs test/exclusive-state-lease.test.mjs test/broadcast-integration.test.mjs test/broadcast-media-spool.test.mjs test/broadcast-retained-files.test.mjs test/sapflow-broadcast-pipeline.test.mjs test/qualify-broadcast-ffmpeg-builds.test.mjs",
     "test:broadcast:browser": "node test/broadcast-browser.mjs",
     "test:broadcast:parent-recovery": "node test/broadcast-parent-recovery-browser.mjs",
     "broadcast": "node scripts/broadcast.mjs",
     "broadcast:install": "node scripts/install-test-mediamtx.mjs",
-    "test:media-browser": "node test/hls-fmp4-browser.mjs && node test/hls-media-browser.mjs && node test/hls-ll-browser.mjs",
+    "test:media-browser": "node test/hls-fmp4-cold-switch.mjs && node test/hls-fmp4-browser.mjs && node test/hls-media-browser.mjs && node test/hls-ll-browser.mjs",
     "native:fetch": "node scripts/native-client.mjs",
     "test:interop": "node test/interop-swift.mjs",
     "test:interop:kit": "node test/interop-current-sdk-browser.mjs",

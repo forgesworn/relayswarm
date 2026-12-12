@@ -261,6 +261,11 @@ pub extern "C" fn rs_sel_project(size: f64) -> f64 {
 }
 
 #[no_mangle]
+pub extern "C" fn rs_sel_project_observed_at(size: f64) -> f64 {
+    with_selection(|selection| selection.project_observed_at(size)) as f64
+}
+
+#[no_mangle]
 pub extern "C" fn rs_sel_minimum(size: f64) -> f64 {
     with_selection(|selection| selection.minimum_ms(size))
 }

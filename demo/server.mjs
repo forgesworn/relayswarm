@@ -2,18 +2,20 @@
 import { createHash } from "node:crypto";
 import { createServer as httpServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
-import { readFile, open } from "node:fs/promises";
-import { dirname, extname, join } from "node:path";
+import { lstat, readFile, open } from "node:fs/promises";
+import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { parseArgs, promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlib } from "node:zlib";
 import { build } from "esbuild";
+import { hlsInitOwnership } from "./hls-init-ownership.mjs";
 import { createHlsPublisher, PublisherError } from "../src/hls-publisher.mjs";
 import { createBlockingPlaylistReload, sendPlaylistResponse } from "./blocking-playlist-reload.mjs";
 import { createOperatorControls, readOperatorTokenFile } from "./operator.mjs";
 import { createAdmissionControls } from "./admission.mjs";
 import { loadPublisherState } from "../src/publisher-state.mjs";
+import { openPrivateJsonState } from "../src/private-json-state.mjs";
 import { attachDemoRelay } from "./relay.mjs";
 import { createMediaFixture } from "./media-fixture.mjs";
 import { RelayPool } from "../src/relay-session.mjs";
@@ -24,6 +26,12 @@ import { isCliEntry } from "../src/cli-entry.mjs";
 import { createTurnCredentialService, validateTurnCredentialsUrl, validateTurnUrlProjection } from "./turn-credential-service.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const MAX_ADVERTISEMENT_BYTES = 16 * 1024;
+
+async function exists(path) {
+  try { await lstat(path); return true; }
+  catch (error) { if (error.code === "ENOENT") return false; throw error; }
+}
 
 function sendBufferedResponse(request, response, status, type, body) {
   const bytes = Buffer.isBuffer(body) ? body : typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body);
@@ -92,7 +100,7 @@ export function httpRange(header, size) {
 }
 
 export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host = "127.0.0.1", port = 0, publicUrl, tlsKey, tlsCert, relays = [], iceServers, iceTransportPolicy = "all",
-  publisherState, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen,
+  publisherState, requireExistingPublisherState = false, persistPublisherAdvertisement = false, operatorToken, operatorTokenFile, operatorState, telemetry = false, reportCapacity, reportTtlMs, operatorExtraStatus, beforeListen, hasFreshPublication,
   admissionOptions, accountBudget, turnCredentials, policySessionSnapshot = true, blockingPlaylistReload = true, mediaCapabilities = { parts: false }, allowEncryptedMedia = false, pieceCommitments = false, commitmentSecretKey, delegation, revokedDelegationIds = [], delegationRevocations = [], playbackQualification = false, qualificationTrackerOrigin } = {}) {
   if (!["all", "relay"].includes(iceTransportPolicy)) throw new Error("Invalid ICE transport policy; use all or relay.");
   // Programmatic compatibility option; there is no viewer control or CLI flag.
@@ -104,6 +112,19 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     validateTurnCredentialsUrl(turnCredentials.url);
   }
   if (beforeListen !== undefined && typeof beforeListen !== "function") throw new Error("beforeListen must be a function.");
+  if (hasFreshPublication !== undefined && typeof hasFreshPublication !== "function") throw new Error("hasFreshPublication must be a function.");
+  if (typeof requireExistingPublisherState !== "boolean") throw new Error("Invalid publisher state recovery policy.");
+  if (typeof persistPublisherAdvertisement !== "boolean") throw new Error("Invalid advertisement persistence policy.");
+  let advertisementStatePath;
+  if (persistPublisherAdvertisement) {
+    const directory = typeof publisherState === "string" && dirname(resolve(publisherState));
+    // The sidecar has exactly one owner, under this directory's operator lease.
+    if (!directory || resolve(publisherState) !== join(directory, "publisher.json") ||
+        typeof operatorState !== "string" || resolve(operatorState) !== join(directory, "operator.json")) {
+      throw new Error("Durable advertisements require the broadcaster's private publisher and operator state.");
+    }
+    advertisementStatePath = join(directory, "publisher-advertisement.json");
+  }
   if (qualificationTrackerOrigin !== undefined && (playbackQualification !== true || host !== "127.0.0.1" || publicUrl || tlsKey ||
       typeof qualificationTrackerOrigin !== "string" || !/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(qualificationTrackerOrigin))) {
     throw new Error("Qualification tracker must be a loopback WebSocket origin on the HTTP playback fixture.");
@@ -116,13 +137,15 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
   if (relays.length > 8 || relays.some((value) => { try { const url = new URL(value); return url.protocol !== "wss:" || Boolean(url.username || url.password); } catch { return true; } })) throw new Error("External relays must be 1-8 credential-free wss URLs.");
   if (operatorToken && operatorTokenFile) throw new Error("Supply only one operator token source.");
   const token = operatorTokenFile ? await readOperatorTokenFile(operatorTokenFile) : operatorToken;
-  const state = publisherState ? await loadPublisherState(publisherState, { manifest }) : {};
-  const publisher = await createHlsPublisher({ mediaDir, manifest, ...state, allowEncryptedMedia, pieceCommitments, commitmentSecretKey, delegation, revokedDelegationIds, delegationRevocations });
+  if (advertisementStatePath && await exists(advertisementStatePath)) requireExistingPublisherState = true;
+  const state = publisherState || requireExistingPublisherState
+    ? await loadPublisherState(publisherState, { manifest, requireExisting: requireExistingPublisherState }) : {};
+  const publisher = await createHlsPublisher({ mediaDir, manifest, ...state, allowEncryptedMedia, pieceCommitments, commitmentSecretKey, delegation, revokedDelegationIds, delegationRevocations, retainLiveMedia: true });
   const playlistReload = createBlockingPlaylistReload({ publisher, enabled: blockingPlaylistReload });
   const hlsWorkerUrl = new URL(import.meta.resolve("hls.js/dist/hls.worker.js"));
   const [page, css, coreWasm, bundle, hlsWorker, hlsPackage, hlsLicense] = await Promise.all([
     readFile(join(here, "index.html")), readFile(join(here, "style.css")), readFile(join(here, "../src/browser/relayswarm-core.wasm")),
-    build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
+    build({ entryPoints: [join(here, "client.mjs")], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent", plugins: [hlsInitOwnership],
       define: { RELAYSWARM_PLAYBACK_QUALIFICATION: playbackQualification === true ? "true" : "false",
         RELAYSWARM_INLINE_POLICY_ENDPOINT: JSON.stringify(policySessionSnapshot ? INLINE_POLICY_ENDPOINT : null) } }),
     readFile(hlsWorkerUrl), readFile(new URL("../package.json", hlsWorkerUrl), "utf8"),
@@ -139,6 +162,8 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     requestDiagnostics: () => requestDiagnostics.snapshot() });
   let requestDiagnostics, accountControls, turnControls;
   let base, activeMedia = 0;
+  let advertisedStatus, advertisedAtMs, advertisedExpiryMs;
+  const publicationStatus = () => !hasFreshPublication || hasFreshPublication() === true ? "live" : "ended";
   const publicSession = () => ({ v: 1, swarmId: publisher.swarmId, streamEvent: publisher.streamEvent,
     manifest: publisher.manifestPath, relays: relays.length ? relays : [`${base.replace(/^http/u, "ws")}/relay`],
     iceTransportPolicy, ...(iceServers ? { iceServers } : {}), ...(turnControls ? { turnCredentials: turnControls.descriptor() } : {}), ...(accountControls ? { accountBudget: accountControls.descriptor() } : {}), ...(publisher.delegation ? { delegation: publisher.delegation } : {}),
@@ -175,7 +200,11 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
         if (url.pathname === hlsWorkerPath) response.setHeader("link", `<${hlsLicensePath}>; rel="license"`);
         return sendStaticAsset(request, response, staticAssets.get(url.pathname));
       }
-      if (url.pathname === "/stream.json") return send("application/json", JSON.stringify(advertisement));
+      if (url.pathname === "/stream.json") {
+        if (advertisementStatePath && (!advertisement || advertisementPersistenceFailure || advertisedExpiryMs <= Date.now() ||
+            advertisedStatus === "live" && publicationStatus() === "ended")) throw new PublisherError("Stream advertisement unavailable.", 503);
+        return send("application/json", JSON.stringify(advertisement));
+      }
       if (url.pathname === "/session.json") return send("application/json", JSON.stringify(publicSession()));
       if (url.pathname === "/commitment") {
         if (Date.now() - signingBudget.since >= 10000) { signingBudget.count = 0; signingBudget.since = Date.now(); }
@@ -203,9 +232,15 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
           await sendPlaylistResponse(response, bytes, { range, head: request.method === "HEAD", signal: cancellation.signal });
           return;
         }
-        const path = await publisher.media(url.pathname);
+        let path;
+        try { path = await publisher.media(url.pathname); }
+        catch (error) {
+          if (!(error instanceof PublisherError) || error.status !== 404) throw error;
+          handle = await publisher.openRetiredMedia(url.pathname);
+          if (!handle) throw error;
+        }
         if (response.destroyed || request.aborted) return;
-        handle = await open(path, "r");
+        handle ??= await open(path, "r");
         if (response.destroyed || request.aborted) return;
         const stat = await handle.stat();
         if (response.destroyed || request.aborted) return;
@@ -235,6 +270,7 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     }
   };
   let server, relay, advertisement, renewal, closing, advertisementPool;
+  let advertisementStore, previousAdvertisement, pendingAdvertisement, advertisementPersistenceFailure;
   try {
     if (turnCredentials !== undefined) turnControls = createTurnCredentialService(turnCredentials);
     if (accountBudget !== undefined) accountControls = createAccountBudgetControls(accountBudget);
@@ -247,30 +283,117 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
     relay = relays.length ? null : attachDemoRelay(server, { swarmId: publisher.swarmId, origin: () => base, publisherEvent: publisher.streamEvent, admit: admission.verify });
     requestDiagnostics = createRequestDiagnostics();
     const startedAt = Math.floor(Date.now() / 1000);
-    function advertise(status = "live") {
+    function publishAdvertisement(event) {
+      relay?.publishStreamEvent(event);
+      advertisementPool?.publish(event);
+    }
+    function signAdvertisement(status, previousEvent) {
       const relayUrls = relays.length ? relays : [`${base.replace(/^http/u, "ws")}/relay`];
-      advertisement = publisher.advertisement({ manifestUrl: new URL(publisher.manifestPath, base).href, relays: relayUrls, status,
-        starts: startedAt, previousEvent: advertisement, allowLoopback: !publicBase && !tlsKey });
-      relay?.publishStreamEvent(advertisement);
-      advertisementPool?.publish(advertisement);
+      return publisher.advertisement({ manifestUrl: new URL(publisher.manifestPath, base).href, relays: relayUrls, status,
+        starts: startedAt, previousEvent, allowLoopback: !publicBase && !tlsKey });
+    }
+    function exposeAdvertisement(event, status, publish = publishAdvertisement) {
+      advertisement = event;
+      advertisedStatus = status;
+      advertisedAtMs = performance.now();
+      publish(event);
+    }
+    const needsAdvertisement = (status) => status !== advertisedStatus || performance.now() - advertisedAtMs >= 60_000;
+    function advertise(status, publish) {
+      exposeAdvertisement(signAdvertisement(status, advertisement), status, publish);
+    }
+    function refreshAdvertisement(publish) {
+      const status = publicationStatus();
+      if (hasFreshPublication && !needsAdvertisement(status)) return false;
+      advertise(status, publish);
+      return true;
+    }
+    async function persistAdvertisement(status, relayFallback, shutdown = false) {
+      if (advertisementPersistenceFailure) throw advertisementPersistenceFailure;
+      const event = signAdvertisement(status, previousAdvertisement);
+      if (Buffer.byteLength(JSON.stringify(event)) > MAX_ADVERTISEMENT_BYTES) throw new Error("Stream advertisement exceeds durable capacity.");
+      try { await advertisementStore.write({ v: 1, event }); }
+      catch (error) {
+        // An error after rename has an uncertain durability outcome. Keep the
+        // media available and stop advertising rather than reusing a timestamp.
+        advertisementPersistenceFailure = new Error("Could not persist the broadcaster advertisement.", { cause: error });
+        throw advertisementPersistenceFailure;
+      }
+      previousAdvertisement = event;
+      if (!shutdown && closing) return;
+      if (!shutdown && status !== publicationStatus()) {
+        // A relay may have opened during the write. Reannounce the current
+        // status on the next poll even if it returned to the old value.
+        advertisedAtMs = -Infinity;
+        return;
+      }
+      const expiryMs = Number(event.tags.find(([name]) => name === "expiration")[1]) * 1000;
+      if (expiryMs <= Date.now()) return;
+      advertisedExpiryMs = expiryMs;
+      exposeAdvertisement(event, status, (update) => {
+        relay?.publishStreamEvent(update);
+        try { advertisementPool?.publish(update); }
+        catch { relayFallback?.(update); }
+      });
+    }
+    function refreshDurableAdvertisement(relayPublish) {
+      if (pendingAdvertisement || closing || advertisementPersistenceFailure) return;
+      const status = publicationStatus();
+      if (!needsAdvertisement(status) && advertisedExpiryMs > Date.now()) { relayPublish?.(advertisement); return; }
+      pendingAdvertisement = persistAdvertisement(status, relayPublish).finally(() => { pendingAdvertisement = undefined; });
+      // The startup caller awaits the same promise. Background callers do not
+      // queue writes or accumulate per-relay waiters on a stalled filesystem.
+      pendingAdvertisement.catch(() => {});
+      return pendingAdvertisement;
     }
     await controls.ready();
+    if (advertisementStatePath) {
+      advertisementStore = await openPrivateJsonState(advertisementStatePath, { maxBytes: MAX_ADVERTISEMENT_BYTES + 64 });
+      const saved = await advertisementStore.read();
+      if (saved !== null || await exists(advertisementStatePath)) {
+        if (saved?.v !== 1 || !saved.event || typeof saved.event !== "object" || Array.isArray(saved.event)) throw new Error("Invalid durable broadcaster advertisement.");
+        previousAdvertisement = saved.event;
+      }
+    }
     await beforeListen?.();
     await new Promise((done, reject) => { server.once("error", reject); server.listen(port, host, done); });
     const localHost = host === "127.0.0.1" ? "localhost" : host.includes(":") ? `[${host}]` : host === "0.0.0.0" ? "localhost" : host;
     base = publicBase?.origin || `${tlsKey ? "https" : "http"}://${localHost}:${server.address().port}`;
     relay?.publishStreamEvent(publisher.streamEvent);
-    advertise();
+    if (advertisementStore) await refreshDurableAdvertisement();
+    else refreshAdvertisement();
     if (relays.length) {
       advertisementPool = new RelayPool(relays, { connectTimeoutMs: 5000, reconnect: true });
-      advertisementPool.connect().then(() => { if (!closing) { advertisementPool.publish(publisher.streamEvent); advertisementPool.publish(advertisement); } }).catch(() => {});
+      advertisementPool.onRelayOpen((publish) => {
+        if (closing) return;
+        publish(publisher.streamEvent);
+        if (advertisementStore) { refreshDurableAdvertisement(publish); return; }
+        // Recheck publication before replaying to a relay that opened between polls.
+        if (hasFreshPublication && refreshAdvertisement((event) => {
+          try { advertisementPool.publish(event); }
+          catch { publish(event); }
+        })) return;
+        publish(advertisement);
+      });
+      advertisementPool.connect().catch(() => {});
     }
-    renewal = setInterval(() => { try { advertise(); } catch { /* HTTP remains available if advertisement refresh fails. */ } }, 60000); renewal.unref();
+    renewal = setInterval(() => {
+      try {
+        if (advertisementStore) refreshDurableAdvertisement();
+        else refreshAdvertisement();
+      } catch { /* HTTP remains available if advertisement refresh fails. */ }
+    }, hasFreshPublication ? 1000 : 60_000); renewal.unref();
     return { base, publisher, relay, admission, playlistReloadMetrics: () => playlistReload.snapshot(), advertisement: () => structuredClone(advertisement), close() {
       if (closing) return closing;
       closing = (async () => {
-        clearInterval(renewal); try { advertise("ended"); } catch {}
+        clearInterval(renewal);
         const failures = [];
+        if (advertisementStore) {
+          try {
+            await pendingAdvertisement;
+            await persistAdvertisement("ended", undefined, true);
+          } catch (error) { failures.push(error); }
+        } else { try { advertise("ended"); } catch {} }
         for (const cleanup of [() => playlistReload.close(), () => advertisementPool?.close(), () => relay?.close(), () => turnControls?.close(), () => accountControls?.close(),
           () => server.closeAllConnections(), () => new Promise((done, reject) => server.close((error) => error ? reject(error) : done())),
           () => controls.close(), () => requestDiagnostics.close()]) {
@@ -281,8 +404,8 @@ export async function startDemoServer({ mediaDir, manifest = "master.m3u8", host
       return closing;
     } };
   } catch (error) {
-    clearInterval(renewal); requestDiagnostics?.close(); advertisementPool?.close();
-    await Promise.allSettled([Promise.resolve().then(() => playlistReload.close()), Promise.resolve().then(() => relay?.close()), Promise.resolve().then(() => server?.close()), Promise.resolve().then(() => controls.close()), Promise.resolve().then(() => accountControls?.close()), Promise.resolve().then(() => turnControls?.close())]);
+    clearInterval(renewal); requestDiagnostics?.close(); advertisementPool?.close(); server?.closeAllConnections();
+    await Promise.allSettled([Promise.resolve().then(() => playlistReload.close()), Promise.resolve().then(() => relay?.close()), server?.listening && new Promise((done) => server.close(done)), Promise.resolve().then(() => controls.close()), Promise.resolve().then(() => accountControls?.close()), Promise.resolve().then(() => turnControls?.close())]);
     throw error;
   }
 }

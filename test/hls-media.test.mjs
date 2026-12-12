@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { M3U8Parser, PlaylistLevelType } from "hls.js";
 import { createHlsPublisher } from "../src/hls-publisher.mjs";
 import { parseHlsMedia } from "../src/hls-media-catalogue.mjs";
 import { verifySegmentCommitment, segmentMediaContext } from "../src/browser/segment-commitment.mjs";
@@ -49,6 +50,49 @@ test("fMP4 init maps use HTTP while complete LL parts sign their exact sequence/
   await assert.rejects(publisher.commitment({ ...input, path: "/media/init.mp4" }));
   await assert.rejects(publisher.media("/media/future.m4s"));
   assert.equal(JSON.parse((await publisher.commitment({ ...input, path: "/media/next.m4s", sequence: 11, part: 0, rangeStart: null, rangeEnd: null })).content).part, 0);
+});
+
+test("ranged fMP4 alternate audio signs the same full and partial ranges hls.js requests", async (t) => {
+  const playlist = "/media/audio.m3u8";
+  const body = [
+    "#EXTM3U", "#EXT-X-VERSION:9", "#EXT-X-TARGETDURATION:2", "#EXT-X-PART-INF:PART-TARGET=1.0",
+    "#EXT-X-MEDIA-SEQUENCE:10", '#EXT-X-MAP:URI="audio-init.mp4"',
+    "#EXTINF:2,", "#EXT-X-BYTERANGE:8@0", "audio.m4s",
+    '#EXT-X-PART:DURATION=1.0,URI="audio.m4s",BYTERANGE="4@8"',
+    '#EXT-X-PART:DURATION=1.0,URI="audio.m4s",BYTERANGE="4"',
+    "#EXTINF:2,", "#EXT-X-BYTERANGE:8", "audio.m4s", "",
+  ].join("\n");
+  const master = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=700000,AUDIO="a"\nvideo.m3u8\n';
+  const directory = await fixture(t, { "master.m3u8": master, "video.m3u8": plain, "shared.m4s": "video",
+    "audio.m3u8": body, "audio-init.mp4": "init", "audio.m4s": "01234567abcdefghijklnmop" });
+  const publisher = await createHlsPublisher({ mediaDir: directory });
+  const parsed = M3U8Parser.parseLevelPlaylist(body, `https://example.test${playlist}`, 0, PlaylistLevelType.AUDIO, 0, null);
+  const fragment = parsed.fragments[1];
+  assert.deepEqual(fragment.byteRange, [8, 16]);
+  assert.deepEqual(parsed.partList.map((part) => part.byteRange), [[8, 12], [12, 16]]);
+
+  const input = { path: "/media/audio.m4s", playlist, mediaType: "audio", level: fragment.level,
+    sequence: fragment.sn, discontinuity: fragment.cc, rangeStart: fragment.byteRangeStartOffset, rangeEnd: fragment.byteRangeEndOffset };
+  const event = await publisher.commitment(input);
+  assert.equal(verify(publisher, event, input)?.sha256, digest("abcdefgh"));
+  for (const part of parsed.partList) {
+    const partial = { ...input, part: part.index, rangeStart: part.byteRangeStartOffset, rangeEnd: part.byteRangeEndOffset };
+    assert.equal(verify(publisher, await publisher.commitment(partial), partial)?.sha256, digest(part.index === 0 ? "abcd" : "efgh"));
+  }
+  await assert.rejects(publisher.commitment({ ...input, rangeStart: 16, rangeEnd: 24 }), /Context is absent/u);
+});
+
+test("a ranged gap is a part predecessor only within its parent and is not published", () => {
+  const body = [
+    "#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-PART-INF:PART-TARGET=1.0",
+    '#EXT-X-PART:DURATION=1.0,URI="shared.m4s",BYTERANGE="4@0",GAP=YES',
+    '#EXT-X-PART:DURATION=1.0,URI="shared.m4s",BYTERANGE="4"',
+    "#EXTINF:2,", "#EXT-X-BYTERANGE:8@0", "shared.m4s", "",
+  ].join("\n");
+  const parsed = parseHlsMedia(body, "/media/index.m3u8", 0);
+  assert.deepEqual(parsed.records.map(({ part, rangeStart, rangeEnd }) => [part, rangeStart, rangeEnd]), [[1, 4, 8], [null, 0, 8]]);
+  const next = '#EXT-X-PART:DURATION=1.0,URI="shared.m4s",BYTERANGE="4"\n';
+  assert.throws(() => parseHlsMedia(body + next, "/media/index.m3u8", 0), /no predecessor/u);
 });
 
 test("delta playlists inherit only bounded previously verified skipped contexts and fail closed at cold start", async (t) => {

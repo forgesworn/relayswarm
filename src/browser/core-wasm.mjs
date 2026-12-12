@@ -168,6 +168,12 @@ class CorePeerSelection {
     return this.#run((core) => orNull(core.rs_sel_project(size)), (js) => js.projectMs(size));
   }
 
+  projectObservedAt(size) {
+    // Previously pinned cores keep their original timing policy.
+    return this.#run((core) => core.rs_sel_project_observed_at?.(size) ?? numbers(core, core.rs_sel_state())[2],
+      (js) => js.projectObservedAt(size));
+  }
+
   minimumMs(size) {
     return this.#run((core) => core.rs_sel_minimum(size), (js) => js.minimumMs(size));
   }

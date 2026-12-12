@@ -12,7 +12,7 @@ import { startDemoServer } from "../demo/server.mjs";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { AUDIENCE_HORIZON_ARMS, summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
 import {
-  LIVE_ENGINES, SUSTAINED_LIVE_ENGINES, SUSTAINED_LIVE_MAX_REPEATS, SUSTAINED_LIVE_WINDOW_MS,
+  LIVE_ENGINES, PROJECTION_COMPARISON_KIND, PROJECTION_POLICIES, SUSTAINED_LIVE_ENGINES, SUSTAINED_LIVE_MAX_REPEATS, SUSTAINED_LIVE_WINDOW_MS,
   readPeerEgress, summarizeLiveEngineComparison,
 } from "./live-engine-comparison-report.mjs";
 import { createPlaybackQualificationFixture, SUSTAINED_FIXTURE_SECONDS } from "./playback-qualification-fixture.mjs";
@@ -21,7 +21,8 @@ import {
   evaluatePairedPlaybackGates, hasUsableVideoVisibility, MIN_PAIRED_REPETITIONS, PLAYBACK_MODES as MODES, summarizePlaybackQualification,
 } from "./playback-qualification-report.mjs";
 import { createPacedPlaybackFixture } from "./support/paced-playback-fixture.mjs";
-import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
+import { installLiveAudienceHorizon, liveAudienceHorizonDemandLimit } from "./support/live-audience-horizon-probe.mjs";
+import { installProjectionCore, projectionCorePins, readProjectionCores } from "./support/live-projection-core.mjs";
 import { installPlaybackFrameDrops } from "./support/playback-frame-drops.mjs";
 import { installPlaybackStartupTiming } from "./support/playback-startup-timing.mjs";
 import { buildNovageControl, fenceComparisonNetwork } from "./support/novage/comparison.mjs";
@@ -61,6 +62,7 @@ const { values } = parseArgs({ options: {
   "live-audience-delay": { type: "boolean", default: false },
   "live-audience-horizon": { type: "boolean", default: false },
   "live-engine-comparison": { type: "boolean", default: false },
+  "projection-baseline": { type: "string" },
   "sustained-live-comparison": { type: "boolean", default: false },
   "equal-peer-egress": { type: "boolean", default: false },
   "frame-drop-diagnostics": { type: "boolean", default: false },
@@ -93,28 +95,33 @@ const observationMs = integer("observation-ms", 4000, liveComparisonWindowMs);
 const liveAudienceDelay = values["live-audience-delay"];
 const liveAudienceHorizon = values["live-audience-horizon"];
 const liveEngineComparison = values["live-engine-comparison"];
+const projectionBaseline = values["projection-baseline"];
+const liveProjection = projectionBaseline !== undefined;
+const liveEngineRun = liveEngineComparison || liveProjection;
 const equalPeerEgress = values["equal-peer-egress"];
 const frameDropDiagnostics = values["frame-drop-diagnostics"];
 const startupDiagnostics = values["startup-diagnostics"];
 const liveBaselineSeconds = 8;
-const comparisonEngines = sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
-assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison].filter(Boolean).length <= 1, "Select one live measurement.");
+const comparisonEngines = liveProjection ? PROJECTION_POLICIES : sustained ? SUSTAINED_LIVE_ENGINES : LIVE_ENGINES;
+assert.ok([liveAudienceDelay, liveAudienceHorizon, liveEngineComparison, liveProjection].filter(Boolean).length <= 1, "Select one live measurement.");
 assert.ok(!startupDiagnostics || liveEngineComparison, "Startup diagnostics requires the live engine comparison.");
-assert.ok(!sustained || (liveEngineComparison && equalPeerEgress && repeats <= SUSTAINED_LIVE_MAX_REPEATS && !startupDiagnostics),
-  "Sustained live comparison requires one or two calibrated live engine repetitions without startup diagnostics.");
-assert.ok(!equalPeerEgress || ((liveEngineComparison || liveAudienceHorizon) && platform() === "linux"),
-  "Equal peer egress requires a trusted Linux live engine or audience horizon comparison.");
+assert.ok(!sustained || (equalPeerEgress && !startupDiagnostics &&
+    ((liveEngineComparison && repeats <= SUSTAINED_LIVE_MAX_REPEATS) || ((liveAudienceHorizon || liveProjection) && repeats === 2))),
+  "Sustained live comparison requires one or two calibrated engine pairs, or two calibrated projection or audience horizon pairs, without startup diagnostics.");
+assert.ok(!equalPeerEgress || ((liveEngineRun || liveAudienceHorizon) && platform() === "linux"),
+  "Equal peer egress requires a trusted Linux live comparison.");
+assert.ok(!liveProjection || (sustained && !frameDropDiagnostics), "Projection comparison requires two five-minute capped pairs without extra probes.");
 if (liveAudienceHorizon) {
-  assert.ok(equalPeerEgress && repeats >= 2 && !frameDropDiagnostics && observationMs === 30000 &&
+  assert.ok(equalPeerEgress && repeats >= 2 && !frameDropDiagnostics && observationMs === liveComparisonWindowMs &&
     values["warm-ahead"] === "off" && values["origin-media"] === "unpaced" && !values.headed && !values.regime && pairedCandidate === undefined,
-    "Live audience horizon requires calibrated peer egress, two or more repetitions, a 30-second window, stock headless playback and warm-ahead off.");
+    `Live audience horizon requires calibrated peer egress, at least two pairs, a ${liveComparisonWindowMs / 1000}-second window, stock headless playback and warm-ahead off.`);
 }
 if (liveAudienceDelay) {
   assert.ok(repeats >= 2 && observationMs === 30000 && values["warm-ahead"] === "off" &&
     values["origin-media"] === "unpaced" && !values.headed && !values.regime && pairedCandidate === undefined,
     "Live audience delay requires two or more repetitions, a 30-second window, headless Chrome, warm-ahead off and unpaced origin.");
 }
-if (liveEngineComparison) {
+if (liveEngineRun) {
   assert.ok(observationMs === liveComparisonWindowMs && values["warm-ahead"] === "off" &&
     values["origin-media"] === "unpaced" && !values.headed && !values.regime && pairedCandidate === undefined,
     `Live engine comparison requires a ${liveComparisonWindowMs / 1000}-second window, headless Chrome, warm-ahead off and unpaced origin.`);
@@ -152,6 +159,8 @@ const receiptBase = {
     ...(frameDropDiagnostics && { frameDropDiagnostics: "Opt-in per-frame counter reads, bounded brackets for increases. The terminal counter can include changes after the last in-window frame callback." }),
     playback: "automatic rendition selection on an encoded synthetic VOD ladder" },
 };
+
+const projectionCores = liveProjection ? await readProjectionCores(repo, receiptBase.source, projectionBaseline) : null;
 
 function installFrameProbe({ sustained4kMs, observationMs, live, diagnoseDrops }) {
   // Record when the real Start control becomes actionable, before the harness
@@ -436,6 +445,9 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
     if (viewer.pageErrors.length < 8) viewer.pageErrors.push(error.message);
   });
   const origin = new URL(base).origin;
+  if (comparison?.projectionCore) {
+    viewer.projectionDigest = await installProjectionCore(page, origin, comparison.projectionCore.bytes);
+  }
   if (comparison?.deferAdmission) {
     await page.route(origin + "/admission/challenge", async route => {
       const hold = viewer.admissionHold = { startedAtEpochMs: performance.timeOrigin + performance.now(), releasedAtEpochMs: null };
@@ -486,6 +498,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   if (startupDiagnostics) await page.addInitScript(installPlaybackStartupTiming);
   if (comparison?.horizon) await page.addInitScript(installLiveAudienceHorizon, {
     capAudience: comparison.horizon === "audience-6s" && role === "audience",
+    demandLimit: liveAudienceHorizonDemandLimit(observationMs),
   });
   await page.addInitScript(installFrameProbe, { sustained4kMs: SUSTAINED_4K_MS, observationMs, live: Boolean(live), diagnoseDrops: frameDropDiagnostics });
   const url = new URL(base);
@@ -510,7 +523,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
 }
 
 async function captureViewer(viewer) {
-  const playback = await viewer.page.evaluate(live => {
+  const playback = await viewer.page.evaluate(({ live, projection }) => {
     const report = window.relaySwarmDemo?.report();
     if (!report) return null;
     const { player, current, totals } = report;
@@ -529,8 +542,12 @@ async function captureViewer(viewer) {
       ...(live ? window.playbackQualification?.liveReport() : {}),
       ...(window.playbackQualificationStartupTiming && { startupTiming: window.playbackQualificationStartupTiming() }),
       ...(window.playbackQualificationAudienceHorizon && {
-        acquisitionHorizon: window.playbackQualificationAudienceHorizon(), uploadLimit: current?.uploadLimit ?? null,
+        acquisitionHorizon: {
+          ...window.playbackQualificationAudienceHorizon(),
+          priorPeerFirstSessions: report.sessions.filter(session => session.metrics.mode === "peer-first").length + report.retention.archivedSessions,
+        },
       }),
+      ...((projection || window.playbackQualificationAudienceHorizon) && { uploadLimit: current?.uploadLimit ?? null }),
       engine: player.engine, fatalErrors: player.fatalErrors,
       errors: player.errorRecords.slice(-4), nativeErrors: player.nativeErrors.slice(-4),
       consumedMediaBytes, verifiedPeerBytes: totals.peerFirstBytes, uploadedBytes: totals.uploaded,
@@ -538,6 +555,7 @@ async function captureViewer(viewer) {
       serving: metrics?.serving ?? false, connected: metrics?.peers.connected ?? null,
       heldBytes: metrics?.bytes.held ?? null, steadyPeerWindow: current?.steadyPeerWindow === true,
       steadyCounters: metrics?.steadyPeerWindow ?? null, core: metrics?.core.state ?? null,
+      ...(projection && { projectionCore: { selection: metrics?.core.selection, fallbacks: metrics?.core.fallbacks } }),
       eligibilityCounters: metrics?.peerEligibilityDiagnostics.counters ?? null,
       peerTimeline: metrics?.mode === "peer-first" ? {
         transport: metrics.transportDiagnostics,
@@ -547,7 +565,8 @@ async function captureViewer(viewer) {
       warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
       ...(window.playbackQualificationNovage && { novage: window.playbackQualificationNovage.snapshot() }),
     };
-  }, Boolean(viewer.live));
+  }, { live: Boolean(viewer.live), projection: Boolean(viewer.projectionDigest) });
+  if (playback?.projectionCore) playback.projectionCore.sha256 = await viewer.projectionDigest();
   return { role: viewer.role, ...playback,
     ...(viewer.admissionHold && { admissionHold: viewer.admissionHold }),
     ...(frameDropDiagnostics && !playback?.frameDropDiagnostics && { frameDropDiagnostics: null }),
@@ -723,6 +742,7 @@ async function runTrial(browser, fixture, regime, mode, trial, signal, profile) 
 
 async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signal, comparison) {
   const row = { trial, delaySeconds, viewers: [], failures: [], ...(comparison && { engine: comparison.engine }),
+    ...(comparison?.projectionPolicy && { projectionPolicy: comparison.projectionPolicy }),
     ...(comparison?.horizon && { horizon: comparison.horizon }) };
   const mode = !comparison || comparison.engine === "relayswarm" ? "peer-first-steady-off" : "origin-only";
   const profile = { warmAhead: false, originMediaPacing: null };
@@ -855,9 +875,10 @@ async function runLiveAudienceTrial(browser, encoded, trial, delaySeconds, signa
 
 const runDirectory = values.resultsDir ?? join("artifacts", "playback-qualification",
   receiptBase.startedAt.replace(/[:.]/gu, "-") + "-" + process.pid);
-const liveRun = liveEngineComparison ? {
-  name: "live-engine-comparison", directory: runDirectory, output: join(runDirectory, "live-engine-comparison.json"),
-  receipt: { ...receiptBase, v: 1, kind: "relayswarm-live-engine-comparison",
+const engineRunName = liveProjection ? "live-projection-comparison" : "live-engine-comparison";
+const liveRun = liveEngineRun ? {
+  name: engineRunName, directory: runDirectory, output: join(runDirectory, engineRunName + ".json"),
+  receipt: { ...receiptBase, v: 1, kind: liveProjection ? PROJECTION_COMPARISON_KIND : "relayswarm-live-engine-comparison",
     environment: { ...receiptBase.environment,
       topology: equalPeerEgress ? "separate owned Linux network namespaces, all outbound donor peer-link packets shaped at 10 Mbit/s, loopback HTTP and signalling"
         : "same host, loopback HTTP and signalling, no configured STUN or TURN",
@@ -865,12 +886,15 @@ const liveRun = liveEngineComparison ? {
         : "fresh publisher and browser contexts per arm with a shared immutable encode and browser",
       accounting: "CDP origin media response bodies through the common cutoff, including unfinished bodies. Engine byte counters are sampled at browser capture and exclude wire overhead and billing.",
       mediaTiming: "Common publication-started wall time with consecutive visible UHD frame callbacks and hls.js live-edge estimates.",
-      playback: "same hls.js release and automatic ABR on a synthetic live HLS ladder with 2-second segments" },
-    plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs, engines: comparisonEngines,
+      playback: "same hls.js release and automatic ABR on a synthetic live HLS ladder with 2-second segments",
+      ...(liveProjection && { projection: "Same candidate client and default buffers, with legacy or size-scoped WASM served per arm." }) },
+    plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs,
+      ...(liveProjection ? { projectionPolicies: comparisonEngines } : { engines: comparisonEngines }),
       ...(sustained && { sustained }),
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + 3 },
-      upload: { origin: "off", relayswarm: { donorBytesPerSecond: 1_250_000 },
-        ...(!sustained && { novage: { version: "4.0.0", donorRate: "uncapped" } }) } },
+      upload: { ...(liveProjection ? {} : { origin: "off" }), relayswarm: { donorBytesPerSecond: 1_250_000 },
+        ...(!sustained && { novage: { version: "4.0.0", donorRate: "uncapped" } }) },
+      ...(liveProjection && { coreBuilds: projectionCorePins(projectionCores) }) },
     trials: [], failures: [], ...(startupDiagnostics && { startupControls: [], startupAdmissionHoldMs: STARTUP_ADMISSION_HOLD_MS }) },
 } : liveAudienceHorizon ? {
   name: "live-audience-horizon", directory: runDirectory, output: join(runDirectory, "live-audience-horizon.json"),
@@ -884,6 +908,7 @@ const liveRun = liveEngineComparison ? {
       acquisition: "Cutoff-bounded FRAG_LOADING playhead distance in the page clock. HAVE counts are first exact-key SDK eligibility decisions, including separately counted projection declines.",
     },
     plan: { profile: "equal-peer-egress", repeats, observationMs, engine: "relayswarm",
+      ...(sustained && { sustained }),
       arms: AUDIENCE_HORIZON_ARMS, targetLatencySeconds: { donor: 8, audience: 11 },
       bufferSeconds: { stock: { donor: [20, 30], audience: [20, 30] }, "audience-6s": { donor: [20, 30], audience: [6, 6] } },
       warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 },
@@ -948,9 +973,11 @@ try {
   for (let trial = 1; trial <= repeats; trial++) {
     if (liveRun) {
       const offset = (trial - 1) % comparisonEngines.length;
-      const arms = liveEngineComparison
+      const arms = liveEngineRun
         ? [...comparisonEngines.slice(offset), ...comparisonEngines.slice(0, offset)]
-          .map(engine => ({ delaySeconds: 3, comparison: { engine, novage, peerEgress } }))
+          .map(engine => ({ delaySeconds: 3, comparison: liveProjection
+            ? { engine: "relayswarm", peerEgress, projectionPolicy: engine, projectionCore: projectionCores[engine] }
+            : { engine, novage, peerEgress } }))
         : liveAudienceHorizon
           ? (trial % 2 ? AUDIENCE_HORIZON_ARMS : AUDIENCE_HORIZON_ARMS.toReversed()).map(horizon =>
             ({ delaySeconds: 3, comparison: { engine: "relayswarm", peerEgress, horizon } }))
@@ -969,7 +996,7 @@ try {
         (deferred ? liveRun.receipt.startupControls : liveRun.receipt.trials).push(row);
         if (deferred) liveRun.receipt.failures.push(...row.failures.map(failure => `Trial ${trial} deferred admission: ${failure}`));
         await save(liveRun);
-        console.error(`[${liveRun.name}]`, trial, deferred ? "deferred admission" : comparison?.horizon ?? comparison?.engine ?? delaySeconds,
+        console.error(`[${liveRun.name}]`, trial, deferred ? "deferred admission" : comparison?.projectionPolicy ?? comparison?.horizon ?? comparison?.engine ?? delaySeconds,
           row.failures.join(" | ") || "measured");
       }
       continue;
@@ -1009,7 +1036,7 @@ try {
   const finishedAt = new Date().toISOString();
   for (const run of runs) {
     run.receipt.finishedAt = finishedAt;
-    run.receipt.summary = liveEngineComparison ? summarizeLiveEngineComparison(run.receipt) :
+    run.receipt.summary = liveEngineRun ? summarizeLiveEngineComparison(run.receipt) :
       liveAudienceHorizon ? summarizeLiveAudienceHorizon(run.receipt) :
       liveAudienceDelay ? summarizeLiveAudienceDelay(run.receipt) : summarizePlaybackQualification(run.receipt);
     if (pairedCandidate !== undefined) {
@@ -1020,9 +1047,9 @@ try {
 }
 for (const { output, receipt } of runs) {
   const { execution, pairedGates, comparison, sustainedOutcome } = receipt.summary;
-  console.log(JSON.stringify({ receipt: output, execution, pairedGates, sustainedOutcome, ...(liveEngineComparison ? {} : { comparison }) }, null, 2));
+  console.log(JSON.stringify({ receipt: output, execution, pairedGates, sustainedOutcome, ...(liveEngineRun ? {} : { comparison }) }, null, 2));
 }
-const measured = runs.every(({ receipt: { summary } }) => liveEngineComparison || liveAudienceHorizon ? summary.execution.ok : liveAudienceDelay
+const measured = runs.every(({ receipt: { summary } }) => liveEngineRun || liveAudienceHorizon ? summary.execution.ok : liveAudienceDelay
   ? summary.execution.ok && ["pass", "fail"].includes(summary.comparison.matchedMedia.status)
   : summary.pairedGates?.ok ?? summary.execution.ok);
 process.exitCode = measured ? 0 : 1;

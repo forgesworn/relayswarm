@@ -5,6 +5,132 @@ retains the full scope of the feature review. Implementation, automated tests,
 publication, deployment and physical acceptance are separate requirements.
 An entry remains open until the evidence described below exists.
 
+## Local qualification checkpoint (11 December 2026)
+
+The native Sapflow H.264/AAC packager used less CPU than stock FFmpeg 8.0.1
+in all eight matched 720p and 2160p arms. Every arm passed the publication
+timing bound with matching source AVC and common interior AAC. The local
+Sapflow integration `e57b915` passed its workspace and live smoke suites.
+Its rebuilt release binary matched the benchmark binary byte for byte.
+These tests used Sapflow's single-fragment layout and measured loopback
+packaging on macOS arm64, with overlapping p95 readiness intervals at both
+resolutions. The current Compose launcher uses the separate stock FFmpeg
+ingest path. Its exact HTTPS overlay passed signed media delivery in a
+private Linux guest and retained its certificates after Caddy recreation.
+Public DNS, certificate issuance and deployment remain open.
+[Matched packaging results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
+The local candidate `b70cfa0` carries the streamed Sapflow cache write
+from `80d3031`. In the paired 2160p replay, peak broadcaster ArrayBuffer
+growth fell from 22.50 MB to 11.81–12.46 MB across both packagers, with
+identical published bytes for each fixture. Both packagers passed the
+initial 720p and 2160p loopback playback windows. Sapflow resumed signed
+playback after a forced sender restart at both resolutions, with one
+stall per run. A separate matched 720p RTMP hold had no stalls or drops
+with about seven seconds buffered on either engine. Both engines then
+passed matched 720p30, 1080p30 and 2160p30 sender restarts with zero stalls
+and zero drops. The tests used a ten-second live target at 720p and UHD
+and an eight-second target at 1080p. Sustained browser quality remains open.
+[Integrated cache and playback results](STATUS.md#integrated-sapflow-publication-cache-11-december-2026)
+
+The opt-in file-backed Sapflow `a657089` build passed 720p30 and
+2160p30 against stock FFmpeg in a 16-viewer Linux arm64 loopback screen.
+On macOS arm64, both packagers resumed signed live Chrome playback in
+the same pages after matched sender interruptions at both resolutions.
+All four runs recorded zero stalls and dropped frames. The last old
+and first fresh signed media bodies matched the independent origin
+captures. Sapflow `bdff065` repeated both runs with whole-segment
+waits and file backing. It published the first fresh segment 133 ms
+sooner at 720p and 198 ms sooner at 4K than stock FFmpeg in these pairs.
+All four runs again had zero stalls and dropped frames.
+[File-backed packaging and restart results](STATUS.md#live-file-backed-sapflow-versus-stock-ffmpeg-11-december-2026)
+
+The encrypted 4K Chrome piece trial on `999b4d8` observed about 3%
+lower receiver HTTP body traffic for matching requested sequences with
+both packagers in one clean repeat at the normal donor cap. The peer
+contribution lead varied across runs. The exclusive HTTP range
+experiment failed the Sapflow playback quality gate in both orders.
+[Signed-piece comparison](STATUS.md#encrypted-4k-signed-pieces-and-origin-traffic-11-december-2026)
+
+The paired alternate-audio loopback fixture on `fcd4607` played cleanly
+with both packagers. The default 12-object cache missed the peer-audio
+gate in both arms. With a private 48-object override under the same
+64 MiB byte ceiling, both delivered signed audio and both video
+renditions from peers and completed a 240p-to-360p switch with zero
+stalls. Default-config and wider playback qualification remain open.
+[Alternate-audio comparison](STATUS.md#paired-alternate-audio-playback-and-peer-retention-11-december-2026)
+
+The exact `74e1340` Apple archive passed the maintained Swift protocol
+and range-transfer checks on an iPhone 16 Simulator running iOS 18.3.1.
+Physical iPhone and published package installation remain open.
+[Native package results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
+The exact `b70cfa0` field preflight passed ten peer deadline and discovery
+checks and 25 matched-room cost report checks. The candidate retries stale
+size evidence and can re-arm a spent stale-neighbour replacement. Holder
+wait still uses the receiver's origin latency estimate for the selected
+rendition. The exact fourteen-role field rerun requires the controller
+contract, an authorised room and separate TLS/TCP TURN. Per-viewer evidence
+must cover both decoded quality phases and verified bytes against the paired
+origin run. Offline preflight manifest SHA-256
+`fff1ea6dc3f68e5df1dca625a7e10614ad273c10bce0a7c50a5a5f8f1a622815`.
+
+The paired five-minute RelaySwarm audience tests measured higher and lower
+whole-room origin traffic with three seconds of extra delay in the reversed
+pairs for each packager. The separate stock-origin UHD control reproduced the
+Chrome-reported frame drop counts with either frame scheduling setting. The
+sustained browser quality, physical-device and public-network gates remain
+open. In the earlier five-minute VideoToolbox comparison, Chrome counted
+one drop for the Sapflow audience and zero for stock FFmpeg. Each configuration
+ran once. The newer four-window origin-only VideoToolbox repeat used
+Sapflow's default parts layout. All four scored zero drops and stalls,
+and the first-frame lead reversed with run order. Both Sapflow
+windows retain an original visibility sampling failure. All recorded
+views were foreground. Sustained UHD compositor timing matched within
+the browser's reported metadata. Four short single-fragment windows
+produced zero drops and stalls with complete visibility sampling. Stock
+showed a shorter interval between the first two HD compositor submissions
+in both tests. A six-block 720p VOD replay with the exact Sapflow benchmark
+binary confirmed the gap. Changing only the AAC decode clock in a private
+fixture reduced that interval in all six blocks, with a median paired
+improvement of 26.1 ms. The adjusted and stock arms each led three blocks.
+The clock control changed the relative audio/video timing by 21 ms.
+An HLS playlist start hint preserved media timing and triggered a startup
+seek. It reduced the gap in five of six blocks. Stock led in five blocks.
+The advancing live comparison passed all eight signed origin-only 720p
+and 2160p windows. Sapflow reached both frame submissions sooner after
+Start in both UHD blocks. Stock had the shorter interval between them in
+both blocks. The HD interval lead reversed with run order. The first
+submitted frames differed in media time within the same GOP. Sapflow
+included a source AAC access unit starting 5 ms before the keyframe in
+each initially requested fragment. Stock started with the following
+unit. Both preserved source AAC timing within 0.5 ms after subtracting a
+common video epoch. All live starts sought inside the first buffered
+range, so the VOD seek control adds no demonstrated benefit to these
+live windows.
+An advancing playlist replay used a test-only start hint to compare the
+same two source frames. The shorter submission interval changed hands
+across the clean 720p and 2160p pairs. A hinted Sapflow window recorded
+33 drops, followed by an eight-window clean 720p repeat. The hint remains
+experimental.
+Both packagers switched from 720p to 2160p and back in local Firefox,
+restored the origin loader and advanced after a backward seek. Both
+documents were visible without desktop focus. A foreground Safari 17.6
+diagnostic decoded 240p and 360p for both packagers and verified recovery
+after a seek. Safari reported one dropped frame for Sapflow and zero for
+stock FFmpeg. Its frame timestamp assertion still failed for both arms.
+Hosted browser peer delivery and physical display acceptance remain open.
+[Live delivery and browser results](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
+## Local qualification checkpoint — 10 December 2026
+
+On clean candidate `74e1340`, P05 durable reporting and P07 publisher recovery
+passed on Linux arm64 Chrome loopback with both native Sapflow and stock FFmpeg.
+The paired qualification record covers the exact source, separate HD and UHD
+playback results and package evidence. The full delivery checklist and field
+gates remain open.
+[Paired qualification record](STATUS.md#paired-native-sapflow-and-stock-ffmpeg-qualification-10-december-2026)
+
 ## Source checkpoint — 9 December 2026
 
 This checkpoint covers `main` through `10a0e61` and the revisions linked below.
@@ -39,8 +165,10 @@ The October entries record earlier deployed pilots.
 - **P02 browser recovery.** Draft `0a50b9a` requires fresh playback evidence
   after a fatal Media Source Extensions reset. The recovery and demo client
   suites passed 134 cases. Hosted Chrome passed the recovery suite with stock
-  FFmpeg 8.0.1, including VOD and live media repair. Paired recovery
-  qualification remains open pending the in-house build.
+  FFmpeg 8.0.1, including VOD and live media repair. The 10 December
+  checkpoint records the native Sapflow and stock FFmpeg replay on `27ec3fd`
+  and its exact-candidate repeat on `74e1340`. Repeated concurrent hosted
+  playback remains open.
   [Recovery draft](https://github.com/forgesworn/relayswarm/pull/167) ·
   [Stock playback job](https://github.com/forgesworn/relayswarm/actions/runs/48211657447/job/147989131839)
 - **P04 admission.** Merged fixes preserve shared request capacity after an
@@ -58,6 +186,14 @@ The October entries record earlier deployed pilots.
   Android, Apple and binary verification jobs. Release attachment was skipped
   in this rehearsal.
   [Packaging run](https://github.com/forgesworn/relayswarm/actions/runs/48186118248)
+  The local `999b4d8` candidate then passed copied JavaScript/WASM asset
+  verification, offline installation and native/HTTP consumer checks.
+  [Local package qualification](STATUS.md#local-javascript-and-wasm-package-qualification-11-december-2026)
+  On exact `fcd4607`, local macOS native, Rust, WASM vector and binding
+  checks passed. Focused reruns covered the observed publisher failures
+  and the follow-up loader fixture changes. The complete loader and
+  publisher checks and final hosted CI remain open.
+  [Local candidate checks](STATUS.md#local-candidate-checks-on-macos-11-december-2026)
 - **P10 transport.** On macOS arm64 loopback, the pinned Swift SDK verified
   108,347 object bytes from two Chrome holders with zero Swift origin bytes.
   [Hosted interoperability](STATUS.md#hosted-swift-and-chrome-object-transfer-8-december-2026)
@@ -876,13 +1012,13 @@ requirements for production acceptance.
 |---|---|---|---|
 | P01 | Reliable live-edge peer delivery and adaptive quality | Unmodified live playlists, simultaneous viewers, quality changes and bounded fallback; paired origin baseline | 21 October, `140c256`: nine-job CI, 286-member consumption, guarded deployment and its review pass. Short qualifier R66 GREEN, 16 of 16 gates including `each4BothQualityPeer` (302.823 s, 1,250,000 B/s contributors, relay-only TURN over TLS/TCP). Receivers used 31.5% less origin traffic than matched baselines; total egress across the origin and TURN hosts rose by roughly 85 to 100 MB, and marginal cost is not determined. On deployed `1d54538` (v0.2.1, runtime identical apart from version fields) R68 is RED, 15 of 16 gates: `each4BothQualityPeer` failed (receivers switching to high got no high-quality peer segment; R66 had passed it by one segment). The sustained 7,200 s/churn run (Item 5) is RED and stopped by decision: harness faults in R37 and R38, and no matching qualifier on `1d54538` |
 | P02 | Resolve intermittent MSE playback failure | Reproduction or supported diagnosis, regression and repeated concurrent hosted playback without fatal media errors | Exact later-retained sparse-AAC bytes reproduce the low-only failure; recovery restored video/audio in 403 ms with the original fatal retained; f999 maintained regression, required CI and repeated short concurrent public playback pass without fatal/native errors; original missing bytes do not establish historical causation, and sustained contribution remains separately open |
-| P03 | Wider HLS media support | Signed exact-context tests and actual playback for fMP4, alternate audio, supported encryption, parts/deltas and mixed variants | Current Chrome fixture and exact-source CI evidence pass; physical/browser coverage is recorded separately under P12 |
+| P03 | Wider HLS media support | Signed exact-context tests and actual playback for fMP4, alternate audio, supported encryption, parts/deltas and mixed variants | Loopback Chrome displayed signed peer-delivered encrypted fMP4 at 720p30 and 2160p30 from advancing playlists prepared with both Sapflow and stock FFmpeg. The 2160p30 run used a private 8 MB/s donor allowance. Both arms fell back to HTTP at the demo's highest normal setting. [Live evidence](STATUS.md#encrypted-fmp4-with-both-packagers-11-december-2026) covers presented video, decoded audio and signed ciphertext. Physical/browser coverage is recorded under P12 |
 | P04 | Production admission and adversarial resource defence | Key-bound expiring tickets, revocation, bounded issuance and verification; flood/exhaustion/withholding regressions | Exact3f selects four demo neighbours and address budget900, retaining SDKdefault6/default600/global2048. Historical R54 admission checks pass with0refusals/unknowns and provider peak731/alignedminute; full field capacity remains unqualified |
 | P05 | Durable operational measurements | Private persistence, cumulative-report deduplication, restart recovery, explicit reporting consent and bounded retention | Real-browser acceptance PASS on `3f706a9` and again on `140c256` (natural expiry after 303,923 ms; reporting restored OFF; independent review). Other browser/load requirements remain under P12 |
 | P06 | Persistent upload budgets and their device/account scope | Atomic persistent reservations, failure handling and actual reload/multiple-tab tests; a shared account cap across devices; uploading still requires new consent | Nostr and authenticated host-supplied account API supported; Nostr-only pilot valid, no named website/human wallet required. Public cross-Mac shared-cap API PASS and focused LOW lifecycle PASS (74.412 s/seven gates) cover low verified media/reservations, reload/new key/spend, reconnect OFF/fresh consent and state withdrawal. The 3 MB both-quality shared-cap lifecycle is RED and open on `140c256` (21 October): low verified peer media reached the receiver, three accepted 720p reservations (659,128, 673,604 and 659,692 B) were charged without completing as verified peer media, and the fourth was refused as exhausted at 2,625,232 of 3,000,000 B. Same class as the a416f7e third run; a design limitation under relay throughput (about 255 KB/s best link), one high-quality holder and a 3 MB cap, with the allowance behaving as documented. No re-run on this source. On deployed `1d54538` at a user-chosen 6 MB starting allowance, high-quality verified peer media passed (seven of eight 720p reservations) but the lifecycle stayed RED at natural exhaustion: each page's cap snapshot refused locally before the account could. P06 is stopped by decision. Desktop Firefox 152.0.6 and Safari 26.6.2 explicit-upload and reload-retains-usage checkpoints pass within desktop scope. Complete shared-media/physical acceptance remains open |
-| P07 | Safe broadcaster crash recovery | Concurrent-process exclusion, forced process termination/restart, stable identity, monotonically separate generations and private state | `140c256` actual parent-crash test PASS with independent native review (21 October), following the earlier `5f2ece0` pass. Guardian/host catastrophe still requires operator inspection |
+| P07 | Safe broadcaster crash recovery | Concurrent-process exclusion, forced process termination/restart, stable identity, monotonically separate generations and private state | `140c256` actual parent-crash test PASS with independent native review (21 October), following the earlier `5f2ece0` pass. `75992cf` passed the separate loopback signed sender-restart journey at 720p30 and 2160p30 with file-backed Sapflow and stock FFmpeg. Current deployed parent-crash playback remains open. Guardian/host catastrophe still requires operator inspection |
 | P08 | Delegated signing and stream advertisements | Author-scoped expiring delegation, rejection/revocation tests, complete signed NIP-53 live/ended advertisements and host endpoint policy | Scope/revocation/discovery and exact-source CI evidence pass; caller-owned author trust/revocation freshness and operational advertisement policy remain explicit host responsibilities |
-| P09 | Native application delivery | Installable executable entry point, independent-process native transfer, verified HTTP fallback and clean-consumer package test | Exact `140c256` fresh 286-member consumption/install/import/native/HTTP smoke checks pass. Consumer semver resolutions differ from root lock; standalone ESM is root-lock bound. Final publication and downloaded-release acceptance remain open |
+| P09 | Native application delivery | Installable executable entry point, independent-process native transfer, verified HTTP fallback and clean-consumer package test | Downloaded v0.4.5 and exact upstream `5f9f66a` passed independent native transfer and verified HTTP fallback on macOS arm64 Node 22.19.0. v0.4.5 reproduces a native import crash on Node 22.13.0, while the current source passes verified HTTP fallback there and reports the peer runtime requirement. Final publication and downloaded final-release acceptance remain open |
 | P10 | Protocol compatibility | Maintained wire/commitment specification, conformance fixtures and successful independent-client journeys | Published Kit v0.5.0 and actual independent public-SDK/browser author/delegate/adversarial journeys pass, including exact-source CI; standards acceptance is not claimed and physical integration is recorded under P12 |
 | P11 | Current release and production deployment | All required checks on the final source, immutable release assets/checksums, exact deployed revision, fresh media and rollback/restart verification | Exact `140c256` nine-job CI, 286-member consumption, guarded deployment/HTTPS with independent review, P05 and P07 pass; private state, permanent leases and proxy preserved. v0.2.1 is published from merge commit `1d54538` (nine-job main CI, 287-member consumption, downloaded assets verified) by owner decision while Item 5, P06 and Safari 17.6 are RED; the merge commit is deployed with guarded deployment/HTTPS and independent review (app `ce410033`). Final acceptance remains open |
 | P12 | Real-world acceptance | Physical Android/iPhone, Safari/Firefox, separate networks/hard NAT, hours of load/churn/cost measurements and authorised OBS/external-platform playback | 21 October, `140c256`, macOS arm64 desktop scope (one 1,800 s finite source, three owned Chrome 155 actors per browser, relay-only TURN over TLS/TCP): Firefox 152.0.6 PASS and Safari 26.6.2 PASS (first Safari pass), all six checkpoints each; Safari 17.6 RED (no verified peer download in 45 s, no selected candidate pair, cause not determined, not retried). R66 short qualifier GREEN on `140c256`; R68 RED on deployed `1d54538` (15 of 16, `each4BothQualityPeer`). Sustained 7,200 s/churn/natural-expiry (Item 5) RED, stopped by decision; marginal cost not determined. Physical iPhone (unavailable), physical Android and device Safari/Firefox (need the owner), hard NAT and a separate network (need another network) remain open. Prior Simulator/account/LOW lifecycle/Internet TURN passes retain original scopes |

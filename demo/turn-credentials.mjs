@@ -61,11 +61,12 @@ export function createTurnCredentials({ origin, fetchImpl = globalThis.fetch, no
   }
   function schedule(retry = false) {
     clearTimers(); if (!current || !fresh()) return;
-    expiryTimer = setTimer(() => { if (fresh()) schedule(); }, Math.max(1, left(current)));
-    if (active) {
-      const delay = retry ? Math.min(5000, Math.max(1, left(current) / 2)) : Math.max(1, left(current, current.refreshAfter));
-      refreshTimer = setTimer(() => { void renew(false); }, delay);
-    }
+    const remaining = left(current);
+    expiryTimer = setTimer(() => { if (fresh()) schedule(); }, Math.max(1, remaining));
+    if (!active) return;
+    // Keep the issuer retry rate bounded as the remaining lease shrinks.
+    const delay = retry ? Math.min(5000, Math.max(1000, remaining / 2)) : Math.max(1, left(current, current.refreshAfter));
+    if (!retry || delay < remaining) refreshTimer = setTimer(() => { void renew(false); }, delay);
   }
   async function readResponse(response, signal, projection) {
     const discard = async () => { try { await response.body?.cancel(); } catch { /* Already closed or locked. */ } };

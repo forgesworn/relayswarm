@@ -72,12 +72,12 @@ pub struct PeerSelection {
     observations: HashMap<u64, Observation>,
     turn: u32,
     order: u64,
-    /// Sizes and payload rates of recent completed transfers on any link.
-    recent_completions: VecDeque<(f64, f64)>,
+    /// Size, payload rate and epoch time of recent completions on any link.
+    recent_completions: VecDeque<(f64, f64, u64)>,
     /// Time to first byte from any attempt that received data.
     recent_first_bytes: VecDeque<f64>,
-    /// Payload rate after first byte and the flow's duration.
-    recent_rates: VecDeque<(f64, f64)>,
+    /// Payload rate after first byte, flow duration and epoch time.
+    recent_rates: VecDeque<(f64, f64, u64)>,
     last_observed_at: u64,
 }
 
@@ -92,7 +92,7 @@ impl PeerSelection {
     pub fn order(&self) -> u64 {
         self.order
     }
-    /// When the latest rate evidence arrived, 0 before any.
+    /// When the latest flow or completed request arrived, 0 before any.
     pub fn last_observed_at(&self) -> u64 {
         self.last_observed_at
     }
@@ -108,7 +108,10 @@ impl PeerSelection {
         if bytes >= MIN_RATE_BYTES && flow_ms >= MIN_RATE_FLOW_MS {
             let total = total_flow_ms.unwrap_or(flow_ms);
             let total = if truthy(total) { total } else { 0.0 };
-            push_bounded(&mut self.recent_rates, ((bytes / flow_ms).min(1_000_000.0), flow_ms.max(total)));
+            push_bounded(
+                &mut self.recent_rates,
+                ((bytes / flow_ms).min(1_000_000.0), flow_ms.max(total), now),
+            );
             self.last_observed_at = now;
         }
     }
@@ -121,20 +124,14 @@ impl PeerSelection {
     /// Upper-quartile recent payload rate after first byte (bytes per ms).
     /// Flows of at least three first-byte times decide when there are two.
     pub fn rate(&self) -> Option<f64> {
-        let long: Vec<f64> = match self.first_byte_ms() {
-            Some(first_byte) => self
-                .recent_rates
-                .iter()
-                .filter(|(_, flow)| *flow >= first_byte * 3.0)
-                .map(|(rate, _)| *rate)
-                .collect(),
-            None => Vec::new(),
-        };
-        if long.len() >= 2 {
-            quantile(long.into_iter(), 0.75)
-        } else {
-            quantile(self.recent_rates.iter().map(|(rate, _)| *rate), 0.75)
-        }
+        quantile(self.rate_evidence(self.first_byte_ms()).map(|(rate, _, _)| *rate), 0.75)
+    }
+
+    fn rate_evidence(&self, first_byte: Option<f64>) -> impl Iterator<Item = &(f64, f64, u64)> {
+        let long = first_byte.unwrap_or(0.0) * 3.0;
+        let has_two_long_flows = self.recent_rates.iter().filter(|(_, flow, _)| *flow >= long).nth(1).is_some();
+        let minimum = if has_two_long_flows { long } else { 0.0 };
+        self.recent_rates.iter().filter(move |(_, flow, _)| *flow >= minimum)
     }
 
     /// Projected time for a whole transfer of this size, first byte included.
@@ -152,6 +149,22 @@ impl PeerSelection {
             .reduce(f64::min)
     }
 
+    /// Latest observation that can support a projection for this size.
+    pub fn project_observed_at(&self, size: f64) -> u64 {
+        if !size.is_finite() || size <= 0.0 {
+            return 0;
+        }
+        let rate_at = self
+            .first_byte_ms()
+            .and_then(|first_byte| self.rate_evidence(Some(first_byte)).map(|(_, _, at)| *at).max())
+            .unwrap_or(0);
+        self.recent_completions
+            .iter()
+            .filter(|(bytes, _, _)| *bytes >= size)
+            .map(|(_, _, at)| *at)
+            .fold(rate_at, u64::max)
+    }
+
     /// Time the fastest recent completion at least this large would need for
     /// this size; 0 without one.
     pub fn minimum_ms(&self, size: f64) -> f64 {
@@ -159,7 +172,7 @@ impl PeerSelection {
             return 0.0;
         }
         let mut fastest = 0.0;
-        for (bytes, rate) in &self.recent_completions {
+        for (bytes, rate, _) in &self.recent_completions {
             if *bytes >= size && *rate > fastest {
                 fastest = *rate;
             }
@@ -261,7 +274,7 @@ impl PeerSelection {
                 value.throughput_bytes_per_second,
                 (bytes * 1000.0 / elapsed).min(1_000_000_000.0),
             ));
-            push_bounded(&mut self.recent_completions, (bytes, (bytes / elapsed).min(1_000_000.0)));
+            push_bounded(&mut self.recent_completions, (bytes, (bytes / elapsed).min(1_000_000.0), now));
             self.last_observed_at = now;
         }
         self.observations.insert(link, value);

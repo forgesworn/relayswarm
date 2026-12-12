@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { summarizeLiveAudienceDelay } from "./live-audience-delay-report.mjs";
 import { summarizeLiveAudienceHorizon } from "./live-audience-horizon-report.mjs";
-import { SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
-import { installLiveAudienceHorizon } from "./support/live-audience-horizon-probe.mjs";
+import { PROJECTION_COMPARISON_KIND, PROJECTION_POLICIES, SUSTAINED_LIVE_WINDOW_MS, summarizeLiveEngineComparison } from "./live-engine-comparison-report.mjs";
+import { installLiveAudienceHorizon, liveAudienceHorizonDemandLimit } from "./support/live-audience-horizon-probe.mjs";
+import { projectionCorePins, readProjectionCores } from "./support/live-projection-core.mjs";
 
 const WINDOW_MS = 30_000;
 const visible = { documentState: "visible", videoCssVisible: true, videoIntersection: 1 };
@@ -154,22 +159,30 @@ function sustainedReceipt(repeats = 1) {
     originAudience.originBodyBytes += 4_000_000;
     return relayswarm.trial % 2 ? [origin, relayswarm] : [relayswarm, origin];
   });
-  const first = input.trials[0].publication.publicationEpochMs;
-  for (const [index, row] of input.trials.entries()) {
+  spaceSustainedArms(input.trials);
+  for (const row of input.trials) {
     const peerRoom = row.engine === "relayswarm";
-    const offsetMs = first + index * (SUSTAINED_LIVE_WINDOW_MS + 1000) - row.publication.publicationEpochMs;
-    row.publication.publicationEpochMs += offsetMs;
-    row.cutoffEpochMs += offsetMs;
-    for (const tick of row.publication.timeline) tick.atEpochMs += offsetMs;
     for (const viewer of row.viewers) {
       viewer.visibleThroughout = true;
-      viewer.firstFrameEpochMs += offsetMs;
-      for (const sample of viewer.liveLagSamples) sample.atEpochMs += offsetMs;
       if (!peerRoom) viewer.verifiedPeerBytes = 0;
     }
     row.egress = capReceipt(row, peerRoom);
   }
   return input;
+}
+
+function spaceSustainedArms(trials) {
+  const first = trials[0].publication.publicationEpochMs;
+  for (const [index, row] of trials.entries()) {
+    const offsetMs = first + index * (SUSTAINED_LIVE_WINDOW_MS + 1000) - row.publication.publicationEpochMs;
+    row.publication.publicationEpochMs += offsetMs;
+    row.cutoffEpochMs += offsetMs;
+    for (const tick of row.publication.timeline) tick.atEpochMs += offsetMs;
+    for (const viewer of row.viewers) {
+      viewer.firstFrameEpochMs += offsetMs;
+      for (const sample of viewer.liveLagSamples) sample.atEpochMs += offsetMs;
+    }
+  }
 }
 
 test("sustained engine comparison requires the complete capped pair and scores playback and savings separately", () => {
@@ -194,6 +207,31 @@ test("sustained engine comparison requires the complete capped pair and scores p
   input.trials.pop();
   input.plan.observationMs = WINDOW_MS;
   assert.equal(score().sustainedOutcome, "incomplete");
+});
+
+test("sustained engine comparison distinguishes invalid matched media from a different publication phase", () => {
+  const input = sustainedReceipt();
+  const [origin, relayswarm] = input.trials;
+  const score = () => summarizeLiveEngineComparison(input);
+  const audienceObject = input.media.objects[1];
+  const sequence = audienceObject[1];
+  audienceObject[1] = origin.publication.timeline.at(-1).lastSequence + 1;
+  const incomplete = score();
+  assert.equal(incomplete.execution.ok, false);
+  assert.equal(incomplete.sustainedOutcome, "incomplete");
+  assert.deepEqual(incomplete.comparisons[0].controls.relayswarm.matchedOriginBodies.viewers.find(viewer => viewer.role === "audience"),
+    { role: "audience", status: "incomplete", reason: "outside-publication-window" });
+
+  audienceObject[1] = sequence;
+  for (const tick of relayswarm.publication.timeline) {
+    tick.firstSequence++;
+    tick.lastSequence++;
+  }
+  const different = score();
+  assert.equal(different.execution.ok, true);
+  assert.equal(different.sustainedOutcome, "fail");
+  assert.equal(different.comparisons[0].controls.relayswarm.comparablePublication, false);
+  assert.equal(different.comparisons[0].controls.relayswarm.matchedOriginBodies.publicationCohorts, null);
 });
 
 test("two sustained repeats require four serial arms in reversed order on one Chrome build", () => {
@@ -226,13 +264,219 @@ test("two sustained repeats require four serial arms in reversed order on one Ch
   assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
 });
 
-function horizonReceipt() {
-  const input = receiptWithMatchedMedia(2);
+function projectionReceipt() {
+  const input = sustainedReceipt(2);
+  input.kind = PROJECTION_COMPARISON_KIND;
+  input.source = { commit: "b".repeat(40), dirty: false };
+  delete input.plan.engines;
+  input.plan.projectionPolicies = PROJECTION_POLICIES;
+  input.plan.coreBuilds = {
+    legacy: { commit: "a".repeat(40), sha256: "a".repeat(64) },
+    "size-scoped": { commit: input.source.commit, sha256: "b".repeat(64) },
+  };
+  for (const row of input.trials) {
+    const legacy = row.engine === "origin";
+    row.projectionPolicy = legacy ? "legacy" : "size-scoped";
+    row.engine = "relayswarm";
+    row.egress = capReceipt(row, true);
+    if (legacy) {
+      const audienceHttp = row.roomHttp.viewers.find(viewer => viewer.role === "audience");
+      audienceHttp.matchedMedia.http[0][1] -= 2_000_000;
+      audienceHttp.originBodyBytes -= 2_000_000;
+      row.viewers.find(viewer => viewer.role === "audience").verifiedPeerBytes = 6_000_000;
+    }
+    for (const viewer of row.viewers) {
+      Object.assign(viewer, { mode: "peer-first", serving: viewer.role === "donor", uploadLimit: 1_250_000,
+        warmAheadEnabled: false, steadyPeerWindow: false, core: "ready" });
+      viewer.projectionCore = { selection: "wasm", fallbacks: 0, sha256: input.plan.coreBuilds[row.projectionPolicy].sha256 };
+      viewer.peerTimeline = { eligibility: { dropped: 4, sizeScopedProjectionRelaxed: legacy ? 0 : 2,
+        counters: { "projected-late": 3 }, records: [
+        { reason: "projected-late", matchingHave: false, projection: { stage: "entry" } },
+        { reason: "projected-late", matchingHave: true, projection: { stage: "entry" } },
+      ] } };
+    }
+  }
+  return input;
+}
+
+test("projection preflight rejects a stale Core baseline and changed candidate bytes", async t => {
+  const repo = mkdtempSync(join(tmpdir(), "relayswarm-projection-pins-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  const write = (path, value) => {
+    const file = join(repo, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, value);
+  };
+  const commit = message => {
+    git("add", ".");
+    git("-c", "user.name=Projection fixture", "-c", "user.email=projection@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  const wasmPath = "src/browser/relayswarm-core.wasm";
+  const link = "core/relayswarm-proto/src/link.rs";
+  const legacy = Buffer.from("0061736d01000000", "hex");
+  const name = Buffer.from("rs_sel_project_observed_at");
+  // One exported function with an empty body. Both modules are valid WASM.
+  const sized = Buffer.concat([legacy, Buffer.from([1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0,
+    7, name.length + 4, 1, name.length]), name, Buffer.from([0, 0, 10, 4, 1, 2, 0, 0x0b])]);
+  write(wasmPath, legacy);
+  write(link, "old link");
+  const stale = commit("Legacy before link fix");
+  write(link, "fixed link");
+  const baseline = commit("Same link policy as trial");
+  write("core/relayswarm-proto/src/selection.rs", "size-scoped selection");
+  write("core/relayswarm-wasm/src/lib.rs", "freshness export");
+  write(wasmPath, sized);
+  const source = { commit: commit("Size-scoped candidate"), dirty: false };
+
+  const cores = await readProjectionCores(repo, source, baseline);
+  const pins = projectionCorePins(cores);
+  assert.deepEqual(cores.legacy.bytes, legacy);
+  assert.deepEqual(cores["size-scoped"].bytes, sized);
+  assert.deepEqual([pins.legacy.commit, pins["size-scoped"].commit], [baseline, source.commit]);
+  assert.notEqual(pins.legacy.sha256, pins["size-scoped"].sha256);
+  await assert.rejects(readProjectionCores(repo, source, stale), /differ only by the size-scoped selection sources/u);
+  write(wasmPath, legacy);
+  await assert.rejects(readProjectionCores(repo, source, baseline), /WASM must match the tracked bytes/u);
+});
+
+test("projection comparison requires the two pinned WASM builds to drive selection", () => {
+  const input = projectionReceipt();
+  const score = () => summarizeLiveEngineComparison(input);
+  const passing = score();
+  assert.deepEqual(passing.execution, { ok: true, expectedArms: 4, completeArms: 4, issues: [] });
+  assert.equal(passing.sustainedOutcome, "pass");
+  assert.equal(passing.uploadLimitsEquivalent, true);
+  assert.equal(passing.comparisons[0].controls["size-scoped"].matchedOriginBodies.matchedDeltaBytes, -2_000_000);
+  assert.deepEqual(passing.comparisons[0].projectionEvidence.legacy,
+    { projectedLate: 3, evictedDecisions: 4, sizeScopedProjectionRelaxed: 0, retainedNoHaveEntryDeclines: 1 });
+  assert.deepEqual(passing.comparisons[0].projectionGates, {
+    sizeScopedDecisionObserved: true, audienceMatchedOriginReduced: true, audienceVerifiedPeerBytesIncreased: true,
+  });
+  const candidate = input.trials[1].viewers[1];
+  const legacy = input.trials[0].viewers[1];
+  const eligibility = candidate.peerTimeline.eligibility;
+  delete eligibility.sizeScopedProjectionRelaxed;
+  assert.equal(score().sustainedOutcome, "incomplete");
+  eligibility.sizeScopedProjectionRelaxed = 0;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().sustainedOutcome, "fail");
+  assert.equal(score().comparisons[0].projectionGates.sizeScopedDecisionObserved, false);
+  eligibility.sizeScopedProjectionRelaxed = 2;
+  legacy.peerTimeline.eligibility.sizeScopedProjectionRelaxed = 1;
+  assert.equal(score().sustainedOutcome, "incomplete");
+  legacy.peerTimeline.eligibility.sizeScopedProjectionRelaxed = 0;
+  const originalPeerBytes = candidate.verifiedPeerBytes;
+  candidate.verifiedPeerBytes = legacy.verifiedPeerBytes;
+  assert.equal(score().sustainedOutcome, "fail");
+  assert.equal(score().comparisons[0].projectionGates.audienceVerifiedPeerBytesIncreased, false);
+  candidate.verifiedPeerBytes = originalPeerBytes;
+  const [audienceHttp, donorHttp] = ["audience", "donor"].map(role =>
+    input.trials[1].roomHttp.viewers.find(viewer => viewer.role === role));
+  audienceHttp.matchedMedia.http[0][1] += 2_000_000;
+  audienceHttp.originBodyBytes += 2_000_000;
+  donorHttp.matchedMedia.http[0][1] -= 2_000_000;
+  donorHttp.originBodyBytes -= 2_000_000;
+  const donorSavingsOnly = score();
+  assert.equal(donorSavingsOnly.execution.ok, true);
+  assert.equal(donorSavingsOnly.comparisons[0].controls["size-scoped"].matchedOriginBodies.matchedDeltaBytes, -2_000_000);
+  assert.equal(donorSavingsOnly.comparisons[0].projectionGates.audienceMatchedOriginReduced, false);
+  assert.equal(donorSavingsOnly.sustainedOutcome, "fail");
+  audienceHttp.matchedMedia.http[0][1] -= 2_000_000;
+  audienceHttp.originBodyBytes -= 2_000_000;
+  donorHttp.matchedMedia.http[0][1] += 2_000_000;
+  donorHttp.originBodyBytes += 2_000_000;
+  const core = { ...candidate.projectionCore };
+  for (const wrong of [{ sha256: input.plan.coreBuilds.legacy.sha256 }, { selection: "js" }, { fallbacks: 1 }]) {
+    candidate.projectionCore = { ...core, ...wrong };
+    assert.match(score().execution.issues.join("\n"), /expected stock playback settings and verified WASM selection/u);
+    assert.equal(score().sustainedOutcome, "incomplete");
+  }
+  candidate.projectionCore = core;
+  const donor = input.trials[1].viewers[0];
+  donor.uploadLimit = 2_000_000;
+  assert.equal(score().execution.ok, false);
+  assert.equal(score().uploadLimitsEquivalent, false);
+  donor.uploadLimit = 1_250_000;
+  candidate.droppedFrames++;
+  assert.equal(score().execution.ok, true);
+  assert.equal(score().sustainedOutcome, "fail");
+});
+
+test("sustained publication cohorts distinguish opening-only and later savings on the same accepted media", () => {
+  const input = projectionReceipt();
+  const bytes = 6_000_000;
+  // Sequence 7 is primed. The later UHD objects are nominally available at
+  // exactly 60 and 120 seconds, even though their publication timers run late.
+  const firstLaterId = input.media.objects.push([1, 37, bytes]) - 1;
+  const secondLaterId = input.media.objects.push([1, 67, bytes]) - 1;
+  const otherRendition = input.media.objects.push([0, 37, bytes]) - 1;
+  for (const row of input.trials) {
+    for (const viewer of row.roomHttp.viewers) {
+      const media = viewer.matchedMedia;
+      const ids = [...(viewer.role === "audience" && row.projectionPolicy === "size-scoped" ? [otherRendition] : []),
+        firstLaterId, secondLaterId];
+      for (const id of ids) {
+        media.accepted.push([id, bytes]);
+        media.http.push([id, bytes, 1]);
+        viewer.originBodyBytes += bytes;
+        viewer.originRequests++;
+      }
+      if (ids.includes(otherRendition)) {
+        media.http[1][1] -= bytes;
+        viewer.originBodyBytes -= bytes;
+      }
+      media.acceptedBefore = media.acceptedAfter = media.accepted.length;
+    }
+  }
+
+  const score = () => summarizeLiveEngineComparison(input);
+  const cohorts = result => result.comparisons[0].controls["size-scoped"].matchedOriginBodies.publicationCohorts;
+  const roleDeltas = (result, role) => cohorts(result).viewers.find(viewer => viewer.role === role).cohorts
+    .map(row => [row.startMs, row.commonObjects, row.deltaBytes]);
+  const opening = score();
+  // Keep aggregate and matched totals equal while moving savings to later media.
+  for (const row of input.trials.filter(row => row.projectionPolicy === "size-scoped")) {
+    const { http } = row.roomHttp.viewers.find(viewer => viewer.role === "audience").matchedMedia;
+    http[0][1] += 1_000_000;
+    http.find(([id]) => id === firstLaterId)[1] -= 750_000;
+    http.find(([id]) => id === secondLaterId)[1] -= 250_000;
+  }
+  const distributed = score();
+  assert.equal(opening.sustainedOutcome, "pass");
+  assert.equal(distributed.sustainedOutcome, opening.sustainedOutcome);
+  assert.equal(cohorts(distributed).timeBasis, "nominal-publication");
+  assert.deepEqual(roleDeltas(opening, "audience"), [[0, 1, -2_000_000], [60_000, 1, 0], [120_000, 1, 0], [180_000, 0, 0], [240_000, 0, 0]]);
+  assert.deepEqual(roleDeltas(distributed, "audience"),
+    [[0, 1, -1_000_000], [60_000, 1, -750_000], [120_000, 1, -250_000], [180_000, 0, 0], [240_000, 0, 0]]);
+  assert.deepEqual(roleDeltas(distributed, "donor"), [[0, 1, 0], [60_000, 1, 0], [120_000, 1, 0], [180_000, 0, 0], [240_000, 0, 0]]);
+  // A common ID outside the witnessed playlist cannot be assigned a cohort.
+  input.media.objects[secondLaterId][1] = 159;
+  const unwitnessed = score();
+  assert.equal(unwitnessed.execution.ok, false);
+  assert.equal(unwitnessed.sustainedOutcome, "incomplete");
+  assert.deepEqual(unwitnessed.comparisons[0].controls["size-scoped"].matchedOriginBodies.viewers, ["donor", "audience"]
+    .map(role => ({ role, status: "incomplete", reason: "outside-publication-window" })));
+});
+
+function horizonReceipt(sustained = false) {
+  const input = receiptWithMatchedMedia(2, sustained ? SUSTAINED_LIVE_WINDOW_MS : WINDOW_MS);
   input.plan.profile = "equal-peer-egress";
-  input.trials = input.trials.filter(row => row.delaySeconds === 3).flatMap(stock => [stock, structuredClone(stock)]);
-  for (const [index, row] of input.trials.entries()) {
-    const treatment = (index % 2) === 1;
-    row.horizon = treatment ? "audience-6s" : "stock";
+  input.trials = input.trials.filter(row => row.delaySeconds === 3).flatMap(stock => {
+    const capped = { ...structuredClone(stock), horizon: "audience-6s" };
+    stock.horizon = "stock";
+    return sustained && stock.trial === 2 ? [capped, stock] : [stock, capped];
+  });
+  if (sustained) {
+    input.plan.sustained = true;
+    spaceSustainedArms(input.trials);
+  }
+  for (const row of input.trials) {
+    const treatment = row.horizon === "audience-6s";
     row.engine = "relayswarm";
     row.egress = capReceipt(row, true);
     for (const viewer of row.viewers) {
@@ -243,6 +487,7 @@ function horizonReceipt() {
       Object.assign(viewer, { mode: "peer-first", serving: !audience, uploadLimit: 1_250_000, warmAheadEnabled: false,
         core: "ready", steadyPeerWindow: false, visibleThroughout: true,
         acquisitionHorizon: { initial: { ...config }, terminal: { ...config }, mounts: 1, dropped: 0,
+          ...(sustained && { priorPeerFirstSessions: 0 }),
           loads: [{ atEpochMs: row.cutoffEpochMs - 1000, sequence: 5, level: 1, discontinuity: 0,
             playing: true, fragmentStart: 12, currentTime: cap ? 8 : 4 }] },
         peerTimeline: { eligibility: { dropped: 0, records: [{ reason, matchingHave: true }],
@@ -339,11 +584,75 @@ test("audience horizon treats capped-arm divergence and missing evidence separat
   assert.equal(score().comparison.status, "incomplete");
 });
 
+test("sustained audience horizon verifies reversed serial arms, one Chrome and retained demand", () => {
+  const input = horizonReceipt(true);
+  const score = () => summarizeLiveAudienceHorizon(input);
+  const [, , secondCapped, secondStock] = input.trials;
+  const [, audience] = secondCapped.viewers;
+  const probe = audience.acquisitionHorizon;
+  const [load] = probe.loads;
+  probe.loads = Array.from({ length: 120 }, (_, index) =>
+    ({ ...load, sequence: load.sequence + index, atEpochMs: load.atEpochMs - (119 - index) * 2000 }));
+  assert.deepEqual(score().execution, { ok: true, issues: [], expectedArms: 4, completeArms: 4 });
+  assert.equal(score().comparison.status, "pass");
+  const { publicationCohorts } = score().comparison.pairs[0].matched;
+  assert.equal(publicationCohorts.timeBasis, "nominal-publication");
+  assert.equal(publicationCohorts.viewers.find(viewer => viewer.role === "audience").cohorts[0].deltaBytes, -1_000_000);
+  const audienceObject = input.media.objects[1];
+  const sequence = audienceObject[1];
+  audienceObject[1] = input.trials[0].publication.timeline.at(-1).lastSequence + 1;
+  const incomplete = score();
+  assert.equal(incomplete.comparison.status, "incomplete");
+  assert.deepEqual(incomplete.comparison.pairs[0].matched.viewers.find(viewer => viewer.role === "audience"),
+    { role: "audience", status: "incomplete", reason: "outside-publication-window" });
+  audienceObject[1] = sequence;
+  probe.dropped = 1;
+  assert.equal(score().execution.ok, false);
+  probe.dropped = 0;
+  probe.priorPeerFirstSessions = 1;
+  assert.equal(score().execution.ok, false);
+  probe.priorPeerFirstSessions = 0;
+
+  for (const row of [secondCapped, secondStock]) row.egress.browserVersions = { donor: "159.0", audience: "159.0" };
+  assert.match(score().execution.issues.join("\n"), /different Chrome builds/u);
+  for (const row of [secondCapped, secondStock]) row.egress.browserVersions = { donor: "158.0", audience: "158.0" };
+  input.trials.splice(2, 2, secondStock, secondCapped);
+  assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+  input.trials.splice(2, 2, secondCapped, secondStock);
+  input.trials[1].cutoffEpochMs = secondCapped.publication.publicationEpochMs + 1;
+  assert.match(score().execution.issues.join("\n"), /serial arms in reversed order/u);
+});
+
+test("audience horizon uses cumulative HAVE evidence when eligibility rows were evicted", () => {
+  const input = horizonReceipt(true);
+  const score = () => summarizeLiveAudienceHorizon(input);
+  const eligibility = input.trials[1].viewers[1].peerTimeline.eligibility;
+  const atEntry = { reason: "projected-late", matchingHave: true, projection: { stage: "entry" } };
+  const atCommitment = { ...atEntry, projection: { stage: "commitment" } };
+  Object.assign(eligibility, {
+    records: [atEntry, atCommitment, ...Array.from({ length: 62 }, () => ({ reason: "have-after-wait", matchingHave: true }))],
+    dropped: 65, counters: { "have-at-entry": 5, "have-after-wait": 120, "projected-late": 4 },
+    projectedLateWithHaveAtEntry: 2,
+  });
+  assert.equal(score().comparison.status, "pass");
+  assert.deepEqual(score().comparison.pairs[0].audience6s.acquisition.audience.have,
+    { decisionRows: 129, haveAtEntry: 5, haveAfterWait: 120, projectedLateWithHaveAtEntry: 2 });
+  assert.equal(score().comparison.pairs[0].entryHaveDecisions.delta, 7);
+  for (const invalid of [undefined, 0, 4]) {
+    eligibility.projectedLateWithHaveAtEntry = invalid;
+    assert.equal(score().comparison.status, "incomplete");
+  }
+  eligibility.projectedLateWithHaveAtEntry = 2;
+  eligibility.counters["have-after-wait"]--;
+  assert.equal(score().comparison.status, "incomplete");
+});
+
 test("audience horizon probe changes only the treatment buffer and omits post-cutoff demand", () => {
   for (const capAudience of [false, true]) {
     let now = 10, loading;
     const window = { playbackQualificationBounds: { publicationEpochMs: 1000, cutoffEpochMs: 1100 } };
-    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience },
+    const demandLimit = liveAudienceHorizonDemandLimit(WINDOW_MS);
+    runInNewContext(`(${installLiveAudienceHorizon.toString()})(config)`, { window, config: { capAudience, demandLimit },
       performance: { timeOrigin: 1000, now: () => now } });
     const hls = { config: { maxBufferLength: 20, maxMaxBufferLength: 30, liveSyncDuration: 11, unrelated: 7 },
       autoLevelEnabled: true, on: (_event, record) => { loading = record; } };

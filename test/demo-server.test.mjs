@@ -2,17 +2,21 @@ import { Agent, get as httpGet, request as httpRequest } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm, realpath, chmod } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rename, rm, realpath, chmod } from "node:fs/promises";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import WebSocket from "ws";
 import { build } from "esbuild";
+import { hlsInitOwnership } from "../demo/hls-init-ownership.mjs";
 import Hls from "hls.js";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { PublisherError } from "../src/hls-publisher.mjs";
-import { verifyPublisherAdvertisement } from "../src/publisher-advertisement.mjs";
+import { createPublisherAdvertisement, verifyPublisherAdvertisement } from "../src/publisher-advertisement.mjs";
+import { loadPublisherState } from "../src/publisher-state.mjs";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { discoverTrustedStreams, resolveTrustedStream } from "../src/browser/stream-discovery.mjs";
 import { startDemoServer, acceptedCoding, etagMatches } from "../demo/server.mjs";
@@ -62,6 +66,90 @@ test("demo serves exact HTTP ranges and matching signed commitments without expo
   const core = await fetch(`${demo.base}/relayswarm-core.wasm`);
   assert.equal(core.headers.get("content-type"), "application/wasm");
   assert.ok(WebAssembly.validate(new Uint8Array(await core.arrayBuffer())));
+});
+
+test("demo serves an unchanged retired live segment without signing it", { timeout: 10000 }, async (t) => {
+  const monotonicNow = performance.now.bind(performance);
+  let elapsedMs = 0;
+  t.mock.method(performance, "now", () => monotonicNow() + elapsedMs);
+  const names = ["old.m4s", "expires.m4s", "next.m4s", "later.m4s", "last.m4s"];
+  const playlist = (sequence, ...lines) => ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES",
+    "#EXT-X-TARGETDURATION:2", `#EXT-X-MEDIA-SEQUENCE:${sequence}`, ...lines, ""].join("\n");
+  const first = ['#EXT-X-MAP:URI="old-init.mp4"', ...names.slice(0, 2).flatMap(name => ["#EXTINF:2,", name])];
+  const onward = ['#EXT-X-MAP:URI="init.mp4"', ...names.slice(2).flatMap(name => ["#EXTINF:2,", name])];
+  const initial = playlist(20, ...first, "#EXT-X-DISCONTINUITY", ...onward);
+  const shorter = playlist(21, first[0], ...first.slice(3), "#EXT-X-DISCONTINUITY", ...onward);
+  const rotated = playlist(22, "#EXT-X-DISCONTINUITY-SEQUENCE:1", ...onward);
+  let directory;
+  const demo = await start(t, {}, async options => {
+    directory = options.mediaDir;
+    await writeFile(join(directory, "index.m3u8"), initial);
+    for (const name of names) await writeFile(join(directory, name), "abcdefgh");
+    for (const name of ["old-init.mp4", "init.mp4"]) await writeFile(join(directory, name), "ijklmnop");
+    return startDemoServer(options);
+  });
+  const request = (path, options) => fetch(`${demo.base}${path}`, options);
+  async function expectPlaylist(text) {
+    const response = await request("/media/index.m3u8");
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), text);
+  }
+  const oldSegment = "/media/old.m4s", oldInit = "/media/old-init.mp4", headers = { range: "bytes=2-5" };
+  const commitment = `/commitment?${new URLSearchParams({ path: oldSegment, level: "0", sequence: "20", cc: "0" })}`;
+  await expectPlaylist(initial);
+  const listed = await request(commitment);
+  assert.equal(listed.status, 200);
+  assert.equal(JSON.parse((await listed.json()).content).size, 8);
+
+  for (const updated of [shorter, rotated]) {
+    const pending = join(directory, "index.next");
+    await writeFile(pending, updated);
+    await rename(pending, join(directory, "index.m3u8"));
+    await expectPlaylist(updated);
+  }
+  async function expectRetiredRange(path, bytes = "cdef") {
+    const response = await request(path, { headers });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("content-range"), "bytes 2-5/8");
+    assert.equal(await response.text(), bytes);
+  }
+  await expectRetiredRange(oldSegment);
+  await expectRetiredRange(oldInit, "klmn");
+  assert.equal((await request(commitment)).status, 404);
+  assert.equal((await request("/media/shared.ts")).status, 404);
+
+  // The HTTP route must stream the authorised file handle itself.
+  const openRetiredMedia = demo.publisher.openRetiredMedia.bind(demo.publisher);
+  let openedHandle, streamedHandle, closed;
+  const observeOpen = t.mock.method(demo.publisher, "openRetiredMedia", async path => {
+    openedHandle = await openRetiredMedia(path);
+    assert.ok(openedHandle);
+    closed = once(openedHandle, "close");
+    const stream = openedHandle.createReadStream;
+    openedHandle.createReadStream = function (options) {
+      streamedHandle = this;
+      return stream.call(this, options);
+    };
+    return openedHandle;
+  });
+  await expectRetiredRange(oldSegment);
+  assert.ok(openedHandle);
+  assert.equal(streamedHandle, openedHandle);
+  await closed;
+  observeOpen.mock.restore();
+
+  const replacement = join(directory, "old.next");
+  await writeFile(replacement, "12345678");
+  await rename(replacement, join(directory, "old.m4s"));
+  assert.equal((await request(oldSegment, { headers })).status, 404);
+
+  const expiring = "/media/expires.m4s";
+  elapsedMs = 10_500; // Exceeds the final listing's 8 s plus one segment.
+  await expectRetiredRange(expiring);
+  elapsedMs = 12_000; // The longest observed playlist (10 s) plus one segment (2 s).
+  assert.equal((await request(expiring, { headers })).status, 404);
+  assert.equal((await request(oldInit, { headers })).status, 404);
+  assert.equal(await readFile(join(directory, "expires.m4s"), "utf8"), "abcdefgh");
 });
 
 test("demo refuses insecure remote bindings and invalid external configuration", async () => {
@@ -231,6 +319,282 @@ test("the bounded relay delivers the linked live and ended advertisements before
   assert.deepEqual(await discoverTrustedStreams({ ...policy, query: async () => delivered }), []);
 });
 
+test("a supervised broadcast withdraws stale discovery while serving retained media", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let fresh = true;
+  const demo = await start(t, { hasFreshPublication: () => fresh });
+  const session = await fetch(`${demo.base}/session.json`).then((response) => response.json());
+  const event = () => fetch(`${demo.base}${session.streamAdvertisementEndpoint}`).then((response) => response.json());
+  const policy = { trustedAuthors: [session.streamEvent.pubkey], allowedMediaOrigins: [demo.base], swarmId: session.swarmId,
+    relays: session.relays, streamAuthorisations: [session.streamEvent], allowLoopback: true };
+  const tag = (update, name) => update.tags.find(([key]) => key === name)?.[1];
+  const initial = await event();
+  assert.ok(resolveTrustedStream(initial, policy));
+  t.mock.timers.tick(1000);
+  assert.equal((await event()).id, initial.id);
+
+  fresh = false;
+  t.mock.timers.tick(1000);
+  const ended = await event();
+  assert.equal(tag(ended, "status"), "ended");
+  assert.ok(ended.created_at > initial.created_at);
+  assert.equal(tag(ended, "d"), tag(initial, "d"));
+  assert.equal(tag(ended, "relayswarm-authorisation"), session.streamEvent.id);
+  assert.deepEqual(await discoverTrustedStreams({ ...policy, query: () => [initial, ended] }), []);
+  const retained = await fetch(`${demo.base}/media/shared.ts`);
+  assert.equal(retained.status, 200);
+  assert.equal(await retained.text(), "abcdefgh");
+
+  const socket = new WebSocket(session.relays[0], { origin: demo.base });
+  t.after(() => socket.terminate());
+  await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+  const updates = await new Promise((resolve, reject) => {
+    const events = [];
+    socket.on("message", (raw) => {
+      const [command, , update] = JSON.parse(raw);
+      if (command === "EVENT") events.push(update.id);
+      if (command === "EOSE") resolve(events);
+    });
+    socket.once("error", reject);
+    socket.send(JSON.stringify(["REQ", "discovery", { kinds: [30311], authors: [session.streamEvent.pubkey] }]));
+  });
+  assert.ok(updates.includes(ended.id));
+  assert.ok(!updates.includes(initial.id));
+
+  fresh = true;
+  t.mock.timers.tick(1000);
+  const resumed = await event();
+  assert.ok(resumed.created_at > ended.created_at);
+  assert.equal(tag(resumed, "d"), tag(ended, "d"));
+  assert.equal(resolveTrustedStream(resumed, policy)?.liveEvent.id, resumed.id);
+  assert.deepEqual((await discoverTrustedStreams({ ...policy, query: () => [initial, ended, resumed] })).map(({ liveEvent }) => liveEvent.id), [resumed.id]);
+});
+
+function fixtureAdvertisementRelays(t) {
+  const opens = new Map();
+  const nextOpen = (url) => new Promise((resolve) => { opens.set(url, resolve); });
+  class FixtureRelaySocket extends EventTarget {
+    frames = [];
+    constructor(url) {
+      super();
+      this.url = String(url);
+      queueMicrotask(() => { this.dispatchEvent(new Event("open")); opens.get(this.url)(this); });
+    }
+    send(body) {
+      const frame = JSON.parse(body);
+      this.frames.push(frame);
+      this.dispatchEvent(new CustomEvent("frame", { detail: frame }));
+    }
+    close() { this.dispatchEvent(new Event("close")); }
+  }
+  t.mock.method(globalThis, "WebSocket", function (url) { return new FixtureRelaySocket(url); });
+  const relays = ["wss://localhost/fixture", "wss://localhost/observer"];
+  const ids = (socket) => socket.frames.map(([, update]) => update.id);
+  return { nextOpen, relays, ids };
+}
+
+test("a reconnecting relay receives the current ended advertisement without waiting for renewal", { timeout: 7000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { relays, nextOpen, ids } = fixtureAdvertisementRelays(t);
+  let fresh = true;
+  const original = relays.map(nextOpen);
+  const demo = await start(t, { relays, hasFreshPublication: () => fresh });
+  const [first, observer] = await Promise.all(original);
+  const initial = demo.advertisement();
+  const authorisation = demo.publisher.streamEvent.id;
+  assert.deepEqual(ids(first), [authorisation, initial.id]);
+  assert.deepEqual(ids(observer), [authorisation, initial.id]);
+
+  const retry = nextOpen(relays[0]);
+  first.close();
+  fresh = false;
+  assert.equal(demo.advertisement().id, initial.id, "the freshness poll has not run");
+  const reopened = await retry;
+  const ended = demo.advertisement();
+  assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+  const tag = (event, name) => event.tags.find(([key]) => key === name)?.[1];
+  assert.equal(tag(ended, "status"), "ended");
+  const { streamEvent, swarmId, manifestPath } = demo.publisher;
+  assert.ok(verifyPublisherAdvertisement(reopened.frames[1][1], { streamEvent, swarmId,
+    manifestUrl: new URL(manifestPath, demo.base).href, relays, allowLoopback: true }));
+  assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+  assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+});
+
+async function durableAdvertisementFixture(t) {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-advertisement-"));
+  const options = { persistPublisherAdvertisement: true, publisherState: join(directory, "publisher.json"), operatorState: join(directory, "operator.json") };
+  let close;
+  t.after(async () => {
+    try { await close?.(); } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  return {
+    sidecar: join(directory, "publisher-advertisement.json"),
+    options,
+    async open(overrides) {
+      const demo = await start(t, { ...options, ...overrides });
+      close = demo.close;
+      return demo;
+    },
+  };
+}
+
+test("a durable broadcaster supersedes the previous live advertisement on a same-second held restart", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+  const { sidecar, options, open } = await durableAdvertisementFixture(t);
+  const previousAt = Date.now();
+  t.mock.method(Date, "now", () => previousAt);
+  const state = await loadPublisherState(options.publisherState, { manifest: "index.m3u8" });
+  const previousOrigin = "https://example.invalid";
+  const relays = ["wss://relay.example.invalid"];
+  const sign = (previousEvent) => createPublisherAdvertisement({ ...state, manifestUrl: `${previousOrigin}/media/index.m3u8`, relays, previousEvent });
+  const live = sign(sign());
+  await writeFile(sidecar, JSON.stringify({ v: 1, event: live }), { mode: 0o600 });
+  // The previous public endpoint need not be identical to the restarted one.
+  t.mock.method(globalThis, "WebSocket", function () {
+    return Object.assign(new EventTarget(), { close() {} });
+  });
+  const demo = await open({ relays, hasFreshPublication: () => false });
+  const ended = await fetch(`${demo.base}/stream.json`).then((response) => response.json());
+  assert.equal(ended.created_at, live.created_at + 1);
+  assert.equal(verifyPublisherAdvertisement(ended, { streamEvent: state.streamEvent, swarmId: state.swarmId, manifestUrl: `${demo.base}/media/index.m3u8`, relays, allowLoopback: true })?.id, ended.id);
+  const policy = { trustedAuthors: [state.streamEvent.pubkey], allowedMediaOrigins: [previousOrigin, demo.base], swarmId: state.swarmId,
+    relays, streamAuthorisations: [state.streamEvent], allowLoopback: true };
+  assert.deepEqual((await discoverTrustedStreams({ ...policy, query: () => [live] })).map(({ liveEvent }) => liveEvent.id), [live.id]);
+  assert.deepEqual(await discoverTrustedStreams({ ...policy, query: () => [live, ended] }), []);
+  assert.deepEqual(JSON.parse(await readFile(sidecar, "utf8")), { v: 1, event: ended });
+  const range = await fetch(`${demo.base}/media/shared.ts`, { headers: { range: "bytes=4-7" } });
+  assert.equal(range.status, 206);
+  assert.equal(await range.text(), "efgh");
+});
+
+test("a durable broadcaster waits for the sidecar before exposing or replaying a new advertisement", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { sidecar, open } = await durableAdvertisementFixture(t);
+  const { relays, nextOpen, ids } = fixtureAdvertisementRelays(t);
+  let fresh = true;
+  const original = relays.map(nextOpen);
+  const demo = await open({ relays, hasFreshPublication: () => fresh });
+  const [first, observer] = await Promise.all(original);
+  const initial = demo.advertisement(), authorisation = demo.publisher.streamEvent.id;
+  const { promise: entered, resolve: startWrite } = Promise.withResolvers();
+  const { promise: blocked, resolve: releaseWrite } = Promise.withResolvers();
+  const originalRename = rename;
+  const renameMock = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (to === sidecar) { startWrite(); await blocked; }
+    return originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const retry = nextOpen(relays[0]);
+    fresh = false;
+    first.close();
+    const reopened = await retry;
+    await entered;
+    t.mock.timers.tick(3000);
+    assert.equal(renameMock.mock.calls.filter(({ arguments: [, to] }) => to === sidecar).length, 1);
+    assert.deepEqual(ids(reopened), [authorisation], "no stale live replay while the withdrawal is pending");
+    assert.deepEqual(ids(observer), [authorisation, initial.id]);
+    assert.equal((await fetch(`${demo.base}/stream.json`)).status, 503, "HTTP cannot advertise a known stale live event");
+    assert.equal(JSON.parse(await readFile(sidecar, "utf8")).event.id, initial.id);
+    const next = once(reopened, "frame", { signal: AbortSignal.timeout(3000) });
+    releaseWrite();
+    const [{ detail: [, ended] }] = await next;
+    assert.equal(ended.tags.find(([key]) => key === "status")[1], "ended");
+    assert.deepEqual(JSON.parse(await readFile(sidecar, "utf8")), { v: 1, event: ended });
+    assert.deepEqual(ids(reopened), [authorisation, ended.id]);
+    assert.deepEqual(ids(observer), [authorisation, initial.id, ended.id]);
+    assert.equal((await fetch(`${demo.base}/stream.json`).then((response) => response.json())).id, ended.id);
+    now = Number(ended.tags.find(([key]) => key === "expiration")[1]) * 1000;
+    assert.equal((await fetch(`${demo.base}/stream.json`)).status, 503, "HTTP cannot serve an expired signed event");
+    await demo.close();
+    const stopped = JSON.parse(await readFile(sidecar, "utf8")).event;
+    assert.ok(stopped.created_at > ended.created_at);
+    assert.deepEqual(ids(reopened), [authorisation, ended.id, stopped.id]);
+  } finally {
+    releaseWrite();
+    renameMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a durable broadcaster rejects a foreign predecessor and a failed first write without resetting state", { timeout: 9000, skip: process.platform === "win32" }, async (t) => {
+  const { sidecar, options, open } = await durableAdvertisementFixture(t);
+  const state = await loadPublisherState(options.publisherState, { manifest: "index.m3u8" });
+  const saved = JSON.stringify({ v: 1, event: createPublisherAdvertisement({ ...state, swarmId: "different-swarm", manifestUrl: "https://example.invalid/index.m3u8", relays: ["wss://relay.example.invalid"] }) });
+  await writeFile(sidecar, saved, { mode: 0o600 });
+  await assert.rejects(open({}), /Invalid previous advertisement/u);
+  assert.equal(await readFile(sidecar, "utf8"), saved);
+  await rm(sidecar);
+
+  const originalRename = rename;
+  const renameMock = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (to === sidecar) throw Object.assign(new Error("fixture write error"), { code: "EIO" });
+    return originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(open({}), /Could not persist the broadcaster advertisement/u);
+    await assert.rejects(readFile(sidecar), { code: "ENOENT" });
+  } finally {
+    renameMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const demo = await open({});
+  assert.equal(JSON.parse(await readFile(sidecar, "utf8")).event.id, demo.advertisement().id);
+  assert.equal(demo.publisher.streamEvent.id, state.streamEvent.id);
+});
+
+test("a durable broadcaster keeps serving HTTP media after a refresh write fails", { timeout: 7000, skip: process.platform === "win32" }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { sidecar, options } = await durableAdvertisementFixture(t);
+  let fresh = true, close;
+  const demo = await start(t, { ...options, hasFreshPublication: () => fresh }, async (settings) => {
+    const server = await startDemoServer(settings);
+    close = server.close;
+    return { ...server, close: () => close().catch(() => {}) };
+  });
+  const initial = await readFile(sidecar, "utf8");
+  const { promise: failedWrite, resolve: reportWriteFailure } = Promise.withResolvers();
+  const originalRename = rename;
+  const renameMock = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (to === sidecar) {
+      reportWriteFailure();
+      throw Object.assign(new Error("fixture refresh error"), { code: "EIO" });
+    }
+    return originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    fresh = false;
+    t.mock.timers.tick(1000);
+    await failedWrite;
+    fresh = true;
+    const signal = AbortSignal.timeout(2500);
+    let status;
+    do {
+      const response = await fetch(`${demo.base}/stream.json`, { signal });
+      status = response.status;
+      await response.arrayBuffer();
+    } while (status === 200);
+    assert.equal(status, 503);
+    t.mock.timers.tick(3000);
+    assert.equal(renameMock.mock.calls.filter(({ arguments: [, to] }) => to === sidecar).length, 1);
+    assert.equal(await readFile(sidecar, "utf8"), initial);
+    const range = await fetch(`${demo.base}/media/shared.ts`, { headers: { range: "bytes=4-7" }, signal });
+    assert.equal(range.status, 206);
+    assert.equal(await range.text(), "efgh");
+    await assert.rejects(close(), /Could not persist the broadcaster advertisement/u);
+  } finally {
+    await close().catch(() => {});
+    renameMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 const operatorToken = "operator-test-token-with-at-least-32-characters";
 test("operator routes authenticate, reject cross-site and strict invalid inputs, and serialise policy without secrets", async (t) => {
   const demo = await start(t, { operatorToken, operatorExtraStatus: () => ({ workers: { hls: "running" } }) });
@@ -394,7 +758,7 @@ test("buffered demo responses preserve exact UTF-8, Buffer and Uint8Array bytes 
   assert.ok(session.body.length > session.body.toString("utf8").length, "UTF-8 byte length differs from character count");
   const sessionBytes = Buffer.from(JSON.stringify(value), "utf8"); exactBufferedReply(session, 200, sessionBytes);
   const repeated = await wire("/session.json"); assert.equal(repeated.reusedSocket, true); exactBufferedReply(repeated, 200, sessionBytes);
-  const built = await build({ entryPoints: [fileURLToPath(new URL("../demo/client.mjs", import.meta.url))], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent",
+  const built = await build({ entryPoints: [fileURLToPath(new URL("../demo/client.mjs", import.meta.url))], bundle: true, format: "esm", platform: "browser", write: false, minify: true, logLevel: "silent", plugins: [hlsInitOwnership],
     define: { RELAYSWARM_PLAYBACK_QUALIFICATION: "false", RELAYSWARM_INLINE_POLICY_ENDPOINT: JSON.stringify(value.deliveryPolicyEndpoint) } });
   assert.ok(built.outputFiles[0].contents instanceof Uint8Array);
   for (const [path, bytes] of [["/", await readFile(new URL("../demo/index.html", import.meta.url))], ["/style.css", await readFile(new URL("../demo/style.css", import.meta.url))], ["/client.js", Buffer.from(built.outputFiles[0].contents)]]) {

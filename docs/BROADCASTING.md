@@ -6,7 +6,7 @@ This guide describes the v0.2.1 broadcaster workflow, persistent publisher state
 
 ## Local source and dependencies
 
-Use Node 24 and ffmpeg with libx264 and AAC. RTMPS input/forwarding additionally requires a DNS hostname and FFmpeg major version 5 or later built with GnuTLS, or major version 8 or later built with OpenSSL. Install the source dependencies and the pinned MediaMTX router:
+Use Node 24. The local encoding workflow below requires FFmpeg with libx264 and AAC. RTMPS input/forwarding additionally requires a DNS hostname and FFmpeg major version 5 or later built with GnuTLS, or major version 8 or later built with OpenSSL. Install the source dependencies and the pinned MediaMTX router:
 
 ```sh
 npm ci
@@ -108,9 +108,150 @@ Scaling preserves aspect ratio and pads to the fixed frame shape. Each rendition
 
 The HLS worker and optional forwarding worker retry independently, with bounded exponential delay. Each HLS process generation uses a distinct segment directory and a persisted discontinuity sequence. Variant/master publication uses atomic file replacement. A directory watch on the current generation starts publication when ffmpeg renames a playlist into place; a 250 ms interval remains the fallback. Source loss leaves the last published playlists available while workers reconnect; old HTTP availability does not establish fresh media or successful decoder recovery. Inspect publication age in operator status.
 
+In the current source checkout, the stock FFmpeg workflow copies complete
+segments out of encoder staging before publishing either rendition. Public
+copies can outlive the encoder’s deletion tail. Each retired copy is
+protected for its segment duration plus the longest playlist duration that
+listed it. The copy spool is capped at 512 files and 256 MiB. With the same
+input and verified publisher state, a restart can reopen both saved
+renditions during a source outage. The signed HTTP advertisement stays
+`ended` while the broadcaster holds that recovered snapshot.
+
+Live discovery follows both renditions of the supervised broadcast. If either
+rendition goes 12 seconds without advancing, the broadcaster publishes a signed
+`ended` update at its next one-second check. When both renditions have fresh
+published media from the same generation, it advertises `live` again at the same
+address. `/stream.json` serves that signed update, and retained playlists stay
+available at the origin. A relay or viewer that misses the update can still hold
+the earlier event until its existing five-minute expiry.
+
+The broadcaster saves the latest signed advertisement in the private
+`publisher-advertisement.json` file before sending it to relays or serving it
+over HTTP. Keep it with `publisher.json` and `operator.json` across restarts.
+The saved event lets a new `ended` or `live` update supersede the previous one
+even after an immediate restart. Invalid saved state prevents startup.
+`/stream.json` returns HTTP 503 when the live advertisement is known to be
+stale or the saved event has expired. If a later write fails,
+`/stream.json` stays unavailable and new relay updates stop until restart.
+Playlists and media remain available at the origin.
+
 Use a dedicated canonical state directory owned by the launching user, preferably mode **0700**, with no symlink components or group/world writes. New directories use 0700. The launcher keeps `publisher.json` and `operator-token` as owner-only **0600**, regular, single-link files. The publisher file contains a private signing key and its signed redistribution authorisation; neither secret is delivered in browser sessions or operator status. Existing malformed/mismatched publisher state is rejected rather than replaced. Restarting with the same state retains publisher identity, swarm ID and authorisation; starting with another state directory creates another identity.
 
 Only one pipeline may use a media directory. `/state/media/.broadcast-lock` in the container, or `STATE_DIR/media/.broadcast-lock` natively, is acquired exclusively. Orderly close removes it. An unclean exit may leave it and the next start fails closed. Stop all possible users of that volume/directory and establish exclusive ownership before manual stale-lock removal; never infer safety from a PID in a different namespace or delete locks automatically. See [operations](OPERATIONS.md#restart-and-recovery).
+
+## Native Sapflow source
+
+This experimental option is available from the source checkout. For one
+already-encoded H.264/AAC rendition, run Sapflow with
+`SAPFLOW_HLS_MODE=whole` and bind its HTTP listener to loopback. Publish the
+event through Sapflow’s authenticated RTMP or SRT input. Start RelaySwarm
+with the corresponding event URL and dedicated state directory.
+
+```sh
+npm run broadcast -- \
+  --sapflow-origin http://127.0.0.1:8888/live/event-pilot/ \
+  --state-dir artifacts/broadcast-sapflow
+```
+
+RelaySwarm copies complete fMP4 objects before it publishes the playlist.
+Its ordinary publisher handles range requests and signs media commitments
+against the local playlist. With a compatible Sapflow loopback origin,
+RelaySwarm can wait for the next complete segment in one playlist request.
+RelaySwarm discovers support from the source response and resumes paced
+reads when the wait fails or the Sapflow presentation changes.
+The private response includes the master playlist from the same origin
+snapshot, so RelaySwarm can copy both playlists without a separate master
+request. The attached master is limited to 4 KiB. When an origin supplies
+the master separately, RelaySwarm confirms the media playlist again
+before installing a changed master or presentation.
+
+Set `SAPFLOW_WHOLE_RELOAD=1` on a dedicated Sapflow listener for RelaySwarm.
+Keep that listener private when the same host also serves public viewers
+through a reverse proxy.
+
+The last complete publication stays available
+during an upstream outage. After a restart with the same event and verified
+publisher state, the broadcaster can reopen that snapshot with the same
+publisher identity and media sequence. The signed advertisement at
+`/stream.json` stays `ended` until a new complete segment is published.
+It returns to `ended` after six target durations without an advance, at the
+next one-second check. Operator status shows the source state, last
+publication time and cache use.
+
+The Sapflow event URL requires an explicit HTTP port on `127.0.0.1` or
+`[::1]`. RelaySwarm caps a source snapshot at 512 MiB and its cache at
+1 GiB and 1,024 files. RelaySwarm streams each incoming object into one
+temporary file of up to 16 MiB, then moves the complete object into the cache.
+The native path uses Sapflow to package compressed input. Local rendition
+encoding and RTMPS forwarding use the FFmpeg workflow.
+
+For quicker whole-segment availability, qualify a fixed one-second
+keyframe interval on the input encoder. This roughly halved the time to
+read the first complete Sapflow object in the paired 720p30 and 2160p30
+loopback tests. Measure display quality, request load and live reserve
+with the actual encoder and viewer profile before selecting a default.
+Keep the input within the configured Sapflow publish bitrate limit.
+[Measured comparison](STATUS.md#integrated-sapflow-publication-cache-11-december-2026)
+
+### Compare native Sapflow with stock FFmpeg
+
+Qualify media changes with both native Sapflow and stock FFmpeg. Use the
+same compressed input, timing and player settings for each engine. Record
+720p and 2160p results separately, including decoded frames and drops,
+stalls, signed object availability and origin bytes. Record the RelaySwarm
+and Sapflow source revisions and the exact executable digests.
+
+The paired 720p browser runner lives on the separate, published experiment
+branch at `e6db1f10f2ea30eee619773f97e41a2505e55417`. Use the source command
+above to run the broadcaster. To run the fixture, set up a separate worktree
+from the RelaySwarm repository.
+
+```sh
+git fetch origin refs/heads/experiment/sapflow-uhd-paired-20261209 &&
+git worktree add --detach ../relayswarm-sapflow-qualification e6db1f10f2ea30eee619773f97e41a2505e55417 &&
+cd ../relayswarm-sapflow-qualification &&
+npm ci
+```
+
+Use Node 24, Python 3, one Chrome executable, stock FFmpeg and its FFprobe.
+Set `SAPFLOW_SOURCE` to the absolute path to a clean Sapflow checkout at
+`4518a19cb274a528d02ef588bc0521d071cbc537` and build with its pinned Rust
+1.94.1 and lockfile. Set `FIXTURE_SOURCE` to a local `forgesworn.dev` checkout
+containing `6335ec480ada5cf0e9716654dd53112fa41d5f3c`. Set `RESULTS` to an
+absolute path for a new private directory, and `STOCK_FFMPEG`, `STOCK_FFPROBE`
+and `CHROME_PATH` to absolute executable paths.
+
+```sh
+(
+  cd "$SAPFLOW_SOURCE" &&
+    cargo build --locked -j 2 -p sapflow --bin sapflow &&
+    cargo build --locked -j 2 -p sapflow-rtmp --example rtmp-publish
+) &&
+mkdir -m 700 "$RESULTS" &&
+python3 test/support/prepare-sapflow-browser-input.py \
+  --source-checkout "$FIXTURE_SOURCE" --output "$RESULTS/input.flv" \
+  > "$RESULTS/input.json" &&
+node test/sapflow-broadcast-qualification.mjs \
+  --sapflow "$SAPFLOW_SOURCE/target/debug/sapflow" \
+  --rtmp-publish "$SAPFLOW_SOURCE/target/debug/examples/rtmp-publish" \
+  --ffmpeg "$STOCK_FFMPEG" --ffprobe "$STOCK_FFPROBE" \
+  --input "$RESULTS/input.flv" --chrome "$CHROME_PATH" \
+  --receipt "$RESULTS/broadcast-pair.json"
+```
+
+The preparer checks the Git blobs and the FLV SHA-256
+`016bc4e0e819cdb94a032f12c45485f56524189ffdd5855280fc4e5f34549a6b`.
+Keep `input.json`, `broadcast-pair.json` and the Sapflow build record (source,
+toolchain, build profile and binary digests). The browser receipt records the
+RelaySwarm revision, input and binary SHA-256 values, stock tool and Chrome
+versions, and a verdict for each arm. Both arms package the same compressed
+AVC/AAC into fMP4 and verify signed media and visible Chrome playback with audio.
+Sapflow receives loopback RTMP through the pinned sender and uses
+`--sapflow-origin`; stock FFmpeg reads the same file at real-time speed into
+the reference publisher. The additional sender-reconnect check exercises the
+native arm. The paired scope is fixed 720p loopback origin playback and
+stream-copy packaging. Use separate tests for encoding, parent-crash recovery,
+peer savings and field acceptance. See the [pinned experiment workflow](https://github.com/forgesworn/relayswarm/blob/e6db1f10f2ea30eee619773f97e41a2505e55417/.github/workflows/live-engine-comparison.yml).
 
 ## Optional RTMPS forwarding
 
@@ -144,10 +285,34 @@ retired, the permanent leases and publisher identity stayed stable, and the
 playlists advanced. It records HTTP recovery and when both original players
 rendered video and decoded audio from the successor generation, with a
 60-second playback recovery limit. The check uses loopback and private fixture
-state.
+state. The fixture uses one FFmpeg executable for the producer and both
+broadcaster parents. Linux `/proc`
+must identify each managed encoder as the selected file, with the exact fixture
+output arguments and the expected process ancestry.
 
 The broadcast browser fixture uses loopback Chrome, synthetic media and explicit
-RTC/fake-media fixture flags. Its receipt adds bounded observations of existing
+RTC/fake-media fixture flags. One FFmpeg executable drives its synthetic
+producer, supervised HLS pipeline and startup failure diagnostic. Both fixtures
+default to `ffmpeg` on `PATH` for smoke checks and accept `--ffmpeg PATH`.
+
+On Linux, qualify the FFmpeg-backed broadcaster by running both broadcaster
+journeys against stock and in-house FFmpeg executables from a clean checkout
+with the pinned MediaMTX router installed. Take the in-house SHA-256 from its
+independent build receipt. Choose a new results directory.
+
+```sh
+node scripts/qualify-broadcast-ffmpeg-builds.mjs --in-house-sha256 "$IN_HOUSE_FFMPEG_SHA256" \
+  "$STOCK_FFMPEG" "$IN_HOUSE_FFMPEG" "$CHROME_PATH" artifacts/paired-broadcaster
+```
+
+The launcher runs all four cases even after a fixture fails. It preserves their
+receipts and process logs under the results directory. `qualification.json`
+records the source checks, exact executable digests, observed versions, file
+digests for case receipts and the combined verdict. A pass requires both
+journeys to pass on both builds with the same clean source, Chrome and MediaMTX.
+
+The real-ingest fixture uses a diagnostic browser bundle. Its receipt adds
+bounded observations of existing
 media request events: at most four pages, 512 shared object labels, 256 retained
 rows and 64 tracked active requests per page. Labels correlate the same private
 pathname/range within one run; they do not reveal paths, queries or parsed

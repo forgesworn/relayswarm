@@ -16,8 +16,9 @@ import { createBroadcastRequestTimings } from "./support/broadcast-request-timin
 import { startBroadcastPipeline, broadcastEncoderArgs } from "../src/broadcast-pipeline.mjs";
 import { startObservedDemo } from "./support/broadcast-observed-demo.mjs";
 import { extractFinal } from "./support/broadcast-final-extraction.mjs";
+import { selectFixtureFfmpeg } from "./support/broadcast-fixture-ffmpeg.mjs";
 
-const { values } = parseArgs({ options: { chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, resultsDir: { type: "string", default: "artifacts/broadcast-browser" }, mediamtx: { type: "string", default: process.env.MEDIAMTX_PATH || process.env.MEDIAMTX_BINARY || "artifacts/tools/mediamtx-v1.21.2/mediamtx" }, "verify-mediamtx-only": { type: "boolean", default: false }, "legacy-playlist-reload": { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { chrome: { type: "string", default: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, resultsDir: { type: "string", default: "artifacts/broadcast-browser" }, mediamtx: { type: "string", default: process.env.MEDIAMTX_PATH || process.env.MEDIAMTX_BINARY || "artifacts/tools/mediamtx-v1.21.2/mediamtx" }, ffmpeg: { type: "string" }, "verify-mediamtx-only": { type: "boolean", default: false }, "legacy-playlist-reload": { type: "boolean", default: false } } });
 const pinnedArchives = {
   "darwin-arm64": "7d0d0c5c11527cbd10bde1c3d728864eb0334a9b653566cd73c0259750cbf093",
   "darwin-x64": "87a00062b6a588aa1158f875504a3b56c80d62e2611dc450b83d0534e1b49198",
@@ -53,6 +54,7 @@ if (values["verify-mediamtx-only"]) {
   console.log(JSON.stringify(await verifyRouter(resolve(values.mediamtx)), null, 2));
   process.exit(0);
 }
+
 // Synchronous server counters only; no requests, page reads or inferred zeros.
 function capturePlaylistReloadMetrics(server) {
   try {
@@ -111,6 +113,8 @@ function listening(port) {
 }
 await mkdir(values.resultsDir, { recursive: true });
 try {
+  const { path: ffmpeg, provenance } = await selectFixtureFfmpeg(values.ffmpeg);
+  Object.assign(receipt.scope, provenance);
   root = await mkdtemp(join(await realpath(tmpdir()), "relayswarm-broadcast-browser-"));
   const [rtmpPort, rtspPort] = await ports();
   const binary = resolve(values.mediamtx);
@@ -122,7 +126,7 @@ try {
     if (router.error || router.process.exitCode !== null) throw new Error(`MediaMTX could not start: ${router.error || router.stderr}`);
     return await listening(rtmpPort) && await listening(rtspPort);
   }, 10000, "local router listeners");
-  const startProducer = () => child("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-b:v", "2000k", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-f", "flv", `rtmp://127.0.0.1:${rtmpPort}/browser-live`]);
+  const startProducer = () => child(ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-b:v", "2000k", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-f", "flv", `rtmp://127.0.0.1:${rtmpPort}/browser-live`]);
   producer = startProducer();
   const input = `rtsp://127.0.0.1:${rtspPort}/browser-live`;
   log("waiting for the routed H.264/AAC producer tracks");
@@ -135,7 +139,7 @@ try {
     if (streams.some((stream) => stream.codec_type === "video" && stream.codec_name === "h264") && streams.some((stream) => stream.codec_type === "audio" && stream.codec_name === "aac")) { receipt.sourceStreams = streams; return true; }
     return false;
   }, 30000, "H.264/AAC source");
-  pipeline = await startBroadcastPipeline({ input, mediaDir: join(root, "media"), retryFloorMs: 500, retryCeilingMs: 2000 });
+  pipeline = await startBroadcastPipeline({ input, mediaDir: join(root, "media"), ffmpeg, retryFloorMs: 500, retryCeilingMs: 2000 });
   log("waiting for both real-time HLS renditions");
   try { await pipeline.ready({ timeoutMs: 60000 }); }
   catch (error) {
@@ -143,7 +147,7 @@ try {
     // pipeline deliberately keeps arbitrary upstream error text private.
     const diagnosticDirectory = join(root, "diagnostic");
     for (const name of ["low", "high"]) await mkdir(join(diagnosticDirectory, name), { recursive: true });
-    const diagnostic = child("ffmpeg", broadcastEncoderArgs(input, diagnosticDirectory));
+    const diagnostic = child(ffmpeg, broadcastEncoderArgs(input, diagnosticDirectory));
     await pause(1500); await stop(diagnostic);
     throw new Error(`${error.message} Loopback encoder diagnostic: ${diagnostic.stderr}`);
   }
