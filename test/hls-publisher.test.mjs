@@ -206,7 +206,9 @@ test("playlist races retry fresh verified data, evict old contexts and bound rep
         if (mode === "once") mode = "idle";
         // Mutate after the old bytes were read and before their stat checks.
         const temporary = join(directory, "replacement.tmp");
-        const body = `${replacementBody}\n# replacement ${mutations}\n`;
+        // Change the length on every write, even when file timestamps coincide.
+        const comment = "x".repeat(16 - mutations);
+        const body = `${replacementBody}\n# replacement ${comment}\n`;
         if (mode === "in-place") await writeFile(path, body);
         else {
           await writeFile(temporary, body);
@@ -252,7 +254,11 @@ test("playlist races retry fresh verified data, evict old contexts and bound rep
     mode = repeatMode;
     const before = publisher.getMetrics(), readsBefore = reads;
     const rejected = await Promise.allSettled([publisher.media("/media/fresh.ts"), publisher.commitment(freshRange)]);
-    assert.ok(rejected.every((result) => result.status === "rejected" && result.reason.status === 503 && /changed during reading/u.test(result.reason.message)));
+    for (const result of rejected) {
+      assert.equal(result.status, "rejected");
+      assert.equal(result.reason.status, 503, result.reason.message);
+      assert.match(result.reason.message, /changed during reading/u);
+    }
     const attempts = mode === "in-place" ? 2 : 3;
     assert.equal(reads - readsBefore, attempts); // Concurrent callers share all attempts.
     assert.equal(publisher.getMetrics().playlistRetries - before.playlistRetries, attempts - 1);
