@@ -15,12 +15,18 @@ on:
       - test/support/novage/**
       - test/support/paced-playback-fixture.mjs
   workflow_dispatch:
+    inputs:
+      paired_broadcaster_recovery:
+        description: Qualify stock and in-house FFmpeg on the pinned RelaySwarm candidate
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   compare:
+    if: github.event_name != 'workflow_dispatch' || !inputs.paired_broadcaster_recovery
     name: Three-engine report checks
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -36,3 +42,75 @@ jobs:
       - run: npm run test:playback:qualification:report
       - run: node --test test/playback-frame-drops.test.mjs
       - run: node --test test/qualify-live-ffmpeg-builds.test.mjs
+
+  paired-broadcaster-recovery:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'forgesworn/relayswarm' &&
+      github.ref_type == 'branch' &&
+      inputs.paired_broadcaster_recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CANDIDATE_SHA: df2536f813664fe5a5eb4b230d962dbf0c972331
+      CANDIDATE_TREE: 4e14ae3886736bac283909d362e26a8fe4f70d1d
+      EXPECTED_FFMPEG_SHA: 27927d95a05d0d343bbbc19b76620745a2822d685e683b6cde87afb6de67db97
+    steps:
+      - name: Check out the FFmpeg build recipe
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          path: driver
+      - name: Check out the exact RelaySwarm candidate
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+          path: candidate
+      - name: Verify source and runner identity
+        working-directory: candidate
+        run: |
+          test "$(uname -sm)" = "Linux x86_64"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Install the stock playback fixtures
+        working-directory: candidate
+        run: |
+          npm ci
+          scripts/ci-install-ffmpeg.sh
+          npx playwright-core install --with-deps chrome
+          npm run broadcast:install
+      - name: Rebuild the exact in-house FFmpeg
+        run: bash driver/test/fixtures/ffmpeg-qualification/build-pinned.sh "$RUNNER_TEMP/team-ffmpeg"
+      - name: Run the maintained paired broadcaster qualification
+        working-directory: candidate
+        run: |
+          node_path=$(command -v node)
+          export PATH="${node_path%/*}:/usr/bin:$PATH"
+          test "$(command -v ffprobe)" = /usr/bin/ffprobe
+          sha256sum /usr/bin/ffprobe > "$RUNNER_TEMP/team-ffmpeg/provenance/recovery-ffprobe.sha256"
+          node scripts/qualify-broadcast-ffmpeg-builds.mjs \
+            --in-house-sha256 "$EXPECTED_FFMPEG_SHA" \
+            /usr/bin/ffmpeg "$RUNNER_TEMP/team-ffmpeg/ffmpeg" /opt/google/chrome/chrome \
+            "$RUNNER_TEMP/paired-broadcaster-recovery"
+          jq -e --arg commit "$CANDIDATE_SHA" --arg tree "$CANDIDATE_TREE" '
+            .status == "pass" and .source == {commit: $commit, tree: $tree, dirty: false}
+            and (.cases | length == 4)
+          ' "$RUNNER_TEMP/paired-broadcaster-recovery/qualification.json"
+      - name: Retain build and recovery receipts
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: paired-broadcaster-recovery-df2536f
+          path: |
+            ${{ runner.temp }}/team-ffmpeg/provenance/
+            ${{ runner.temp }}/paired-broadcaster-recovery/
+            candidate/artifacts/tools/mediamtx-v1.21.2/verified.json
+          if-no-files-found: warn
+          retention-days: 14
