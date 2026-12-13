@@ -194,6 +194,7 @@ on physical phones or a broad range of internet networks.
 | `npm run broadcast` | Unreleased live ingest launcher; FFmpeg, H.264/AAC input |
 | `npm run test:broadcast` | Real ingest/reconnect/forwarding plus control guards; FFmpeg/OpenSSL |
 | `npm run test:broadcast:browser` | Real-time two-quality Chrome playback; installed router and FFmpeg |
+| `npm run field:dashboard -- receipt.json plan.json comparison.html` | [Private provider traffic and cost comparison](docs/FIELD-TEST.md#compare-provider-egress-and-incremental-cost) |
 | `npm run test:operator` | Actual Chrome allowance, remote policy and reporting controls |
 | `npm run test:media-browser` | Actual fMP4/ABR, audio/AES/mixed-codec and low-latency-part Chrome journeys |
 | `npm run native:fetch -- --help` | Installed native client with verified HTTP fallback |

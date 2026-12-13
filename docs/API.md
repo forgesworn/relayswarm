@@ -111,6 +111,12 @@ configured minimum. Smaller fragments take the cached whole-peer race
 when enabled and eligible, or the whole-origin fallback. Both paths keep
 the original deadlines. The default minimum is zero.
 
+For positive waits, `adaptiveRanges` applies the threshold to genuine
+buffered demand and keeps issued ranges disjoint. `directPeerDownloads`
+filters downloads by the ICE pair sampled on connection. Both default to
+false. See [options](../INTEGRATION.md#options) for the worker exception,
+`bufferedCommitmentLookahead` and the [range counters](../INTEGRATION.md#measuring-adaptive-delivery).
+
 The source range starts before any peer request. With an active initial probe,
 the Core leaves at most one batch of unissued source work, capped by both
 512 KiB and four signed pieces. A verified probe can refill from that queued

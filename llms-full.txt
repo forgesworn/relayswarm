@@ -1,6 +1,6 @@
 # RelaySwarm full documentation context
 
-> Generated from maintained Markdown. Source package 0.5.0; release and deployment evidence is recorded in docs/STATUS.md.
+> Generated from maintained Markdown. Source package 0.6.0; release and deployment evidence is recorded in docs/STATUS.md.
 
 Canonical repository: https://github.com/forgesworn/relayswarm. Main-branch documentation can correct released documentation. Historical spike evidence is indexed separately in llms.txt.
 
@@ -206,6 +206,7 @@ on physical phones or a broad range of internet networks.
 | `npm run broadcast` | Unreleased live ingest launcher; FFmpeg, H.264/AAC input |
 | `npm run test:broadcast` | Real ingest/reconnect/forwarding plus control guards; FFmpeg/OpenSSL |
 | `npm run test:broadcast:browser` | Real-time two-quality Chrome playback; installed router and FFmpeg |
+| `npm run field:dashboard -- receipt.json plan.json comparison.html` | [Private provider traffic and cost comparison](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#compare-provider-egress-and-incremental-cost) |
 | `npm run test:operator` | Actual Chrome allowance, remote policy and reporting controls |
 | `npm run test:media-browser` | Actual fMP4/ABR, audio/AES/mixed-codec and low-latency-part Chrome journeys |
 | `npm run native:fetch -- --help` | Installed native client with verified HTTP fallback |
@@ -451,14 +452,30 @@ them is public-network, NAT, TLS relay route or physical-device evidence.
 | `transferWorkerUrl` | unset | Experimental opt-in with peer-first, `coreWasm` and `multiHolder`. Explicit URL of a separately bundled companion worker from the same SDK revision. It warms asynchronously from the already compiled module and runs the same Rust schema-3 transfer facade off the main thread. While warming, after worker failure or at resource limits, those loads use HTTP; no silent large synchronous transfer retry. Existing absolute deadlines and complete-object credit checks remain. [Packaging, bounds and lifecycle](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/TRANSFER-WORKER.md). |
 | `multiHolder` | `false` | Experimental; needs `coreWasm`. A schema 3 segment (signed with the publisher's `pieceCommitments`) is fetched from several holders at once by piece range, with an HTTP `Range` fetch from origin for any tail the peers are projected to miss; a holder that proves fast once idle takes back pieces origin has not yet sent, and the first verified copy wins; every piece is verified against the commitment before the segment is delivered. A holder that stays silent or whose flow cannot finish its range in time is abandoned early, by the single-holder rules, and its pieces move to the other sources; unlike the single-holder path, a flow that stops after its first byte is also checked every 250 ms rather than left to its timeout. Used only with holders whose presence advertises object framing 2, and the viewer advertises it only while every one of its links runs in the core. Ranged origin requests go through the player's own fragment loader with `rangeStart` and `rangeEnd` set, as for an `EXT-X-BYTERANGE` segment, so headers and credentials from hls.js `xhrSetup`, `fetchSetup` or a custom loader apply. The body must have the requested length. If the loader exposes the underlying HTTP status, it must be 206. Any exposed `Content-Range` must match the requested offsets. Custom loaders that supply only a generic success code still use the exact body length and signed hashes to verify each piece. A refused range sends the segment to the whole-segment origin load. After one such answer the origin (scheme, host and port) is not asked for ranges again in that session, and its segments take the single-holder path. A ranged upload is charged by the bytes it sends. |
 | `zeroBudgetPeerRace` | `false` | Experimental opt-in with `coreWasm` and `multiHolder`. When buffered playback leaves no safe peer wait, start normal whole-segment HTTP immediately and race a schema 3 object already advertised in a connected framing 2 holder's HAVE at load entry. The Rust transfer requires the optional peer-only capability: no origin lane or origin estimate exists inside that transfer. Cold holders get bounded calibration; verified progress refills pending ranges, each piece and the whole object hash must match. Candidates remain inside the initial snapshot and current HAVE. Older modules safely decline this arm while HTTP continues. No new neighbour search or ranged HTTP request is added. Key hashing and commitment verification never delay HTTP. The first complete verified peer object or normal HTTP response wins; losing callbacks are suppressed. Peer work stops at `maxPeerWaitMs`. Existing upload rate/session limits apply to each bounded request. Progressive hls.js delivery skips this race; unexpected nonempty HTTP progress locks the load to HTTP. Accepted peer bytes alone do not establish network savings. |
-| `bufferedMixedRanges` | `false` | Unreleased experimental opt-in for genuine whole-main-fragment demand with zero exclusive peer wait and healthy buffered playback. With `warmAhead: true`, eligible steady future work may select the same disjoint range plan before any whole GET; startup and already-running whole GETs keep their existing transport. Warm credit waits for genuine consumption, with no deadline renewal on promotion. This draft warm path still needs lifecycle/failure and field qualification. Requires a ready range core with exclusive-origin capability, entry-snapshot framing 2 HAVE and prior source-recovery measurements. Holders use fresh measured timing or the existing bounded initial probe and cooldown; verified probes may refill only from unissued source work. A mixed plan invokes the original source loader within 25 ms of load entry, with source commands before peer requests. This bounds SDK invocation, not network dispatch. Ordinary whole-source fallback retains its original absolute parent, first-byte and buffer recovery deadlines. Mixed completion retains one measured source-recovery reserve for the next fragment, and the peer window retains another for the current transfer. At most 25 ms of available peer time uses immediate whole-source loading with the original budgets. After the peer window closes, only source ranges may finish missing pieces before that earlier mixed-completion deadline. No whole source request runs alongside mixed ranges; exclusions retain existing loading behaviour. Field performance and source-traffic savings remain unqualified. |
+| `bufferedMixedRanges` | `false` | Experimental opt-in for genuine whole-main-fragment demand with zero exclusive peer wait and healthy buffered playback. With `warmAhead: true`, eligible steady future work may select the same disjoint range plan before any whole GET; startup and already-running whole GETs keep their existing transport. Warm credit waits for genuine consumption, with no deadline renewal on promotion. This draft warm path still needs lifecycle/failure and field qualification. Requires a ready range core with exclusive-origin capability, entry-snapshot framing 2 HAVE and prior source-recovery measurements. Holders use fresh measured timing or the existing bounded initial probe and cooldown; verified probes may refill only from unissued source work. A mixed plan invokes the original source loader within 25 ms of load entry, with source commands before peer requests. This bounds SDK invocation, not network dispatch. Ordinary whole-source fallback retains its original absolute parent, first-byte and buffer recovery deadlines. Mixed completion retains one measured source-recovery reserve for the next fragment, and the peer window retains another for the current transfer. At most 25 ms of available peer time uses immediate whole-source loading with the original budgets. After the peer window closes, only source ranges may finish missing pieces before that earlier mixed-completion deadline. No whole source request runs alongside mixed ranges; exclusions retain existing loading behaviour. Field performance and source-traffic savings remain unqualified. |
+| `bufferedCommitmentLookahead` | `false` | Experimental live and VOD option requiring peer-first, `bufferedMixedRanges`, `multiHolder` and `coreWasm`, with steady warm-ahead and the startup buffer disabled. An eligible genuine whole-origin load may start one metadata lookup for the next parsed whole main fragment when a connected framing 2 contributor already advertises that exact object. The lookup has 250 ms and keeps a completed event for up to eight seconds from lookup start. Ordinary buffered peer-first and mixed demand can reuse it for that exact fragment after checking the event and current authority within their existing deadlines. If the mixed plan hands the same demand to the cached race, that race invokes whole origin before verifying the proof against its own current holders and deadline. A pending or unusable proof leaves demand to the ordinary provider path. `metrics().commitmentLookahead` counts optional lookups started, signed events ready and proofs reused. |
 | `lateHaveRace` | `false` | Experimental opt-in alongside `zeroBudgetPeerRace`. When no entry-snapshot HAVE matches, observe actual matching HAVE only on the accepted, eligible framing 2 connections captured at load entry. Normal whole HTTP already runs. The first qualifying holder snapshot starts at most one existing peer-only arm; key hashing, HAVE observation, metadata and transfer all share the original `maxPeerWaitMs` deadline. FETCH, new or replaced connections and withdrawn HAVE do not qualify. No new discovery, dial, HTTP request, origin range or deadline extension is added. HTTP success, exposed progressive data, abort and stop cancel observation and peer work under the same ownership rules. This can use overlapping source downloads; it does not guarantee throughput, continuity or network savings. |
+| `adaptiveRanges` | `false` | Experimental, for buffered peer-first main demand with a positive wait, `multiHolder`, signed schema 3 and the matching range core. Below `bufferedMixedMinBytes` use the whole verified peer path, subject to capacity and normal HTTP fallback. An explicitly configured worker retains schema 3 ownership. At or above the minimum, keep issued HTTP ranges disjoint from peer requests. A single probing holder can try the short final piece. A measured holder that can carry only that piece within the window can also take it. Missing pieces return to HTTP within the original recovery budget. |
+| `directPeerDownloads` | `false` | Select download links only when both ICE candidate types sampled at connection are known and neither is relayed. Missing stats or an unknown candidate excludes that link. Later ICE changes, signalling and uploads are outside this filter. Enforce hard TURN spending limits at the provider. |
+| `bufferedMixedMinBytes` | `0` | Optional minimum signed fragment size in bytes for `bufferedMixedRanges`. Set a non-negative safe integer. Below the minimum, the loader uses the existing cached whole-peer race when enabled and eligible, or the normal whole-origin fallback. The handoff preserves the original load deadlines and runs before either range lane starts. A fragment exactly at the minimum remains eligible for mixed delivery. |
 | `steadyPeerWindow` | `false` | Unreleased experimental opt-in; requires peer-first, `serve: true` and `multiHolder`. Renews each held origin claim's 2,000 ms FETCH lease every 1,000 ms and withdraws a successful body's claim only after its HAVE (or the held cache's refusal), at most 1,000 ms later. A genuine main-fragment demand at zero peer budget, playing normally with a boolean `details.live`, a released or absent startup reservoir, a ready range Core and measured origin recovery, may open a window `min(maxPeerWaitMs, uncapped buffer - recovery - 2 x originReserveMs)`; under 500 ms, or when W plus one recovery would not fit the first-byte or parent budget, today's path runs. Inside it the demand waits for the exact HAVE only while a current serving candidate holds a live lease for that key (never on XOR rank alone), then takes the object through a peer-only Core transfer with no source lane. A lapse, a window end or a Core transfer the holders failed (including a ban) loads whole source; a take-up refused before any request (commitment, local model or whole-object capacity) returns to today's path instead. Either way, past the 25 ms setup bound, the captured parent and first-byte budgets less the elapsed time apply. A lapse without HAVE (plus 250 ms) or a Core transfer the holders failed ignores that peer's leases for 10 s; a window end does not, and a take-up cut by the window end keeps its links' usefulness and records the verified flow not already sampled, up to the cut (under the 300 ms and 32 KiB floors), as a link flow sample, so its next evaluation reads that flow rather than the 10 s refresh cooldown; a link that was never useful and verified nothing meeting those floors before the cut still restarts its refresh clock and can read `cooldown-blocked` for the rest of that interval. An owner's `peer-limit` refusal reads on the wire as a miss and cools that owner for the same 10 s. With `warmAhead` and `bufferedMixedRanges`, a live lease makes an unstarted optional future yield only while this viewer's own buffer would fund a window for it (a shallow buffer keeps its origin fetch), and a reconsidered future with an exact HAVE uses the peer-only take-up within the smaller of its eight-second deadline and the window this viewer's measured buffer funds (none under 500 ms, when mixed loading runs); a take-up that sends no request continues as the ordinary warm origin fetch, and only one that sent a request and failed ends the row. A link model that has not yet moved one whole object counts as unknown for a take-up, so it probes rather than refusing on capacity. `metrics().steadyPeerWindow` reports counts only; `waitWindowEnd` counts lease waits cut by the window end and `takeUpWindowEnd` peer-only take-ups cut by it; `leaseYields` counts optional futures that yielded to a live lease (`warmAhead.sourceYielded` also counts XOR-election yields) and `leaseYieldsLapsed` their declined rows whose deadline passed without the HAVE (a row cleared earlier by a genuine demand's re-planning is not counted). Not field-qualified. |
 | `maxHoldersPerObject` | `3` | Holders per segment under `multiHolder`, 1 to 8. Provisional: not yet set from a replayed field trace. |
 | `abrIgnorePeers` | `false` | Peer-first. Keeps a peer-delivered fragment out of the hls.js bandwidth and first-byte estimates, so automatic quality follows the origin path; otherwise the time a peer delivery took, including any wait for a holder, is sampled as if it were an origin download. The loader skips the estimator's samples only while hls.js dispatches `FRAG_LOADED` and `FRAG_BUFFERED` for that fragment, and puts hls.js back on `stop()`. The one sample it cannot withhold is the first-byte sample hls.js's own timer takes when a load has waited past half a segment with no byte, the check that can switch quality down mid-load. A fragment fetched under `multiHolder` counts as peer-delivered even when origin sent part of it. `metrics().segments.abrPeerSamplesWithheld` counts the skipped samples. Needs the default hls.js ABR controller; with another one it does nothing. |
 | `traceRequests` | `0` | Rows kept for `trace()`, 0 to 32,768, oldest dropped first: loads, eligibility decisions, peer and origin requests and multi-holder scheduler calls, enough to replay a transfer offline. For field runs that need a replayable input; it is not part of `metrics()`, so a receipt must take `trace()` itself. |
 | `segmentKey` | URL pathname | Maps a fragment URL to the key peers index by. Must agree across viewers, so strip per-viewer query strings and CDN tokens. |
 | `RTCPeerConnectionImpl` / `WebSocketImpl` / `WorkerImpl` | globals | Constructor injection points for tests; the worker remains explicitly configured through `transferWorkerUrl`. |
+
+Enable `bufferedCommitmentLookahead` only for published media whose fragment
+identity remains immutable for the lifetime of its signed response. The provider
+must permit reuse for up to eight seconds from lookup, within the signed expiry.
+A live playlist must already list the contiguous successor before preparation.
+An advancing refresh can retire the predecessor after preparation. The exact
+successor must still be present with the same timing in the same playlist and
+playback mode at demand. The provider must accept an hls.js-shaped
+context built from the parsed fragment, with empty loader headers. The host
+continues to supply current delegation revocations. The option uses the
+current ticket and holder at handoff and leaves per-request upload admission in
+place. Receive-only peers can use the option while serving stays disabled.
 
 Cancelled warm jobs retain their speculative slot and any byte reservation while
 an awaited authorisation or verifier still owns the work. Late settlement cannot
@@ -528,6 +545,24 @@ media, and obtain the viewer's opt-in before enabling it. Cellular detection
 is advisory: browsers can omit connection information, so it cannot replace
 consent. Receive-only still discovers peers and exposes its address to them;
 `mode: "off"` or `stop()` provides origin-only playback.
+
+### Measuring adaptive delivery
+
+`metrics().core.multiHolder.traffic` is a per-session snapshot.
+`adaptiveTransfers` counts adaptive allocations. For completed origin-backed
+core transfers, `delivered` counts objects, `objectBytes` counts their size,
+`originBodyBytes` counts complete HTTP range payloads and `peerCreditBytes`
+counts the bytes attributed to peers. Within that set, subtract
+`overlapBytes` (distinct HTTP bytes also credited to peers) and
+`repeatedHttpBytes` (extra copies from repeated ranges) from the peer credit
+to compare with one complete HTTP body per object. A negative result is possible.
+
+`directPeerBytes`, `relayPeerBytes` and `unknownPeerBytes` count fresh
+verified pieces by sampled route, including partial work on failed transfers.
+`cancelledRanges` counts observed aborts. Whole requests, partly received
+cancelled bodies, protocol overhead and other viewers' traffic require
+separate observation. Use [matched room measurements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#compare-provider-egress-and-incremental-cost)
+for provider cost.
 
 ## Metrics
 
@@ -1289,6 +1324,14 @@ Source: [CHANGELOG.md](https://raw.githubusercontent.com/forgesworn/relayswarm/m
 
 ## Unreleased
 
+- Add opt-in signed-size selection, disjoint buffered ranges, a short final
+  piece probe and one-fragment commitment lookahead for live and on-demand
+  media. Preserve existing playback targets and recovery deadlines.
+- Add an optional direct download filter, sampled route and overlap counters,
+  demo delivery details and a private provider cost dashboard with optional
+  rendition phase checks. Lower overlap alone does not establish savings.
+- Support manually dispatched stock and pinned in-house FFmpeg broadcaster
+  recovery on the selected branch.
 - Point installation and verification guides at the published v0.5.0 assets.
 
 ## v0.5.0 (12 December 2026)
@@ -2297,6 +2340,16 @@ measured source recovery. A holder uses fresh measured timing or its existing
 bounded initial one-piece probe, subject to the existing cooldown. Setup has
 at most 25 ms from load entry to invoke the
 host's original source loader; this is not a wire-dispatch guarantee.
+With `bufferedMixedMinBytes`, the verified schema 3 size must meet the
+configured minimum. Smaller fragments take the cached whole-peer race
+when enabled and eligible, or the whole-origin fallback. Both paths keep
+the original deadlines. The default minimum is zero.
+
+For positive waits, `adaptiveRanges` applies the threshold to genuine
+buffered demand and keeps issued ranges disjoint. `directPeerDownloads`
+filters downloads by the ICE pair sampled on connection. Both default to
+false. See [options](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md#options) for the worker exception,
+`bufferedCommitmentLookahead` and the [range counters](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md#measuring-adaptive-delivery).
 
 The source range starts before any peer request. With an active initial probe,
 the Core leaves at most one batch of unissued source work, capped by both
@@ -7376,6 +7429,24 @@ those opt-ins. An operator's origin-only policy stops uploading immediately.
 Local receipts retain failed control requests and bounded renewal observations;
 these timings do not identify the cause of a network timeout.
 
+### Inspect delivery in the demo
+
+Expand **Delivery details** for startup, current live delay, time stalled and
+browser-observed origin media bodies. The current peer session lists link
+types sampled at connection, fresh verified range bytes by route, completed
+range overlap, repeated HTTP bytes and cancellations. The browser may receive
+extra data before cancellation. These observations do not establish provider
+savings.
+
+On a publisher using piece commitments, open `/?adaptive=1` and select
+**Verified peer-first** to try a 512 KiB signed-size threshold, disjoint
+buffered ranges, the cached race, sustainable wait and one-fragment proof
+lookahead. This leaves the playback target and upload consent unchanged.
+Add `&directPeerDownloads=1` to exclude relayed and unknown routes when
+selecting downloads. ICE may change later. See the [host options](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md#options)
+for the provider reuse contract and [accounting scope](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md#measuring-adaptive-delivery).
+Remove the flags to restore the normal demo policy.
+
 ## Qualify live playback with both FFmpeg builds
 
 This profile qualifies playback with two actual FFmpeg executables. For native
@@ -7702,6 +7773,29 @@ for other holder limits. Loopback traces test the tool only; they do not set sch
 ```bash
 node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json /private/path/room-plan.json
 ```
+
+For a local HTML comparison, run the following command from the source checkout.
+
+```bash
+npm run field:dashboard -- /private/path/field-cost-receipt.json /private/path/room-plan.json /private/path/comparison.html
+```
+
+The dashboard requires the separate plan. It creates a new self-contained
+file with owner-only permissions on POSIX and refuses to overwrite a file.
+It shows the highest per-viewer p95 lag in each window, separate origin,
+TURN and signalling totals, aggregate changes and estimated cost per viewer
+hour. Missing counters or tariffs leave the affected comparisons unassessed.
+Keep the output private.
+
+For planned quality switches, add an optional `phases` array to each receiving
+role in the plan. Each interval specifies `startMs` and `endMs` relative to
+that viewer's arrival, plus displayed `width` and `height` at or above the
+overall quality floor. Use up to 256 ordered, non-overlapping intervals within
+the planned exposure. In each window, supply the same intervals on that
+viewer with positive displayed `frames`, positive `audioBytes` and
+`verifiedPeerBytes` (zero for origin only, positive for peer first). A
+missing or mismatched interval fails validation. These are operator-supplied
+observations. Keep the underlying player evidence for independent review.
 
 Use the same exact source, media, viewer roles and matched viewing experience
 for complete origin-only and peer-first room windows. Save a separate private
@@ -11549,6 +11643,7 @@ npm run test:playback:qualification -- --repeats 1 --observation-ms 5000 --first
 npm run test:playback:qualification -- --repeats 20 --warm-ahead off
 npm run test:playback:qualification -- --repeats 20 --warm-ahead both
 npm run test:playback:qualification -- --repeats 1 --warm-ahead off --origin-media both --regime simultaneous --regime ahead-seeder
+npm run test:playback:qualification -- --repeats 1 --warm-ahead off --commitment-lookahead --origin-media paced --regime ahead-seeder
 npm run test:playback:qualification -- --headed --repeats 1 --regime cold
 npm run test:playback:runtime -- --attempts 3
 ```

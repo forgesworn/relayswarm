@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add opt-in signed-size selection, disjoint buffered ranges, a short final
+  piece probe and one-fragment commitment lookahead for live and on-demand
+  media. Preserve existing playback targets and recovery deadlines.
+- Add an optional direct download filter, sampled route and overlap counters,
+  demo delivery details and a private provider cost dashboard with optional
+  rendition phase checks. Lower overlap alone does not establish savings.
+- Support manually dispatched stock and pinned in-house FFmpeg broadcaster
+  recovery on the selected branch.
 - Point installation and verification guides at the published v0.5.0 assets.
 
 ## v0.5.0 (12 December 2026)
