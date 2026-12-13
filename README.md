@@ -6,8 +6,11 @@ concept uses HyperDHT and Noise for installed Node applications.
 
 **Needs:** Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
 
-The [v0.5.0 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0) is available from GitHub.
-It adds native Sapflow live ingest and HLS packaging alongside the FFmpeg broadcaster.
+The [v0.6.0 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0) is available from GitHub.
+It adds opt-in adaptive buffered delivery, one-fragment commitment lookahead
+and a local dashboard for comparing provider traffic and cost. The
+[playback results](docs/STATUS.md) vary by rendition and packager.
+It supports native Sapflow live ingest and HLS packaging alongside the FFmpeg broadcaster.
 Cached schema-3 media can combine a bounded peer fraction with origin pieces
 even when a whole-object peer estimate is late. Waiting for unavailable
 known-VOD main media requires a live same-key fetch lease from a contributor;
@@ -38,7 +41,7 @@ and [current source evidence](docs/STATUS.md).
 Install ffmpeg with libx264 for synthetic media, then:
 
 ```sh
-git clone --branch v0.5.0 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.6.0 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -80,7 +83,7 @@ packaging guide describes the Apple and Android core assets.
 Install RelaySwarm and hls.js in your browser app.
 
 ```sh
-npm install https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-0.5.0.tgz hls.js
+npm install https://github.com/forgesworn/relayswarm/releases/download/v0.6.0/relayswarm-0.6.0.tgz hls.js
 ```
 
 ```js
@@ -191,7 +194,7 @@ on physical phones or a broad range of internet networks.
 | `npm run test:swarm` | Browser-loader and hardening unit tests |
 | `npm run test:publisher` | Publisher context/range and demo HTTP/relay tests |
 | `npm run broadcast:install` | Fetch the platform-pinned MediaMTX test router |
-| `npm run broadcast` | Unreleased live ingest launcher; FFmpeg, H.264/AAC input |
+| `npm run broadcast` | Live H.264/AAC ingest with FFmpeg or a local Sapflow origin |
 | `npm run test:broadcast` | Real ingest/reconnect/forwarding plus control guards; FFmpeg/OpenSSL |
 | `npm run test:broadcast:browser` | Real-time two-quality Chrome playback; installed router and FFmpeg |
 | `npm run field:dashboard -- receipt.json plan.json comparison.html` | [Private provider traffic and cost comparison](docs/FIELD-TEST.md#compare-provider-egress-and-incremental-cost) |

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Point the installation guide at the verified v0.6.0 downloads.
+
+## v0.6.0 (13 December 2026)
+
+[Release downloads](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0) ·
+[Evidence and limitations](docs/STATUS.md)
+
 - Add opt-in signed-size selection, disjoint buffered ranges, a short final
   piece probe and one-fragment commitment lookahead for live and on-demand
   media. Preserve existing playback targets and recovery deadlines.

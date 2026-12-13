@@ -2,7 +2,7 @@
 
 RelaySwarm is an experimental peer-assisted HLS library and transfer proof of
 concept. The latest release is the immutable experimental
-[v0.5.0 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0).
+[v0.6.0 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0).
 The repository and GitHub release are the public distribution surfaces; the
 npm registry is unpublished. The operated
 [HTTPS pilot](https://relayswarm.forgesworn.dev) is a controlled trial, with

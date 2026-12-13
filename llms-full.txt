@@ -18,8 +18,11 @@ concept uses HyperDHT and Noise for installed Node applications.
 
 **Needs:** Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
 
-The [v0.5.0 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0) is available from GitHub.
-It adds native Sapflow live ingest and HLS packaging alongside the FFmpeg broadcaster.
+The [v0.6.0 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0) is available from GitHub.
+It adds opt-in adaptive buffered delivery, one-fragment commitment lookahead
+and a local dashboard for comparing provider traffic and cost. The
+[playback results](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md) vary by rendition and packager.
+It supports native Sapflow live ingest and HLS packaging alongside the FFmpeg broadcaster.
 Cached schema-3 media can combine a bounded peer fraction with origin pieces
 even when a whole-object peer estimate is late. Waiting for unavailable
 known-VOD main media requires a live same-key fetch lease from a contributor;
@@ -50,7 +53,7 @@ and [current source evidence](https://raw.githubusercontent.com/forgesworn/relay
 Install ffmpeg with libx264 for synthetic media, then:
 
 ```sh
-git clone --branch v0.5.0 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.6.0 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -92,7 +95,7 @@ packaging guide describes the Apple and Android core assets.
 Install RelaySwarm and hls.js in your browser app.
 
 ```sh
-npm install https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-0.5.0.tgz hls.js
+npm install https://github.com/forgesworn/relayswarm/releases/download/v0.6.0/relayswarm-0.6.0.tgz hls.js
 ```
 
 ```js
@@ -203,7 +206,7 @@ on physical phones or a broad range of internet networks.
 | `npm run test:swarm` | Browser-loader and hardening unit tests |
 | `npm run test:publisher` | Publisher context/range and demo HTTP/relay tests |
 | `npm run broadcast:install` | Fetch the platform-pinned MediaMTX test router |
-| `npm run broadcast` | Unreleased live ingest launcher; FFmpeg, H.264/AAC input |
+| `npm run broadcast` | Live H.264/AAC ingest with FFmpeg or a local Sapflow origin |
 | `npm run test:broadcast` | Real ingest/reconnect/forwarding plus control guards; FFmpeg/OpenSSL |
 | `npm run test:broadcast:browser` | Real-time two-quality Chrome playback; installed router and FFmpeg |
 | `npm run field:dashboard -- receipt.json plan.json comparison.html` | [Private provider traffic and cost comparison](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md#compare-provider-egress-and-incremental-cost) |
@@ -1324,6 +1327,13 @@ Source: [CHANGELOG.md](https://raw.githubusercontent.com/forgesworn/relayswarm/m
 
 ## Unreleased
 
+- Point the installation guide at the verified v0.6.0 downloads.
+
+## v0.6.0 (13 December 2026)
+
+[Release downloads](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0) ·
+[Evidence and limitations](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md)
+
 - Add opt-in signed-size selection, disjoint buffered ranges, a short final
   piece probe and one-fragment commitment lookahead for live and on-demand
   media. Preserve existing playback targets and recovery deadlines.
@@ -2011,7 +2021,7 @@ Source: [docs/README.md](https://raw.githubusercontent.com/forgesworn/relayswarm
 
 RelaySwarm is an experimental peer-assisted HLS library and transfer proof of
 concept. The latest release is the immutable experimental
-[v0.5.0 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0).
+[v0.6.0 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0).
 The repository and GitHub release are the public distribution surfaces; the
 npm registry is unpublished. The operated
 [HTTPS pilot](https://relayswarm.forgesworn.dev) is a controlled trial, with
@@ -2060,7 +2070,7 @@ Source: [docs/GETTING-STARTED.md](https://raw.githubusercontent.com/forgesworn/r
 
 [Documentation](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/README.md) · [API](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/API.md) · [hls.js integration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md)
 
-Install from the immutable experimental [v0.5.0 GitHub prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0).
+Install from the immutable experimental [v0.6.0 GitHub prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0).
 The base package requires Node 22.13 or newer. Node 24 passed the packaged
 native peer transfer check. Node 22.13 supports verified HTTP fallback.
 Native peering requires Node-API 10, available from Node 22.14 in the
@@ -2069,7 +2079,7 @@ Native peering requires Node-API 10, available from Node 22.14 in the
 ## Install for a host application
 
 ```sh
-npm install https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-0.5.0.tgz hls.js
+npm install https://github.com/forgesworn/relayswarm/releases/download/v0.6.0/relayswarm-0.6.0.tgz hls.js
 ```
 
 ```js
@@ -2087,17 +2097,17 @@ this hls.js loader.
 A Git dependency can also be pinned to the versioned release tag:
 
 ```sh
-npm install 'git+https://github.com/forgesworn/relayswarm.git#v0.5.0'
+npm install 'git+https://github.com/forgesworn/relayswarm.git#v0.6.0'
 ```
 
 ## Use the standalone browser bundle
 
 Download
-[`relayswarm-hls-swarm-0.5.0.mjs`](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-hls-swarm-0.5.0.mjs)
+[`relayswarm-hls-swarm-0.6.0.mjs`](https://github.com/forgesworn/relayswarm/releases/download/v0.6.0/relayswarm-hls-swarm-0.6.0.mjs)
 and serve it from your own application:
 
 ```js
-import { createHlsSwarm } from './relayswarm-hls-swarm-0.5.0.mjs';
+import { createHlsSwarm } from './relayswarm-hls-swarm-0.6.0.mjs';
 ```
 
 The bundle contains the loader's runtime dependencies; hls.js remains the
@@ -2105,7 +2115,7 @@ host's dependency. Prefer vendoring the verified file to relying on GitHub
 release-download URLs as a JavaScript CDN. The separate publisher helper uses
 Node filesystem/crypto APIs and does not belong in a browser bundle.
 
-The release's [`SHA256SUMS`](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/SHA256SUMS)
+The release's [`SHA256SUMS`](https://github.com/forgesworn/relayswarm/releases/download/v0.6.0/SHA256SUMS)
 covers the tarball, browser bundle, WASM module, transfer worker and
 JavaScript build metadata. Download those five files and the manifest into
 one directory and verify:
@@ -2116,7 +2126,7 @@ shasum -a 256 -c SHA256SUMS
 
 ## Use the optional shared core
 
-Download [`relayswarm-core-0.5.0.wasm`](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-core-0.5.0.wasm)
+Download [`relayswarm-core-0.6.0.wasm`](https://github.com/forgesworn/relayswarm/releases/download/v0.6.0/relayswarm-core-0.6.0.wasm)
 and serve it beside the browser bundle with `Content-Type: application/wasm`.
 Pass its URL through `coreWasm`; enable experimental `multiHolder` and
 `peerSupplyHint` only when the host intends to use them. A Content Security
@@ -2125,12 +2135,12 @@ Policy must permit WebAssembly compilation, for example with
 fallback, feature requirements and the advisory hint callback.
 The tarball also contains the committed module under `src/browser/`.
 The release includes the optional
-[transfer worker](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-transfer-worker-0.5.0.mjs).
+[transfer worker](https://github.com/forgesworn/relayswarm/releases/download/v0.6.0/relayswarm-transfer-worker-0.6.0.mjs).
 [Worker configuration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/TRANSFER-WORKER.md).
 
 ## Use the native core assets
 
-The [v0.5.0 release](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0)
+The [v0.6.0 release](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0)
 includes `relayswarm-core.xcframework.zip`, its `.checksum`,
 `relayswarm-core-swift-bindings.zip` and `relayswarm-core.aar`. Download the
 platform's `SHA256SUMS-apple` or `SHA256SUMS-android` and every file listed in
@@ -2139,7 +2149,7 @@ Native metadata identifies the same tagged source as the JavaScript metadata.
 
 Extract both Apple archives beside one another to use the local-path Swift
 package; its minimums are iOS 16 and macOS 14, arm64 only. The AAR requires
-Android API 26+ and Kotlin 2.2+. The v0.5.0 AAR uses a Kotlin JNI facade
+Android API 26+ and Kotlin 2.2+. The v0.6.0 AAR uses a Kotlin JNI facade
 over the versioned C ABI. These assets contain the core bindings only.
 RelaySwarmKit v0.6.0 separately consumes the v0.3.0 core, and its WebRTC
 transport remains macOS arm64 only. [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md).
@@ -2147,7 +2157,7 @@ transport remains macOS arm64 only. [Native core packaging](https://raw.githubus
 ## Run the source demo
 
 ```sh
-git clone --branch v0.5.0 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.6.0 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -2197,7 +2207,7 @@ Current evidence and remaining device/network gates are in [STATUS.md](https://r
 
 ## Development source
 
-The published commands above install v0.5.0. Later development lands on
+The published commands above install v0.6.0. Later development lands on
 `main`, a mutable reference; its
 [production features](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-FEATURES.md) and
 [delivery requirements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md) have separate evidence.
@@ -2210,7 +2220,7 @@ npm ci
 npm run demo
 ```
 
-Both v0.5.0 and current development source include the installed native
+Both v0.6.0 and current development source include the installed native
 executable, verified HTTP fallback and wider-media tests:
 
 ```sh
@@ -3551,6 +3561,64 @@ Source: [docs/STATUS.md](https://raw.githubusercontent.com/forgesworn/relayswarm
 
 [Documentation](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/README.md) · [Field-test guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md) ·
 [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md) · [Earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md)
+
+## v0.6.0 prerelease (13 December 2026)
+
+The immutable v0.6.0 tag points to `1c45e1e100b3fb801bcf29af852027e1997492cd`.
+All 14 public files matched the tagged workflow and passed GitHub
+attestation verification. Chrome reassembled 2,367,488 verified bytes
+with the packaged loader and WASM. Swift and Android consumer checks
+ran against the tagged archives. The release remains experimental.
+
+[Release downloads](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0) ·
+[Tagged CI](https://github.com/forgesworn/relayswarm/actions/runs/49056972987) ·
+[Installation and verification](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/GETTING-STARTED.md) ·
+[Paired broadcaster recovery](https://github.com/forgesworn/relayswarm/actions/runs/49055192284)
+
+### Adaptive delivery on loopback
+
+Two Chrome viewers played 720p, 1080p and 2160p with stock FFmpeg 8.0.1,
+in-house FFmpeg 9.1 and native Sapflow `10d3caf`. The tested browser
+code at `c73b8f8` is identical to the release. The final change split
+the required Windows tests across runners. Each pair used the same
+compressed inputs in 36-second rooms with fixed quality. The control
+already used peer delivery. Only the receiving viewer enabled the
+adaptive options in the adaptive rooms. All 18 rooms showed advancing video and
+decoded audio with no stalls. The stock 2160p control dropped one
+frame and adaptive Sapflow 2160p dropped two.
+
+The table shows the change in observed HTTP media body bytes across
+both viewers, adaptive minus control. Negative values mean fewer bytes.
+
+| Packager | 720p | 1080p | 2160p |
+| --- | ---: | ---: | ---: |
+| Stock FFmpeg | −421,276 | −8,965,114 | −19,642,413 |
+| In-house FFmpeg | +727,230 | +5,266,932 | −9,930,838 |
+| Native Sapflow | +479,119 | +4,296,556 | +3,796,265 |
+
+Completed range overlap was zero in all nine adaptive rooms. Overall
+HTTP media bytes fell in four pairs and rose in five. The media sets
+can differ near the measurement boundaries. For example, 2160p
+Sapflow used 257,516 fewer HTTP bytes on the matched objects alone.
+These short observations cannot establish provider savings. The adaptive
+options default to off. Physical-device, public-network, sustained
+playback and production qualification remain open.
+
+### Switching from 720p to 2160p on loopback
+
+A separate run used native Sapflow `0f2b3b8` with the same two FFmpeg
+builds. A capture check found 1,740 common video packets at each
+resolution and 2,719 common AAC packets. Both viewers requested 2160p 12 seconds
+after the receiving viewer started. The three control rooms and three
+adaptive rooms all showed progressing video and audio with no stalls
+or dropped frames on the final repeat. Each adaptive receiver accepted
+27 high-rendition media segments from peers. Donor and receiver delay
+targets stayed at eight and eleven seconds respectively.
+
+Earlier attempts on this shared Mac recorded stalls and dropped frames
+with all three packagers. In the first paired run, both stock FFmpeg
+rooms stalled. The other four rooms passed. Host load varied between
+runs. This evidence leaves switch performance under load unresolved.
 
 ## v0.5.0 prerelease (12 December 2026)
 
@@ -16349,7 +16417,7 @@ asset. Existing browser worker/module capabilities and the host's content
 policy must permit the supplied URL; refusal goes to HTTP. Installed-package
 bundlers can resolve the entry as `relayswarm/transfer-worker`, for example
 from a companion entry containing `import "relayswarm/transfer-worker"`.
-The v0.5.0 release supplies the versioned worker alongside the browser
+The v0.6.0 release supplies the versioned worker alongside the browser
 bundle, WASM, build metadata and checksum manifest. Use one release version
 for all three browser assets. [Getting started](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/GETTING-STARTED.md#use-the-optional-shared-core).
 
