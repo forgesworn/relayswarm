@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Point installation and verification guides at the published v0.5.0 assets.
+
+## v0.5.0 (12 December 2026)
+
+- Add native Sapflow ingest and HLS packaging alongside the FFmpeg broadcaster.
+- Preserve the initial playback position during a cold rendition switch and
+  package the optional browser transfer worker.
+- Ship the versioned C ABI with Swift and Kotlin facades. The Android AAR
+  uses JNI. [Release downloads](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0).
+
 - Add paired 4K playback qualification for origin-only and two experimental
   peer configurations on the same HLS asset, and a reference-machine check
   for the real-clock mixed-transfer setup and HTTP recovery bounds.
@@ -163,7 +173,7 @@
 Security maintenance prerelease cut from the
 [v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) tag, not from `main`. It is
 the v0.4.4 source with only the pin below; every change listed under
-[Unreleased](#unreleased) is absent from it. `main` carries the same pin.
+[v0.5.0](#v050-12-december-2026) is absent from it. `main` carries the same pin.
 
 - Pin `ws` to 8.23.1 for the high-severity
   [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)

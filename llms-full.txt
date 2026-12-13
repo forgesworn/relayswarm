@@ -18,7 +18,8 @@ concept uses HyperDHT and Noise for installed Node applications.
 
 **Needs:** Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
 
-The [v0.4.5 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), the v0.4.4 source with a `ws` security pin, is available from GitHub.
+The [v0.5.0 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0) is available from GitHub.
+It adds native Sapflow live ingest and HLS packaging alongside the FFmpeg broadcaster.
 Cached schema-3 media can combine a bounded peer fraction with origin pieces
 even when a whole-object peer estimate is late. Waiting for unavailable
 known-VOD main media requires a live same-key fetch lease from a contributor;
@@ -49,7 +50,7 @@ and [current source evidence](https://raw.githubusercontent.com/forgesworn/relay
 Install ffmpeg with libx264 for synthetic media, then:
 
 ```sh
-git clone --branch v0.4.5 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.5.0 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -84,13 +85,14 @@ native fallback. See [broadcasting](https://raw.githubusercontent.com/forgesworn
 ## Install the library
 
 The release supplies an installable tarball, a standalone browser ESM bundle,
-the optional WASM module and SHA-256 checksums. Apple and Android core assets
-are described in the [packaging guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md).
+the optional WASM module, the transfer worker and SHA-256 checksums. The
+packaging guide describes the Apple and Android core assets.
+[Packaging guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md).
 
 Install RelaySwarm and hls.js in your browser app.
 
 ```sh
-npm install https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-0.4.5.tgz hls.js
+npm install https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-0.5.0.tgz hls.js
 ```
 
 ```js
@@ -1287,6 +1289,16 @@ Source: [CHANGELOG.md](https://raw.githubusercontent.com/forgesworn/relayswarm/m
 
 ## Unreleased
 
+- Point installation and verification guides at the published v0.5.0 assets.
+
+## v0.5.0 (12 December 2026)
+
+- Add native Sapflow ingest and HLS packaging alongside the FFmpeg broadcaster.
+- Preserve the initial playback position during a cold rendition switch and
+  package the optional browser transfer worker.
+- Ship the versioned C ABI with Swift and Kotlin facades. The Android AAR
+  uses JNI. [Release downloads](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0).
+
 - Add paired 4K playback qualification for origin-only and two experimental
   peer configurations on the same HLS asset, and a reference-machine check
   for the real-clock mixed-transfer setup and HTTP recovery bounds.
@@ -1448,7 +1460,7 @@ Source: [CHANGELOG.md](https://raw.githubusercontent.com/forgesworn/relayswarm/m
 Security maintenance prerelease cut from the
 [v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) tag, not from `main`. It is
 the v0.4.4 source with only the pin below; every change listed under
-[Unreleased](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#unreleased) is absent from it. `main` carries the same pin.
+[v0.5.0](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v050-12-december-2026) is absent from it. `main` carries the same pin.
 
 - Pin `ws` to 8.23.1 for the high-severity
   [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
@@ -1955,9 +1967,8 @@ Source: [docs/README.md](https://raw.githubusercontent.com/forgesworn/relayswarm
 # RelaySwarm documentation
 
 RelaySwarm is an experimental peer-assisted HLS library and transfer proof of
-concept. The latest release is the experimental
-[v0.4.5 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), the v0.4.4 source with a `ws` security pin;
-broadcaster and production features are in v0.2.0 and later, not in v0.1.0.
+concept. The latest release is the immutable experimental
+[v0.5.0 prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0).
 The repository and GitHub release are the public distribution surfaces; the
 npm registry is unpublished. The operated
 [HTTPS pilot](https://relayswarm.forgesworn.dev) is a controlled trial, with
@@ -2006,20 +2017,16 @@ Source: [docs/GETTING-STARTED.md](https://raw.githubusercontent.com/forgesworn/r
 
 [Documentation](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/README.md) · [API](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/API.md) · [hls.js integration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md)
 
-Install from the experimental [v0.4.5 GitHub prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5),
-the v0.4.4 source with a `ws` security pin.
-The base Node package requires 22.13 or newer. CI runs Node 24.
-For the published v0.4.5 native CLI or `relayswarm/native-client`, use Node 24
-or the verified Node 22.19.0 runtime. On macOS arm64, installing v0.4.5 on
-Node 22.13.0 succeeds, then the native import can crash. Current development
-source runs verified HTTP fallback on Node 22.13.0 and reports the
-Node-API 10 requirement for a peer-only request. See
-[Native transport](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/NATIVE-TRANSPORT.md#installed-client-and-verified-http-fallback).
+Install from the immutable experimental [v0.5.0 GitHub prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0).
+The base package requires Node 22.13 or newer. Node 24 passed the packaged
+native peer transfer check. Node 22.13 supports verified HTTP fallback.
+Native peering requires Node-API 10, available from Node 22.14 in the
+22 series. [Native transport](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/NATIVE-TRANSPORT.md#installed-client-and-verified-http-fallback).
 
 ## Install for a host application
 
 ```sh
-npm install https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-0.4.5.tgz hls.js
+npm install https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-0.5.0.tgz hls.js
 ```
 
 ```js
@@ -2037,17 +2044,17 @@ this hls.js loader.
 A Git dependency can also be pinned to the versioned release tag:
 
 ```sh
-npm install 'git+https://github.com/forgesworn/relayswarm.git#v0.4.5'
+npm install 'git+https://github.com/forgesworn/relayswarm.git#v0.5.0'
 ```
 
 ## Use the standalone browser bundle
 
 Download
-[`relayswarm-hls-swarm-0.4.5.mjs`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-hls-swarm-0.4.5.mjs)
+[`relayswarm-hls-swarm-0.5.0.mjs`](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-hls-swarm-0.5.0.mjs)
 and serve it from your own application:
 
 ```js
-import { createHlsSwarm } from './relayswarm-hls-swarm-0.4.5.mjs';
+import { createHlsSwarm } from './relayswarm-hls-swarm-0.5.0.mjs';
 ```
 
 The bundle contains the loader's runtime dependencies; hls.js remains the
@@ -2055,9 +2062,10 @@ host's dependency. Prefer vendoring the verified file to relying on GitHub
 release-download URLs as a JavaScript CDN. The separate publisher helper uses
 Node filesystem/crypto APIs and does not belong in a browser bundle.
 
-The release's [`SHA256SUMS`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/SHA256SUMS)
-covers the tarball, browser bundle, WASM module and JavaScript build metadata.
-Download those four files and the manifest into one directory and verify:
+The release's [`SHA256SUMS`](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/SHA256SUMS)
+covers the tarball, browser bundle, WASM module, transfer worker and
+JavaScript build metadata. Download those five files and the manifest into
+one directory and verify:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -2065,7 +2073,7 @@ shasum -a 256 -c SHA256SUMS
 
 ## Use the optional shared core
 
-Download [`relayswarm-core-0.4.5.wasm`](https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-core-0.4.5.wasm)
+Download [`relayswarm-core-0.5.0.wasm`](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-core-0.5.0.wasm)
 and serve it beside the browser bundle with `Content-Type: application/wasm`.
 Pass its URL through `coreWasm`; enable experimental `multiHolder` and
 `peerSupplyHint` only when the host intends to use them. A Content Security
@@ -2073,10 +2081,13 @@ Policy must permit WebAssembly compilation, for example with
 `'wasm-unsafe-eval'` in `script-src`. See [Integration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md) for
 fallback, feature requirements and the advisory hint callback.
 The tarball also contains the committed module under `src/browser/`.
+The release includes the optional
+[transfer worker](https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-transfer-worker-0.5.0.mjs).
+[Worker configuration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/TRANSFER-WORKER.md).
 
 ## Use the native core assets
 
-The [v0.4.5 release](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5)
+The [v0.5.0 release](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0)
 includes `relayswarm-core.xcframework.zip`, its `.checksum`,
 `relayswarm-core-swift-bindings.zip` and `relayswarm-core.aar`. Download the
 platform's `SHA256SUMS-apple` or `SHA256SUMS-android` and every file listed in
@@ -2085,17 +2096,15 @@ Native metadata identifies the same tagged source as the JavaScript metadata.
 
 Extract both Apple archives beside one another to use the local-path Swift
 package; its minimums are iOS 16 and macOS 14, arm64 only. The AAR requires
-Android API 26+ and Kotlin 2.2+. For the v0.4.5 AAR, add the JNA dependency
-`net.java.dev.jna:jna:5.14.0@aar` to your app. Current development source uses
-a JNI facade with no JNA dependency. See [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md)
-for the current build and verification contract. These assets contain the
-core bindings only. RelaySwarmKit v0.6.0 separately consumes the v0.3.0 core.
-Its WebRTC transport remains macOS arm64 only.
+Android API 26+ and Kotlin 2.2+. The v0.5.0 AAR uses a Kotlin JNI facade
+over the versioned C ABI. These assets contain the core bindings only.
+RelaySwarmKit v0.6.0 separately consumes the v0.3.0 core, and its WebRTC
+transport remains macOS arm64 only. [Native core packaging](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/CORE-PACKAGING.md).
 
 ## Run the source demo
 
 ```sh
-git clone --branch v0.4.5 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.5.0 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -2109,11 +2118,10 @@ npm run demo -- --media-dir /path/to/hls --manifest master.m3u8
 ```
 
 Keep uploading off until a viewer opts in. The published demo is intended for
-controlled trials; current source adds bounded ticket admission. See [FIELD-TEST.md](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md)
-for supported playlist features, TLS/reverse-proxy setup, relay/ICE choices and
-baseline/swarm receipts. Current source adds the broadcaster workflow; it is
-absent from v0.1.0. See [Broadcasting](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/BROADCASTING.md) for live input and
-optional independent RTMPS forwarding.
+controlled trials and supports bounded ticket admission. The field-test guide
+covers supported playlists, TLS setup, relay and ICE choices, and receipts.
+The broadcasting guide covers native Sapflow and FFmpeg live inputs and
+optional RTMPS forwarding. [Field-test guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md) · [Broadcasting](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/BROADCASTING.md).
 
 ## Run the transfer proofs
 
@@ -2146,7 +2154,7 @@ Current evidence and remaining device/network gates are in [STATUS.md](https://r
 
 ## Development source
 
-The published commands above install v0.4.5. Later development lands on
+The published commands above install v0.5.0. Later development lands on
 `main`, a mutable reference; its
 [production features](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-FEATURES.md) and
 [delivery requirements](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/PRODUCTION-READINESS.md) have separate evidence.
@@ -2159,7 +2167,7 @@ npm ci
 npm run demo
 ```
 
-Both v0.4.5 and current development source include the installed native
+Both v0.5.0 and current development source include the installed native
 executable, verified HTTP fallback and wider-media tests:
 
 ```sh
@@ -3485,7 +3493,18 @@ Source: [docs/STATUS.md](https://raw.githubusercontent.com/forgesworn/relayswarm
 [Documentation](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/README.md) · [Field-test guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md) ·
 [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md) · [Earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md)
 
-The summary below is the 3 December 2026 snapshot. The dated sections list
+## v0.5.0 prerelease (12 December 2026)
+
+The immutable v0.5.0 tag points to `26143e520c42cbccdeb527ec21db11af1a9369bb`.
+All 14 public files matched the downloaded tagged CI build and passed GitHub
+attestation verification. The tagged workflow passed with native publisher,
+browser playback and live Nostr relay checks. The release is experimental.
+Physical-device, public-network and production acceptance remain open.
+[Release downloads](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0) ·
+[Tagged CI](https://github.com/forgesworn/relayswarm/actions/runs/49035835632) ·
+[Installation and verification](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/GETTING-STARTED.md).
+
+The table below records the earlier 3 December 2026 snapshot. The dated sections list
 their own sources, newest first. Evidence up to the v0.2.1
 prerelease of 21 October 2026, including failures recorded then, is in
 [earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md).
@@ -3494,8 +3513,8 @@ prerelease of 21 October 2026, including failures recorded then, is in
 
 | Area | Position on 3 December 2026 |
 |---|---|
-| Latest release | [v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), an experimental GitHub prerelease of 3 December 2026: the [v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) source of 24 October 2026 with only the `ws` 8.23.1 security pin, cut from the v0.4.4 tag and not from main ([release evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#v045-security-maintenance-prerelease-3-december-2026)). The [changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v045-3-december-2026) records the pin and the [v0.4.4 source changes](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v044-24-october-2026); the [installation guide](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/GETTING-STARTED.md) lists its JavaScript/WASM and native assets and checksums. The npm registry is unpublished. |
-| Unreleased on main | Changes merged after the v0.4.4 tag are listed under [Unreleased](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#unreleased); neither v0.4.4 nor v0.4.5 assets contain them. v0.4.5 adds only the `ws` pin, which main also has. The last loader behaviour change merged on 1 November 2026. Since then main has taken documentation, failure-only test diagnostics, the non-gating [real-clock CI partition](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#optional-real-clock-admission-ci-partition-2-december-2026) and, on 2 December, the `ws` 8.23.1 pin for a high-severity advisory affecting the Node native client and demo relay. |
+| Latest release | [v0.4.5](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), an experimental GitHub prerelease of 3 December 2026: the [v0.4.4](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.4) source of 24 October 2026 with only the `ws` 8.23.1 security pin, cut from the v0.4.4 tag and not from main ([release evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#v045-security-maintenance-prerelease-3-december-2026)). The [changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v045-3-december-2026) records the pin and the [v0.4.4 source changes](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v044-24-october-2026); the [release archive](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5) lists its assets and checksums. The npm registry is unpublished. |
+| Unreleased on main | The [v0.5.0 changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md#v050-12-december-2026) records the changes pending at this checkpoint; neither v0.4.4 nor v0.4.5 assets contain them. v0.4.5 adds only the `ws` pin, which main also has. The last loader behaviour change merged on 1 November 2026. Since then main has taken documentation, failure-only test diagnostics, the non-gating [real-clock CI partition](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#optional-real-clock-admission-ci-partition-2-december-2026) and, on 2 December, the `ws` 8.23.1 pin for a high-severity advisory affecting the Node native client and demo relay. |
 | Latest field results | Private two-viewer M4 LAN runs of the deployed public page on 31 October and 1 November 2026: with `steadyPeerWindow` off on loader source `9a7437d` (PR 60), then with it on on `6e05101` (PR 63), which is still the loader source on main. Their results are kept in a private packet and are not published here. The latest published field results are private two-viewer M4 runs on 30 October 2026. Two were on source first merged in PR 57: a [4K startup failure](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#current-private-4k-startup-failure-30-october-2026), RED, and a [LAN result](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#private-lan-two-viewer-field-result-for-the-size-aware-build-30-october-2026) in which both viewers played 340 s with no stalls or dropped frames but the leader accepted 1.91% of its media from peers, RED against the unchanged 5% per-viewer criterion. A later run the same day of an unmerged frontier-aware election candidate also played cleanly but lowered accepted peer bytes (2.87% and 3.87%); it is recorded only on the parked [draft PR 59](https://github.com/forgesworn/relayswarm/pull/59), which notes that the two viewers started level rather than leader-ahead and that the driver cannot yet choose that regime. Later that day a run on PR 60's merge with a synthetic slow first read [started and played cleanly](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026), and its two viewers accepted 1.44% and 5.64% of their media from peers. None of the runs in this row is public-network, NAT, TLS relay route or physical-device evidence. |
 | Field status of unreleased loader changes | The [startup reservoir release rules](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-startup-reservoir-release-at-capacity-and-in-the-late-window-30-october-2026) (PR 60) have the published 30 October reading and are in every unpublished run above. The opt-in [steady peer window](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md#unreleased-steady-peer-window-31-october-2026) (PRs 62 and 63) has only the unpublished 1 November runs with the option on. Both are unit-tested; neither is field-qualified. |
 | Open acceptance gates | Physical-device and public-NAT trials, including independent-client acceptance; an independently operated public TURN-over-TLS route (at the 30 October reading, the deployed public page had no credential issuer or TURN route configured); sustained operation; broad internet scheduling and cost evidence; a full Sybil suite; an accepted NIP. See [Privacy and limits](https://raw.githubusercontent.com/forgesworn/relayswarm/main/README.md#privacy-and-limits) and the [field gates](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md). |
@@ -16193,7 +16212,7 @@ Source: [docs/TRANSFER-WORKER.md](https://raw.githubusercontent.com/forgesworn/r
 
 # Dedicated transfer worker
 
-This unreleased experimental opt-in moves schema-3 piece verification and
+This experimental opt-in moves schema-3 piece verification and
 transfer scheduling into one dedicated worker per swarm, for mixed and
 explicit peer-only transfers. Both execution paths
 share the same small transfer facade and compiled Rust module. Piece hashes,
@@ -16229,9 +16248,9 @@ asset. Existing browser worker/module capabilities and the host's content
 policy must permit the supplied URL; refusal goes to HTTP. Installed-package
 bundlers can resolve the entry as `relayswarm/transfer-worker`, for example
 from a companion entry containing `import "relayswarm/transfer-worker"`.
-The SDK release build emits `relayswarm-transfer-worker-VERSION.mjs` with
-metadata and a checksum alongside the browser bundle. Existing
-immutable release downloads do not contain this unreleased feature.
+The v0.5.0 release supplies the versioned worker alongside the browser
+bundle, WASM, build metadata and checksum manifest. Use one release version
+for all three browser assets. [Getting started](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/GETTING-STARTED.md#use-the-optional-shared-core).
 
 `loadCore(...)` exposes its already compiled `module`, a
 `WebAssembly.Module`. The swarm warms the worker asynchronously from that
