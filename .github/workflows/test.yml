@@ -322,7 +322,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [mixed-a, mixed-b, mixed-c]
+        # The 14 lookahead cases took 205 s on Windows. Run them separately
+        # so the publisher suite has time for the full 120 s idle check.
+        partition: [mixed-a, mixed-b, mixed-c, lookahead]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -387,7 +389,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
-      # needs.windows-mixed covers ALL three matrix jobs; skipped, failed or
+      # needs.windows-mixed covers ALL four matrix jobs; skipped, failed or
       # cancelled dependencies must not turn the required Windows gate green.
       - name: Require every Windows partition
         env:
