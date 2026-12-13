@@ -405,6 +405,7 @@ pub struct Transfer {
     config: TransferConfig,
     peer_only: bool,
     exclusive_origin: bool,
+    adaptive_origin: bool,
     origin_started: bool,
     started: bool,
     size: u64,
@@ -450,6 +451,7 @@ impl Transfer {
             config,
             peer_only: false,
             exclusive_origin: false,
+            adaptive_origin: false,
             origin_started: false,
             started: false,
             size,
@@ -495,6 +497,14 @@ impl Transfer {
         }
         self.exclusive_origin = true;
         Some(self)
+    }
+
+    /// Partition origin work on genuine demand. An untested or slow sole
+    /// holder can serve the short signed ending without owning a full piece.
+    pub fn with_adaptive_origin(self) -> Option<Self> {
+        let mut transfer = self.with_exclusive_origin()?;
+        transfer.adaptive_origin = true;
+        Some(transfer)
     }
 
     pub fn drain_commands(&mut self) -> Vec<Command> {
@@ -765,6 +775,55 @@ impl Transfer {
         (range.start..range.end).filter(|&index| !self.verified[index as usize]).collect()
     }
 
+    // Only the initial partition is eligible. Recovery always replans the
+    // actual uncovered indices, never a second copy of the original tail.
+    fn adaptive_tail(&mut self, input: &PlanInput) -> Option<Plan> {
+        if !self.adaptive_origin
+            || self.origin_started
+            || input.needed.len() != self.hashes.len()
+            || input.available_ms <= 0.0
+            || input.needed.len() < 2
+        {
+            return None;
+        }
+        let [peer] = input.peers else { return None };
+        let (&index, prefix) = input.needed.split_last()?;
+        let bytes = piece_bytes(self.size, self.piece_size, index);
+        if bytes >= self.piece_size {
+            return None;
+        }
+        let (_, first, rate) = resolve(&[*peer], input)[0];
+        let capacity = (input.available_ms - first).max(0.0) * rate;
+        if self.probe_peers.contains(&peer.source) {
+            if !self.probe_available.remove(&peer.source) {
+                return None;
+            }
+        } else if !((bytes as f64)..(self.piece_size as f64)).contains(&capacity) {
+            return None;
+        }
+        let mut result = plan(&PlanInput {
+            needed: prefix,
+            peers: &[],
+            ..input.clone()
+        });
+        let projected_ms = first + bytes as f64 / rate;
+        result.projected_ms = result.projected_ms.max(projected_ms);
+        result.late = result.projected_ms > input.available_ms;
+        result.assignments.insert(
+            0,
+            Assignment {
+                source: peer.source,
+                ranges: vec![PieceRange {
+                    start: index,
+                    end: index + 1,
+                }],
+                bytes,
+                projected_ms,
+            },
+        );
+        Some(result)
+    }
+
     /// Assign pieces across the sources that can take more work.
     fn assign(&mut self, now: u64, needed: &[u32]) {
         if self.peer_only {
@@ -822,7 +881,9 @@ impl Transfer {
             available_ms,
             max_holders: self.config.max_holders,
         };
-        let mut planned = if self.probe_peers.is_empty() {
+        let mut planned = if let Some(tail) = self.adaptive_tail(&input) {
+            tail
+        } else if self.probe_peers.is_empty() {
             plan(&input)
         } else {
             let mut at = 0;
@@ -1025,6 +1086,15 @@ impl Transfer {
             .max(1)
             .min(u64::from(MAX_PEER_REQUEST_PIECES)) as u32;
         let origin_tail_cap = (MAX_PEER_REQUEST_BYTES / self.piece_size).min(u64::from(MAX_PEER_REQUEST_PIECES)) as u32;
+        // On positive-budget adaptive demand a responsive probe may finish
+        // several batches before the first HTTP response. Keep at most four
+        // batches unissued, with at least one piece already going to HTTP.
+        // A slow probe leaves the entire queue to the first HTTP completion.
+        let origin_tail_cap = if self.adaptive_origin {
+            4 * origin_tail_cap
+        } else {
+            origin_tail_cap
+        };
         let hold_tail = self.exclusive_origin
             && source == Source::Origin
             && !self.origin_started
@@ -1263,7 +1333,15 @@ impl Transfer {
             .iter()
             .map(|(_, first_byte, rate)| ((available_ms - first_byte).max(0.0) * rate / self.piece_size as f64).floor() as usize)
             .sum();
-        let take = capacity.min(share);
+        // Reconsider the remaining time after each adaptive refill. A fast
+        // short probe alone cannot reserve the rest of the unissued queue.
+        let take = if self.adaptive_origin {
+            capacity
+                .min(share)
+                .min((MAX_PEER_REQUEST_BYTES / self.piece_size).min(u64::from(MAX_PEER_REQUEST_PIECES)) as usize)
+        } else {
+            capacity.min(share)
+        };
         if take == 0 {
             return;
         }

@@ -142,7 +142,8 @@ export function replay(core, calls) {
   const { object, pieces, sha256 } = objectFor(start);
   const transfer = core.transfer({ size: start.size, sha256, pieces, deadline: start.deadline, maxHolders: start.maxHolders, originReserveMs: start.originReserveMs,
     ...(start.peerOnly ? { peerOnly: true } : {}),
-    ...(start.exclusiveOrigin === undefined ? {} : { exclusiveOrigin: start.exclusiveOrigin }) });
+    ...(start.exclusiveOrigin === undefined ? {} : { exclusiveOrigin: start.exclusiveOrigin }),
+    ...(start.adaptiveOrigin === undefined ? {} : { adaptiveOrigin: start.adaptiveOrigin }) });
   if (!transfer) return "the module refused the transfer";
   try {
     for (const row of calls) {
@@ -262,7 +263,8 @@ export function simulate(core, calls, model, maxHolders) {
   const { object, pieces, sha256 } = objectFor(start);
   const transfer = core.transfer({ size: start.size, sha256, pieces, deadline: start.deadline, maxHolders, originReserveMs: start.originReserveMs,
     ...(start.peerOnly ? { peerOnly: true } : {}),
-    ...(start.exclusiveOrigin === undefined ? {} : { exclusiveOrigin: start.exclusiveOrigin }) });
+    ...(start.exclusiveOrigin === undefined ? {} : { exclusiveOrigin: start.exclusiveOrigin }),
+    ...(start.adaptiveOrigin === undefined ? {} : { adaptiveOrigin: start.adaptiveOrigin }) });
   const events = [];
   let clock = start.at, done = null, originBytes = 0, peerBytes = 0, guard = 0;
   const schedule = (at, run, peer = null) => events.push({ at, run, peer });

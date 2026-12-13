@@ -187,3 +187,45 @@ for (const [name, mutate, reason] of failures) {
     assert.throws(() => reportFieldCost(input), reason);
   });
 }
+
+test("phase evidence catches a missing high-quality handoff despite matched aggregate playback", () => {
+  const input = receipt(), plan = roomPlan();
+  const phases = plan.viewers[0].phases = [0, 1].map(i => ({
+    startMs: i * 900000, endMs: (i + 1) * 900000, width: i ? 1280 : 640, height: i ? 720 : 360,
+  }));
+  Object.assign(input.quality, { width: 640, height: 360 });
+  assert.throws(() => reportFieldCost(input, plan), /Missing rendition phases/);
+  for (const [arm, entry] of Object.entries(input.windows)) {
+    entry.viewers.find(v => v.role === "receiver").phases = phases.map(phase => ({
+      ...phase, frames: 10, audioBytes: 5000, verifiedPeerBytes: arm === "peerFirst" ? 8540 : 0,
+    }));
+  }
+  assert.equal(reportFieldCost(input, plan).roomCoverage.matchedPhases, 2);
+  for (const change of [{ startMs: 899999 }, { endMs: 1800001 }, { height: 240 }]) {
+    const invalid = structuredClone(plan);
+    Object.assign(invalid.viewers[0].phases[1], change);
+    assert.throws(() => reportFieldCost(input, invalid), /Invalid rendition interval/);
+  }
+  for (const [key, value] of [["height", 360], ["frames", 0], ["audioBytes", 0], ["verifiedPeerBytes", 0], ["startMs", 899999]]) {
+    const invalid = structuredClone(input);
+    invalid.windows.peerFirst.viewers[1].phases[1][key] = value;
+    assert.throws(() => reportFieldCost(invalid, plan), /planned phase/);
+  }
+  input.windows.originOnly.viewers[1].phases[0].verifiedPeerBytes = 1;
+  assert.throws(() => reportFieldCost(input, plan), /planned phase/);
+});
+
+test("the private dashboard separates origin savings, total increase and unassessed cost", async () => {
+  const { fieldDashboard } = await import("../scripts/field-dashboard.mjs");
+  const input = receipt(), plan = roomPlan();
+  const html = fieldDashboard(input, plan);
+  assert.match(html, /100 B less/);
+  assert.match(html, /150 B more/);
+  assert.match(html, /GBP 0.000200 more/);
+  assert.doesNotMatch(html, /https-egress|turn-egress|meter-epoch|<script|receiver|seeder/);
+  assert.throws(() => fieldDashboard(input), /plan/);
+  delete input.boundaries.turn;
+  const missing = fieldDashboard(input, plan);
+  assert.match(missing, /Total provider traffic<\/h2><strong>Unassessed/);
+  assert.doesNotMatch(missing, /GBP/);
+});

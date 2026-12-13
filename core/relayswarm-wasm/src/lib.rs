@@ -949,7 +949,7 @@ pub unsafe extern "C" fn rs_disc_call(op: u32, now: f64, pointer: *const u8, len
 //
 // `rs_xfer_new(size, deadline, max_holders, origin_reserve_ms, pointer, len)`
 // takes `{"sha256": hex, "pieces": [hex], "peerOnly"?: bool,
-// "exclusiveOrigin"?: bool}` and returns a handle, or 0 when
+// "exclusiveOrigin"?: bool, "adaptiveOrigin"?: bool}` and returns a handle, or 0 when
 // the pieces do not fit the size. `rs_xfer_call(handle, op, now, source, a,
 // b, pointer, len)` returns the length at `rs_result_ptr` of a u32 JSON
 // length, the JSON `{"c": commands, "next": ms|null, "late", "finished"}` and
@@ -974,9 +974,10 @@ pub const XFER_PROGRESS: u32 = 5;
 /// Bit 0: an explicit probePeers start input reserves one piece per source.
 /// Bit 1: peerOnly creation supports a transfer with no origin source.
 /// Bit 2: exclusiveOrigin creation partitions queued origin ownership.
+/// Bit 3: adaptiveOrigin partitions genuine demand with short final pieces.
 #[no_mangle]
 pub extern "C" fn rs_xfer_capabilities() -> u32 {
-    7
+    15
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -1075,14 +1076,20 @@ pub unsafe extern "C" fn rs_xfer_new(
             Some(value) => value.as_bool()?,
             None => false,
         };
-        if peer_only && exclusive_origin {
+        let adaptive_origin = match args.get("adaptiveOrigin") {
+            Some(value) => value.as_bool()?,
+            None => false,
+        };
+        if (peer_only && exclusive_origin) || (adaptive_origin && (peer_only || exclusive_origin)) {
             return None;
         }
         if peer_only {
             Transfer::new_peer_only(config, ms(size), sha256, &pieces, ms(deadline))
         } else {
             let transfer = Transfer::new(config, ms(size), sha256, &pieces, ms(deadline))?;
-            if exclusive_origin {
+            if adaptive_origin {
+                transfer.with_adaptive_origin()
+            } else if exclusive_origin {
                 transfer.with_exclusive_origin()
             } else {
                 Some(transfer)
@@ -1178,7 +1185,7 @@ mod exclusive_origin_tests {
 
     #[test]
     fn exclusive_origin_capability_and_creation_are_explicit() {
-        assert_eq!(rs_xfer_capabilities(), 7);
+        assert_eq!(rs_xfer_capabilities(), 15);
         for enabled in [None, Some(false), Some(true)] {
             let mut input = json!({"sha256": "a".repeat(64), "pieces": ["a".repeat(64)]});
             if let Some(enabled) = enabled {

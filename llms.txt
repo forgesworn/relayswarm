@@ -259,6 +259,12 @@ RelaySwarm and Kit are libraries; no ForgeSworn-hosted service is required.
 Applications choose their origin, relays and policy. Automated interoperability
 fixtures use temporary loopback servers, not a public pilot deployment.
 
+The browser loader offers opt-in adaptiveRanges, bufferedMixedMinBytes,
+bufferedCommitmentLookahead and directPeerDownloads. The demo exposes
+delivery details. The field:dashboard command compares matched operator
+receipts and room plans locally. Verified peer credit and sampled route
+types alone cannot establish lower provider egress or cost.
+
 ## ForgeSworn ecosystem
 
 - [ForgeSworn library guide](https://forgesworn.dev/llms.txt): Find related libraries, tools and integration guides by task and runtime.

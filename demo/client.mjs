@@ -1,4 +1,5 @@
 import Hls from "hls.js";
+import { routeClass } from "../src/browser/range-traffic.mjs";
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools/pure";
 import { createPersistentUploadBudget } from "./upload-budget.mjs";
 import { createMediaRecovery } from "./media-recovery.mjs";
@@ -42,12 +43,19 @@ const fieldOptions = (() => {
   const query = new URLSearchParams(location.search ?? ""), trace = Number(query.get("trace") ?? 0);
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
     const liveSync = query.get("qualificationLiveSync");
-    return { multiHolder: true, abrIgnorePeers: true, traceRequests: 0, zeroBudgetPeerRace: true, lateHaveRace: true,
+    const adaptive = query.get("qualificationAdaptive") === "1";
+    return { multiHolder: true, abrIgnorePeers: true, traceRequests: trace === 32768 ? trace : 0,
+      adaptiveRanges: adaptive, bufferedMixedMinBytes: adaptive ? 512 * 1024 : 0, zeroBudgetPeerRace: true, lateHaveRace: true,
       sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
+      bufferedCommitmentLookahead: query.get("qualificationWarmAhead") === "0" && query.get("qualificationCommitmentLookahead") === "1",
       steadyPeerWindow: query.get("steadyPeerWindow") === "1",
       liveSyncDuration: liveSync === "8" || liveSync === "11" ? Number(liveSync) : undefined };
   }
-  return { multiHolder: query.get("multiHolder") === "1", abrIgnorePeers: query.get("abrIgnorePeers") === "1", traceRequests: Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0 };
+  const adaptive = query.get("adaptive") === "1";
+  return { multiHolder: adaptive || query.get("multiHolder") === "1",
+    ...(adaptive ? { adaptiveRanges: true, bufferedMixedRanges: true, bufferedMixedMinBytes: 512 * 1024,
+      zeroBudgetPeerRace: true, sustainablePeerWait: true, bufferedCommitmentLookahead: true } : {}),
+    ...(query.get("directPeerDownloads") === "1" ? { directPeerDownloads: true } : {}), abrIgnorePeers: query.get("abrIgnorePeers") === "1", traceRequests: Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0 };
 })();
 const swarmTrace = () => fieldOptions.traceRequests && swarm ? { trace: swarm.trace() } : {};
 let deliveryPolicy = { mode: null, revision: 0, telemetry: false }, policyUnavailable = true;
@@ -176,6 +184,7 @@ function configure(chosenMode = byId("mode").value) {
   const upload = configuredPeerSettings.upload && byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady;
   const mayReserveUpload = () => upload && configuredPeerSettings === appliedPeerSettings && byId("upload").checked && peerAuthorityFresh(configuredSession);
   const swarmOptions = { ...fieldOptions };
+  if (mode !== "peer-first") swarmOptions.bufferedCommitmentLookahead = false;
   if (mode !== "peer-first" || !upload) {
     if (swarmOptions.warmAhead) swarmOptions.warmAhead = false;
     if (swarmOptions.steadyPeerWindow) swarmOptions.steadyPeerWindow = false;
@@ -226,7 +235,23 @@ function render() {
   byId("allowance-used").textContent = `${bytes(budget.spent)} of ${bytes(allowance)} reserved in this browser${!budget.available ? " · persistent allowance unavailable; uploading disabled" : budget.spent >= allowance ? " · allowance exhausted; uploading stopped" : ""}`;
   byId("peers").textContent = String(metrics?.peers.connected || 0);
   byId("detail").textContent = `${total.peerFirstLoads} verified peer-first loads · ${player.stalls} playback stalls · ${player.fragmentsLoaded} media fragments loaded`;
+  renderDelivery(metrics);
   renderAccount();
+}
+function renderDelivery(metrics) {
+  const field = (name, value) => { byId("delivery-" + name).textContent = value; };
+  const seconds = ms => (ms / 1000).toFixed(2) + " s";
+  field("startup", player.startupMs === null ? "Waiting" : seconds(player.startupMs));
+  field("lag", hls?.latestLevelDetails?.live === true && Number.isFinite(hls.latency) ? seconds(hls.latency * 1000) : "Unavailable");
+  field("stall", seconds(player.stallMs + (stallAt === null ? 0 : elapsed() - stallAt)));
+  field("origin", native || !observer ? "Unavailable" : bytes(network.encodedOriginMediaBytes));
+  const paths = { direct: 0, relay: 0, unknown: 0 };
+  for (const [pair, count] of Object.entries(metrics?.peers?.candidatePairs ?? {})) paths[routeClass(pair)] += count;
+  field("paths", metrics && metrics.mode !== "off" ? [paths.direct, paths.relay, paths.unknown].join(" / ") : "—");
+  const traffic = metrics?.core?.multiHolder?.enabled && metrics.core.multiHolder.traffic;
+  for (const [name, key] of [["direct", "directPeerBytes"], ["turn", "relayPeerBytes"], ["unknown", "unknownPeerBytes"],
+    ["overlap", "overlapBytes"], ["repeat", "repeatedHttpBytes"]]) field(name, traffic ? bytes(traffic[key]) : "—");
+  field("cancelled", traffic ? String(traffic.cancelledRanges) : "—");
 }
 function renderAccount() {
   const providers = accountBudget.providers(), account = accountBudget.snapshot();

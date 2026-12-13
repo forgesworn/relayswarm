@@ -323,3 +323,19 @@ test("worker failure and malformed result frames retire pending work instead of 
     assert.deepEqual(failures, [malformed ? "invalid-response" : "worker-error"]);
   }
 });
+
+test("an adaptive transfer has the same short tail and recovery in the worker and inline", async t => {
+  const { client } = await real(t), core = await loadCore(module), bytes = object(10 * 65536 + 8192);
+  const options = config(bytes, { adaptiveOrigin: true, deadline: 1600, originReserveMs: 0 });
+  const direct = core.transfer(options), remote = await client.transfer(options);
+  t.after(() => { direct.free(); remote.free(); core.retire(); });
+  const input = { peers: [[1, 25, 20]], origin: [0, 2000] };
+  const started = await remote.start(1000, input);
+  assert.deepEqual(started, direct.start(1000, input));
+  assert.deepEqual(started.commands.find(c => c.t === "request").p, [10, 11]);
+  assert.deepEqual(await remote.failed(1150, 1), direct.failed(1150, 1));
+  for (const value of [{ adaptiveOrigin: "yes" }, { peerOnly: true }, { exclusiveOrigin: true }]) {
+    await assert.rejects(client.transfer({ ...options, ...value }), { code: "invalid-transfer" });
+    assert.equal(core.transfer({ ...options, ...value }), null);
+  }
+});

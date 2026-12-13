@@ -105,6 +105,24 @@ those opt-ins. An operator's origin-only policy stops uploading immediately.
 Local receipts retain failed control requests and bounded renewal observations;
 these timings do not identify the cause of a network timeout.
 
+### Inspect delivery in the demo
+
+Expand **Delivery details** for startup, current live delay, time stalled and
+browser-observed origin media bodies. The current peer session lists link
+types sampled at connection, fresh verified range bytes by route, completed
+range overlap, repeated HTTP bytes and cancellations. The browser may receive
+extra data before cancellation. These observations do not establish provider
+savings.
+
+On a publisher using piece commitments, open `/?adaptive=1` and select
+**Verified peer-first** to try a 512 KiB signed-size threshold, disjoint
+buffered ranges, the cached race, sustainable wait and one-fragment proof
+lookahead. This leaves the playback target and upload consent unchanged.
+Add `&directPeerDownloads=1` to exclude relayed and unknown routes when
+selecting downloads. ICE may change later. See the [host options](../INTEGRATION.md#options)
+for the provider reuse contract and [accounting scope](../INTEGRATION.md#measuring-adaptive-delivery).
+Remove the flags to restore the normal demo policy.
+
 ## Qualify live playback with both FFmpeg builds
 
 This profile qualifies playback with two actual FFmpeg executables. For native
@@ -431,6 +449,29 @@ for other holder limits. Loopback traces test the tool only; they do not set sch
 ```bash
 node scripts/field-cost-report.mjs /private/path/field-cost-receipt.json /private/path/room-plan.json
 ```
+
+For a local HTML comparison, run the following command from the source checkout.
+
+```bash
+npm run field:dashboard -- /private/path/field-cost-receipt.json /private/path/room-plan.json /private/path/comparison.html
+```
+
+The dashboard requires the separate plan. It creates a new self-contained
+file with owner-only permissions on POSIX and refuses to overwrite a file.
+It shows the highest per-viewer p95 lag in each window, separate origin,
+TURN and signalling totals, aggregate changes and estimated cost per viewer
+hour. Missing counters or tariffs leave the affected comparisons unassessed.
+Keep the output private.
+
+For planned quality switches, add an optional `phases` array to each receiving
+role in the plan. Each interval specifies `startMs` and `endMs` relative to
+that viewer's arrival, plus displayed `width` and `height` at or above the
+overall quality floor. Use up to 256 ordered, non-overlapping intervals within
+the planned exposure. In each window, supply the same intervals on that
+viewer with positive displayed `frames`, positive `audioBytes` and
+`verifiedPeerBytes` (zero for origin only, positive for peer first). A
+missing or mismatched interval fails validation. These are operator-supplied
+observations. Keep the underlying player evidence for independent review.
 
 Use the same exact source, media, viewer roles and matched viewing experience
 for complete origin-only and peer-first room windows. Save a separate private

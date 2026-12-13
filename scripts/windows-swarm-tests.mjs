@@ -22,12 +22,14 @@ export const modelNames = [
 ];
 export const escapeTestName = value => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 const models = `^(?:${modelNames.map(escapeTestName).join('|')})$`;
+const lookahead = '^buffered commitment lookahead on genuine demand: ';
 const mixed = '^(?:buffered mixed |owned warm |owned steady warm |real Core contrasts legacy warm )';
 const mixedA = '^(?:owned warm |owned steady warm |real Core contrasts legacy warm |buffered mixed (?:retains a shorter absolute parent|whole fallback |entry clock |cached handoff |preserves measured source recovery ))';
 const mixedC = '^buffered mixed (?:leaves the next source recovery |retires peer work |verifies a pre-cap |discards physical peer )';
 export const partitions = {
-  base: { files, skip: `(?:${models}|${mixed})` },
+  base: { files, skip: `(?:${models}|${mixed}|${lookahead})` },
   models: { files: [hardening], include: models },
+  lookahead: { files: [hardening], include: lookahead },
   'mixed-a': { files: [hardening], include: mixedA },
   'mixed-b': { files: [hardening], include: mixed, skip: `(?:${mixedA}|${mixedC})` },
   'mixed-c': { files: [hardening], include: mixedC },
@@ -68,7 +70,7 @@ function main(args) {
     return;
   }
   assert.ok(args.length === 1 && Object.hasOwn(partitions, args[0]),
-    'usage: windows-swarm-tests.mjs base|models|mixed-a|mixed-b|mixed-c OR --classify|--list census.json');
+    'usage: windows-swarm-tests.mjs base|models|lookahead|mixed-a|mixed-b|mixed-c OR --classify|--list census.json');
   const partition = partitions[args[0]], command = ['--test', '--test-reporter=tap'];
   if (partition.include) command.push('--test-name-pattern', partition.include);
   if (partition.skip) command.push('--test-skip-pattern', partition.skip);
