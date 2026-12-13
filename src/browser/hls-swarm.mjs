@@ -1,4 +1,3 @@
-import { observeRangeTraffic, rangeTraffic, routeClass } from "./range-traffic.mjs";
 // Peer-assisted live HLS for hls.js: shadow measurement and authenticated
 // peer-first loading with a bounded wait before the original HTTP loader.
 //
@@ -26,6 +25,7 @@ import { observeRangeTraffic, rangeTraffic, routeClass } from "./range-traffic.m
 // play from the origin for ever, which is the failure that makes peer-assist
 // look useless exactly when an audience is growing.
 
+import { observeRangeTraffic, rangeTraffic, routeClass } from "./range-traffic.mjs";
 import { ORIGIN_CLOCK_SAMPLES, originClockOffsetMs, originClockSummary } from "./origin-clock.mjs";
 import { generateSecretKey } from "nostr-tools/pure";
 import { RelayPool, RelaySwarmSession, validTicket } from "../relay-session.mjs";
@@ -3094,6 +3094,13 @@ class HlsSwarm {
       this.#peerEligibility(context, budgetMs, "aborted-before-eligibility", null, budgetGeometry, undefined, undefined, false, traceLoad);
       return null;
     }
+    // A route excluded by the host cannot become an eligible holder by
+    // advertising this object again. Avoid spending its wait budget or
+    // fetching a commitment solely for those links.
+    if (this.options.directPeerDownloads && ![...this.links.values()].some(link => this.#downloadRoute(link) && !link.closed)) {
+      this.#peerEligibility(context, budgetMs, "no-have-no-wait", false, budgetGeometry, undefined, undefined, false, traceLoad);
+      return null;
+    }
     if (plan.cachedOnly) {
       let cachedEntry;
       const matching = (atEntry) => {
@@ -3147,7 +3154,7 @@ class HlsSwarm {
     }
     // What the diagnostic rows and the holder bookkeeping below refer to.
     const demand = { key, rendition, context: holderContext, recorded: false, asked: new Set(), row: null };
-    const coordinated = ![...this.links.values()].some((peer) => peer.have.has(key));
+    const coordinated = ![...this.links.values()].some((peer) => this.#downloadRoute(peer) && peer.have.has(key));
     if (coordinated && !this.#shouldWaitForOrigin(key, rendition, context)) {
       this.#peerEligibility(context, budgetMs, "no-have-no-wait", false, budgetGeometry, undefined, demand, false, traceLoad);
       return null;
@@ -3262,7 +3269,11 @@ class HlsSwarm {
       plan.declineToCached = true;
       return null;
     }
-    if (commitment.v === 3 && this.options.multiHolder) {
+    // The smaller object still goes through whole-body size, hash and
+    // expiry checks. An explicit worker keeps ownership of schema 3.
+    const smallWhole = plan.adaptive && !plan.cachedOnly && !plan.peerOnly &&
+      this.options.transferWorkerUrl === undefined && commitment.size < this.options.bufferedMixedMinBytes;
+    if (commitment.v === 3 && this.options.multiHolder && !smallWhole) {
       const multi = await this.#multiHolder(context, signal, plan, key, commitment, discoveryContext, traceLoad);
       if (multi !== undefined) {
         if (multi && coordinated) this.counters.coordinatedPeerLoads += 1;
@@ -3310,10 +3321,10 @@ class HlsSwarm {
       if (trialLink) this.peerSelection.markSelected(trialLink);
       const link = trialLink ?? this.peerSelection.select([...this.links.values()].filter(peer => this.#peerFree(peer)), key, tried, commitment.size, room);
       if (!link) {
-        if (![...this.links.values()].some((peer) => !peer.closed && !tried.has(peer.pubkey) && peer.have.has(key) && fits(peer, room))) {
+        if (![...this.links.values()].some((peer) => this.#downloadRoute(peer) && !peer.closed && !tried.has(peer.pubkey) && peer.have.has(key) && fits(peer, room))) {
           this.counters.peerNoFit += 1;
           // Holders whose own estimate does not fit, and links already asked and failed.
-          this.#recordOutcome(demand, { unfit: [...this.links.values()].filter((peer) => !peer.closed && !tried.has(peer.pubkey) && peer.have.has(key) && !fits(peer, room)).map((peer) => peer.pubkey) });
+          this.#recordOutcome(demand, { unfit: [...this.links.values()].filter((peer) => this.#downloadRoute(peer) && !peer.closed && !tried.has(peer.pubkey) && peer.have.has(key) && !fits(peer, room)).map((peer) => peer.pubkey) });
           return null;
         }
         await this.#waitForHave(key, Math.min(100, plan.deadline - now()), signal);

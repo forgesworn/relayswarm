@@ -24,6 +24,27 @@
         </div>
         <p class="hint">Peer payload measures verified media, not wire traffic or net bandwidth savings.</p>
         <p id="detail" class="muted">Measurements begin when playback starts.</p>
+        <details class="delivery" id="delivery">
+          <summary>Delivery details</summary>
+          <h2>Playback since start</h2>
+          <dl>
+            <div><dt>Startup</dt><dd id="delivery-startup">Waiting</dd></div>
+            <div><dt>Live delay</dt><dd id="delivery-lag">Unavailable</dd></div>
+            <div><dt>Time stalled</dt><dd id="delivery-stall">0 s</dd></div>
+            <div><dt>Origin media bodies</dt><dd id="delivery-origin">Unavailable</dd></div>
+          </dl>
+          <h2>Current peer session</h2>
+          <dl>
+            <div><dt>Direct / TURN / unknown links opened</dt><dd id="delivery-paths">—</dd></div>
+            <div><dt>Verified direct pieces</dt><dd id="delivery-direct">—</dd></div>
+            <div><dt>Verified TURN pieces</dt><dd id="delivery-turn">—</dd></div>
+            <div><dt>Verified pieces on unknown routes</dt><dd id="delivery-unknown">—</dd></div>
+            <div><dt>Overlapping HTTP and peer bytes</dt><dd id="delivery-overlap">—</dd></div>
+            <div><dt>Repeated HTTP bytes</dt><dd id="delivery-repeat">—</dd></div>
+            <div><dt>Cancelled ranges</dt><dd id="delivery-cancelled">—</dd></div>
+          </dl>
+          <p class="hint">Routes are sampled when a link opens. Overlap covers completed range bodies on verified transfers. Cancelled requests may carry more bytes. Measuring savings requires a matched origin-only run.</p>
+        </details>
       </section>
       <section class="settings" aria-label="Playback settings">
         <form id="settings">

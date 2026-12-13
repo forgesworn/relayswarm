@@ -57,6 +57,32 @@ function readPair(windows, quality) {
   return { originOnly: origin, peerFirst: peer, viewerMs };
 }
 
+// Aggregate at-target time cannot demonstrate a particular quality switch.
+// The independently supplied plan fixes the intervals relative to each arm.
+// Only the receiving roles need this optional per-phase witness.
+function checkPhases(expected, role, exposure, windows, quality) {
+  requireValid(Array.isArray(expected) && expected.length > 0 && expected.length <= 256, "Invalid planned phases");
+  let lastEnd = 0;
+  for (const phase of expected) {
+    requireValid(onlyKeys(phase, ["startMs", "endMs", "width", "height"]) && whole(phase.startMs) &&
+      phase.startMs >= lastEnd && positive(phase.endMs) && phase.endMs > phase.startMs && phase.endMs <= exposure &&
+      positive(phase.width) && positive(phase.height) && phase.width >= quality.width && phase.height >= quality.height,
+    "Invalid rendition interval");
+    lastEnd = phase.endMs;
+  }
+  for (const arm of arms) {
+    const observed = windows[arm].viewers.get(role)?.phases;
+    requireValid(Array.isArray(observed) && observed.length === expected.length, "Missing rendition phases");
+    expected.forEach((target, index) => {
+      const sample = observed[index];
+      requireValid(record(sample) && Object.entries(target).every(([key, value]) => sample[key] === value) &&
+        positive(sample.frames) && positive(sample.audioBytes) && whole(sample.verifiedPeerBytes) &&
+        (arm === "peerFirst" ? sample.verifiedPeerBytes > 0 : sample.verifiedPeerBytes === 0),
+      "Unmatched rendition, playback or verified peer delivery in a planned phase");
+    });
+  }
+}
+
 function checkRoomPlan(plan, receipt, windows) {
   if (plan === undefined) return { status: "unassessed", reason: "missing-room-plan" };
   requireValid(onlyKeys(plan, ["version", "revision", "mediaSha256", "durationMs", "viewers"]) && plan.version === 1,
@@ -67,9 +93,14 @@ function checkRoomPlan(plan, receipt, windows) {
   requireValid(plan.durationMs === measured.durationMs, "Room window duration differs from the plan");
   requireValid(Array.isArray(plan.viewers) && plan.viewers.length > 0, "Expected a planned room roster with viewer exposure");
   const expected = new Map();
+  let matchedPhases = 0;
   for (const viewer of plan.viewers) {
-    requireValid(onlyKeys(viewer, ["role", "viewerMs"]) && label(viewer.role) && !expected.has(viewer.role) &&
+    requireValid(onlyKeys(viewer, ["role", "viewerMs", "phases"]) && label(viewer.role) && !expected.has(viewer.role) &&
       positive(viewer.viewerMs) && viewer.viewerMs <= plan.durationMs, "Invalid planned viewer role or exposure");
+    if (viewer.phases !== undefined) {
+      checkPhases(viewer.phases, viewer.role, viewer.viewerMs, windows, receipt.quality);
+      matchedPhases += viewer.phases.length;
+    }
     expected.set(viewer.role, viewer.viewerMs);
   }
   // readPair has already matched both arms by role, exposure and duration.
@@ -78,7 +109,8 @@ function checkRoomPlan(plan, receipt, windows) {
   for (const [role, viewerMs] of expected) {
     requireValid(measured.viewers.get(role).viewerMs === viewerMs, "Measured viewer exposure differs from the room plan");
   }
-  return { status: "matched-plan", viewerCount: expected.size, durationMs: measured.durationMs };
+  return { status: "matched-plan", viewerCount: expected.size, durationMs: measured.durationMs,
+    ...(matchedPhases ? { matchedPhases } : {}) };
 }
 
 function readTariff(tariff) {

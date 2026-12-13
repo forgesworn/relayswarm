@@ -55,6 +55,7 @@ class PC extends EventTarget {
   async createAnswer() { return { type: "answer", sdp: "address-bearing-sdp" }; }
   async setLocalDescription() {}
   async setRemoteDescription() {}
+  async getStats() { return new Map(); }
 }
 class Loader {
   stats = {};
@@ -1382,6 +1383,11 @@ const coreWasm = await readFile(new URL("../src/browser/relayswarm-core.wasm", i
 // Every export the loader requires, each trapping.
 const trappingCore = stubCore(Object.keys(CORE_FUNCTIONS));
 
+function initialRangeTraffic() {
+  return { adaptiveTransfers: 0, delivered: 0, objectBytes: 0, originBodyBytes: 0, peerCreditBytes: 0,
+    overlapBytes: 0, repeatedHttpBytes: 0, cancelledRanges: 0, directPeerBytes: 0, relayPeerBytes: 0, unknownPeerBytes: 0 };
+}
+
 test("the Rust core verifies peer-first commitments, and its rejection stands", async () => {
   const playback = peerPlaybackOptions(1000);
   const forged = signedFixture({ key: playback.key, sha256: createHash("sha256").update(playback.bytes).digest("hex") }, generateSecretKey());
@@ -1398,7 +1404,7 @@ test("the Rust core verifies peer-first commitments, and its rejection stands", 
     const metrics = fixture.swarm.metrics();
     assert.equal(metrics.segments.commitmentRejected, 1);
     assert.equal(metrics.segments.peerFirstLoaded, 1);
-    assert.deepEqual(metrics.core, { state: "ready", verifier: "wasm", selection: "wasm", discovery: "wasm", budget: "wasm", startup: "wasm", links: { wasm: 1, js: 0 }, fallbacks: 0, decided: { wasm: 2, js: 0 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
+    assert.deepEqual(metrics.core, { state: "ready", verifier: "wasm", selection: "wasm", discovery: "wasm", budget: "wasm", startup: "wasm", links: { wasm: 1, js: 0 }, fallbacks: 0, decided: { wasm: 2, js: 0 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), traffic: initialRangeTraffic(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
   } finally { await fixture.close(); }
 });
 
@@ -1414,7 +1420,7 @@ test("a trapping or unloadable core hands its links and verification to JavaScri
       const metrics = fixture.swarm.metrics();
       assert.equal(metrics.segments.peerFirstLoaded, 1);
       // The trapping core fails on the first link it opens, which then runs in JavaScript.
-      assert.deepEqual(metrics.core, { state: "failed", verifier: "js", selection: "js", discovery: "js", budget: "js", startup: "js", links: { wasm: 0, js: 1 }, fallbacks, decided: { wasm: 0, js: 1 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
+      assert.deepEqual(metrics.core, { state: "failed", verifier: "js", selection: "js", discovery: "js", budget: "js", startup: "js", links: { wasm: 0, js: 1 }, fallbacks, decided: { wasm: 0, js: 1 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), traffic: initialRangeTraffic(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
       assert.equal(metrics.errors.byStage.core, 1);
     } finally { await fixture.close(); }
   }
@@ -1430,7 +1436,7 @@ test("a core that answers malformed results retires and the loader carries on in
     const channel = await fixture.addPeer(new ServingChannel(playback.bytes, 5, [], "holder")).catch(() => null);
     await until(() => fixture.swarm.metrics().core.state === "failed");
     const { core, errors } = fixture.swarm.metrics();
-    assert.deepEqual({ ...core, links: core.links.wasm + core.links.js }, { state: "failed", verifier: "js", selection: "js", discovery: "js", budget: "js", startup: "js", links: 1, fallbacks: 1, decided: { wasm: 0, js: 0 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
+    assert.deepEqual({ ...core, links: core.links.wasm + core.links.js }, { state: "failed", verifier: "js", selection: "js", discovery: "js", budget: "js", startup: "js", links: 1, fallbacks: 1, decided: { wasm: 0, js: 0 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), traffic: initialRangeTraffic(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
     assert.equal(errors.byStage.core, 1);
     if (channel && core.links.js === 1) {
       channel.receive(JSON.stringify({ t: "have", keys: [playback.key] }));
@@ -1473,7 +1479,7 @@ test("the core option is checked and ignored outside peer-first", () => {
     assert.equal(createHlsSwarm({ ...base, relays: ["wss://relay.example"], coreWasm }).metrics().disabledReason, "invalid-core-wasm");
   }
   const swarm = createHlsSwarm({ ...base, relays: ["wss://relay.example"], coreWasm });
-  assert.deepEqual(swarm.metrics().core, { state: "off", verifier: "js", selection: "js", discovery: "js", budget: "js", startup: "js", links: { wasm: 0, js: 0 }, fallbacks: 0, decided: { wasm: 0, js: 0 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
+  assert.deepEqual(swarm.metrics().core, { state: "off", verifier: "js", selection: "js", discovery: "js", budget: "js", startup: "js", links: { wasm: 0, js: 0 }, fallbacks: 0, decided: { wasm: 0, js: 0 }, transferWorker: { state: "off", reason: null }, multiHolder: { enabled: false, transfers: 0, delivered: 0, late: 0, failed: 0, bans: 0, abandoned: 0, peerBytes: 0, originBytes: 0, unusedBytes: 0, originRanges: 0, originRangesIgnored: 0, peerFlow: initialPeerFlow(), traffic: initialRangeTraffic(), originRangeOutcomes: { payload: 0, "invalid-request": 0, "wrong-size": 0, "wrong-range": 0, error: 0, timeout: 0, abort: 0, exception: 0 }, timings: { durationMs: { p50: null, p90: null }, slowestRequestMs: { p50: null, p90: null }, requests: { p50: null, p90: null } } } });
   swarm.stop();
 });
 
@@ -8738,6 +8744,55 @@ test("zero-budget cached race option requires an explicit boolean", () => {
     swarm.stop();
   }
 });
+
+test("adaptive delivery options require explicit booleans", () => {
+  for (const name of ["directPeerDownloads", "adaptiveRanges", "bufferedCommitmentLookahead"]) {
+    const swarm = createHlsSwarm({ ...base, relays: ["wss://relay.example"], [name]: "false" });
+    assert.equal(swarm.metrics().disabledReason, name === "bufferedCommitmentLookahead"
+      ? "invalid-commitment-lookahead-option" : "invalid-adaptive-delivery");
+    swarm.stop();
+  }
+});
+
+for (const route of ["host", "relay", "unknown"]) {
+  test("direct peer download policy with route " + route, async t => {
+    t.mock.method(PC.prototype, "getStats", async () => new Map([
+      ["pair", { type: "candidate-pair", state: "succeeded", selected: true,
+        localCandidateId: "local", remoteCandidateId: "remote" }],
+      ["local", { candidateType: "host" }], ["remote", { candidateType: route }],
+    ]));
+    const f = await multiFixture(t, { holders: [{}], wholeOriginDelayMs: 10,
+      swarmOptions: { directPeerDownloads: true } });
+    try {
+      sameBytes(await f.load(), f.bytes);
+      const metrics = f.swarm.metrics(), direct = route === "host";
+      assert.equal(f.channels[0].wants.length > 0, direct);
+      assert.equal(f.wholeLoads.length, direct ? 0 : 1);
+      assert.equal(f.commitmentCalls, direct ? 1 : 0);
+      assert.equal(metrics.core.multiHolder.traffic.directPeerBytes > 0, direct);
+      assert.equal(metrics.core.multiHolder.traffic.relayPeerBytes, 0);
+      metrics.core.multiHolder.traffic.directPeerBytes = -1;
+      assert.ok(f.swarm.metrics().core.multiHolder.traffic.directPeerBytes >= 0);
+    } finally { await f.close(); }
+  });
+}
+
+for (const size of [200000, 512 * 1024]) {
+  test("adaptive buffered demand uses the signed size for whole or ranged requests at " + size, async t => {
+    const f = await multiFixture(t, { holders: [{}], size, wholeOriginDelayMs: 30,
+      swarmOptions: { adaptiveRanges: true, bufferedMixedMinBytes: 512 * 1024 } });
+    try {
+      f.hls.media = { currentTime: 10, paused: false, ended: false, seeking: false, readyState: 4, playbackRate: 1,
+        buffered: { length: 1, start: () => 0, end: () => 20 } };
+      sameBytes(await f.load(), f.bytes);
+      const ranged = size === 512 * 1024;
+      assert.ok(f.channels[0].wants.length);
+      assert.equal(Array.isArray(f.channels[0].wants[0]), ranged);
+      assert.equal(f.swarm.metrics().core.multiHolder.traffic.adaptiveTransfers, Number(ranged));
+      if (!ranged) assert.deepEqual(f.ranges, []);
+    } finally { await f.close(); }
+  });
+}
 
 test("buffered mixed minimum rejects invalid byte counts", () => {
   for (const bufferedMixedMinBytes of [-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1, "512"]) {

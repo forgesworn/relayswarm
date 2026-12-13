@@ -1,4 +1,5 @@
 import Hls from "hls.js";
+import { routeClass } from "../src/browser/range-traffic.mjs";
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools/pure";
 import { createPersistentUploadBudget } from "./upload-budget.mjs";
 import { createMediaRecovery } from "./media-recovery.mjs";
@@ -234,7 +235,23 @@ function render() {
   byId("allowance-used").textContent = `${bytes(budget.spent)} of ${bytes(allowance)} reserved in this browser${!budget.available ? " · persistent allowance unavailable; uploading disabled" : budget.spent >= allowance ? " · allowance exhausted; uploading stopped" : ""}`;
   byId("peers").textContent = String(metrics?.peers.connected || 0);
   byId("detail").textContent = `${total.peerFirstLoads} verified peer-first loads · ${player.stalls} playback stalls · ${player.fragmentsLoaded} media fragments loaded`;
+  renderDelivery(metrics);
   renderAccount();
+}
+function renderDelivery(metrics) {
+  const field = (name, value) => { byId("delivery-" + name).textContent = value; };
+  const seconds = ms => (ms / 1000).toFixed(2) + " s";
+  field("startup", player.startupMs === null ? "Waiting" : seconds(player.startupMs));
+  field("lag", hls?.latestLevelDetails?.live === true && Number.isFinite(hls.latency) ? seconds(hls.latency * 1000) : "Unavailable");
+  field("stall", seconds(player.stallMs + (stallAt === null ? 0 : elapsed() - stallAt)));
+  field("origin", native || !observer ? "Unavailable" : bytes(network.encodedOriginMediaBytes));
+  const paths = { direct: 0, relay: 0, unknown: 0 };
+  for (const [pair, count] of Object.entries(metrics?.peers?.candidatePairs ?? {})) paths[routeClass(pair)] += count;
+  field("paths", metrics && metrics.mode !== "off" ? [paths.direct, paths.relay, paths.unknown].join(" / ") : "—");
+  const traffic = metrics?.core?.multiHolder?.enabled && metrics.core.multiHolder.traffic;
+  for (const [name, key] of [["direct", "directPeerBytes"], ["turn", "relayPeerBytes"], ["unknown", "unknownPeerBytes"],
+    ["overlap", "overlapBytes"], ["repeat", "repeatedHttpBytes"]]) field(name, traffic ? bytes(traffic[key]) : "—");
+  field("cancelled", traffic ? String(traffic.cancelledRanges) : "—");
 }
 function renderAccount() {
   const providers = accountBudget.providers(), account = accountBudget.snapshot();
