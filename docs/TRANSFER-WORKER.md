@@ -36,7 +36,7 @@ asset. Existing browser worker/module capabilities and the host's content
 policy must permit the supplied URL; refusal goes to HTTP. Installed-package
 bundlers can resolve the entry as `relayswarm/transfer-worker`, for example
 from a companion entry containing `import "relayswarm/transfer-worker"`.
-The v0.5.0 release supplies the versioned worker alongside the browser
+The v0.6.0 release supplies the versioned worker alongside the browser
 bundle, WASM, build metadata and checksum manifest. Use one release version
 for all three browser assets. [Getting started](GETTING-STARTED.md#use-the-optional-shared-core).
 

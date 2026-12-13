@@ -3,7 +3,7 @@
 > Experimental peer-assisted HLS video delivery with WebRTC data channels,
 > Nostr relay rendezvous, author-signed segment commitments and an hls.js
 > loader. A separate native Node path uses HyperDHT and Noise. MIT licensed;
-> v0.5.0 is available as an immutable experimental GitHub prerelease. It adds native Sapflow ingest and HLS packaging alongside FFmpeg. Production acceptance remains open.
+> v0.6.0 is available as an immutable experimental GitHub prerelease. It adds opt-in adaptive buffered delivery, commitment lookahead and private provider comparisons. Production acceptance remains open.
 
 Needs: Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
 
@@ -16,7 +16,7 @@ source demo runs with `npm run demo`; synthetic media needs ffmpeg/libx264.
 The original WebRTC CLI signs plaintext SDP and uses a digest supplied by its
 seeder. The browser loader and shared session wire version 3 use pairwise
 NIP-44-encrypted signals; the native path encrypts dial authorisation and uses
-Noise for transfer. Package version 0.5.0 on main, session version 3, commitment schemas
+Noise for transfer. Package version 0.6.0 on main, session version 3, commitment schemas
 1/2/3 (3 experimental) and metrics version 2 are distinct. Swift RelaySwarmKit v0.6.0
 adopts the released core and supports wire version 3 and signed schemas 1/2/3,
 with actual SDK/two-holder Chrome loopback proof;
@@ -193,7 +193,7 @@ original-4K candidate passed a bounded 45.5-second window: 6,553,600 verified
 peer bytes, zero reported post-first-frame stalls and zero dropped frames.
 Earlier longer-window interruptions remain recorded; sustained continuity
 and net benefit remain open. Browser-cache bytes are separate from wire traffic.
-v0.5.0 includes transferWorkerUrl: an explicitly packaged companion
+v0.6.0 includes transferWorkerUrl: an explicitly packaged companion
 warms asynchronously from the already compiled module and runs the same Rust
 schema-3 transfer facade off the main thread. Worker warm-up, limits and failure
 retain HTTP; cancelled/late results cannot credit peer media. Sync/native APIs
@@ -300,7 +300,7 @@ types alone cannot establish lower provider egress or cost.
 
 - [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, paired Sapflow and stock FFmpeg HD/UHD playback, crash recovery, durable reporting, hosted Swift and Chrome transfer, field results and remaining gates.
 - [Earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md): Dated checkpoints, CI/soak measurements, distribution proof and failures up to the v0.2.1 prerelease of 21 October 2026.
-- [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md): v0.5.0 Sapflow packaging, cold-switch continuity, the transfer worker and historical release evidence.
+- [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md): v0.6.0 adaptive delivery, operator reporting and historical release evidence.
 - [Maintaining the docs](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/MAINTAINING-DOCS.md): AI-context generation, link/freshness checks and public metadata.
 
 ## Optional

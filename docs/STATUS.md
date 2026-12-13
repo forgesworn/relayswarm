@@ -3,6 +3,64 @@
 [Documentation](README.md) · [Field-test guide](FIELD-TEST.md) ·
 [Changelog](../CHANGELOG.md) · [Earlier evidence](STATUS-HISTORY.md)
 
+## v0.6.0 prerelease (13 December 2026)
+
+The immutable v0.6.0 tag points to `1c45e1e100b3fb801bcf29af852027e1997492cd`.
+All 14 public files matched the tagged workflow and passed GitHub
+attestation verification. Chrome reassembled 2,367,488 verified bytes
+with the packaged loader and WASM. Swift and Android consumer checks
+ran against the tagged archives. The release remains experimental.
+
+[Release downloads](https://github.com/forgesworn/relayswarm/releases/tag/v0.6.0) ·
+[Tagged CI](https://github.com/forgesworn/relayswarm/actions/runs/49056972987) ·
+[Installation and verification](GETTING-STARTED.md) ·
+[Paired broadcaster recovery](https://github.com/forgesworn/relayswarm/actions/runs/49055192284)
+
+### Adaptive delivery on loopback
+
+Two Chrome viewers played 720p, 1080p and 2160p with stock FFmpeg 8.0.1,
+in-house FFmpeg 9.1 and native Sapflow `10d3caf`. The tested browser
+code at `c73b8f8` is identical to the release. The final change split
+the required Windows tests across runners. Each pair used the same
+compressed inputs in 36-second rooms with fixed quality. The control
+already used peer delivery. Only the receiving viewer enabled the
+adaptive options in the adaptive rooms. All 18 rooms showed advancing video and
+decoded audio with no stalls. The stock 2160p control dropped one
+frame and adaptive Sapflow 2160p dropped two.
+
+The table shows the change in observed HTTP media body bytes across
+both viewers, adaptive minus control. Negative values mean fewer bytes.
+
+| Packager | 720p | 1080p | 2160p |
+| --- | ---: | ---: | ---: |
+| Stock FFmpeg | −421,276 | −8,965,114 | −19,642,413 |
+| In-house FFmpeg | +727,230 | +5,266,932 | −9,930,838 |
+| Native Sapflow | +479,119 | +4,296,556 | +3,796,265 |
+
+Completed range overlap was zero in all nine adaptive rooms. Overall
+HTTP media bytes fell in four pairs and rose in five. The media sets
+can differ near the measurement boundaries. For example, 2160p
+Sapflow used 257,516 fewer HTTP bytes on the matched objects alone.
+These short observations cannot establish provider savings. The adaptive
+options default to off. Physical-device, public-network, sustained
+playback and production qualification remain open.
+
+### Switching from 720p to 2160p on loopback
+
+A separate run used native Sapflow `0f2b3b8` with the same two FFmpeg
+builds. A capture check found 1,740 common video packets at each
+resolution and 2,719 common AAC packets. Both viewers requested 2160p 12 seconds
+after the receiving viewer started. The three control rooms and three
+adaptive rooms all showed progressing video and audio with no stalls
+or dropped frames on the final repeat. Each adaptive receiver accepted
+27 high-rendition media segments from peers. Donor and receiver delay
+targets stayed at eight and eleven seconds respectively.
+
+Earlier attempts on this shared Mac recorded stalls and dropped frames
+with all three packagers. In the first paired run, both stock FFmpeg
+rooms stalled. The other four rooms passed. Host load varied between
+runs. This evidence leaves switch performance under load unresolved.
+
 ## v0.5.0 prerelease (12 December 2026)
 
 The immutable v0.5.0 tag points to `26143e520c42cbccdeb527ec21db11af1a9369bb`.
