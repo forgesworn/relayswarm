@@ -3,7 +3,7 @@
 > Experimental peer-assisted HLS video delivery with WebRTC data channels,
 > Nostr relay rendezvous, author-signed segment commitments and an hls.js
 > loader. A separate native Node path uses HyperDHT and Noise. MIT licensed;
-> v0.4.5 (the v0.4.4 source with a ws security pin) is available as an experimental GitHub prerelease. Production acceptance remains open.
+> v0.5.0 is available as an immutable experimental GitHub prerelease. It adds native Sapflow ingest and HLS packaging alongside FFmpeg. Production acceptance remains open.
 
 Needs: Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
 
@@ -16,7 +16,7 @@ source demo runs with `npm run demo`; synthetic media needs ffmpeg/libx264.
 The original WebRTC CLI signs plaintext SDP and uses a digest supplied by its
 seeder. The browser loader and shared session wire version 3 use pairwise
 NIP-44-encrypted signals; the native path encrypts dial authorisation and uses
-Noise for transfer. Package version 0.4.4 on main (release v0.4.5 is 0.4.5), session version 3, commitment schemas
+Noise for transfer. Package version 0.5.0 on main, session version 3, commitment schemas
 1/2/3 (3 experimental) and metrics version 2 are distinct. Swift RelaySwarmKit v0.6.0
 adopts the released core and supports wire version 3 and signed schemas 1/2/3,
 with actual SDK/two-holder Chrome loopback proof;
@@ -53,7 +53,7 @@ decision before spending allowance or sending media. Native Chrome/WASM loopback
 checks retain the same connection through three admission-ticket rotations;
 refusal, timeout and shutdown prevent delivery. Distributed R70 retention, TURN
 renewal and physical-device/public-NAT acceptance remain open.
-The unreleased browser loader also carries explicit object framing 2 in its
+The browser loader also carries explicit object framing 2 in its
 existing encrypted SDP offer/answer when ranges are enabled; admission, current
 negotiation and successful remote SDP installation gate acceptance. Two-factory
 ordered-transport tests cover late presence loss, not physical playback.
@@ -67,16 +67,16 @@ each segment/part duration less measured origin recovery with a 25% and 100 ms
 margin. Independent cached-peer races retain their window beside immediate HTTP.
 Current main requires measured HTTP recovery before allowing a serial wait;
 unknown origin timing keeps HTTP immediate and cached/late-HAVE races parallel.
-Unreleased accepted-peer stats preserve known aborted=false through losing-XHR
+Accepted-peer stats preserve known aborted=false through losing-XHR
 disposal, including hls.js synchronous success cleanup. Actual hls.js 1.7.3
 regressions cover delivery identity, abort/unknown states and cleanup exceptions.
 This correctness fix adds no transfer policy or measured performance benefit.
-Unreleased whole-origin completion retains eligible bytes under its already-known
+Whole-origin completion retains eligible bytes under its already-known
 key and announces HAVE before withdrawing FETCH, including synchronous hls.js
 disposal. Actual hls.js regressions cover ordinary, cached-race and late-race
 ordering. No lease extension, new receiver trust or measured traffic saving is
 claimed.
-Unreleased steadyPeerWindow is off by default (peer-first, serve and
+The steadyPeerWindow option is off by default (peer-first, serve and
 multiHolder): FETCH leases are renewed every second for the life of an origin
 claim and withdrawn only after the HAVE; a genuine zero-budget demand with
 buffer headroom waits, inside a window of at most maxPeerWaitMs, only on a
@@ -87,7 +87,7 @@ remaining parent budgets. Lapsed leases and failed take-ups cool a link for
 records the verified flow it moved. metrics().steadyPeerWindow reports counts
 only, including leaseYields and leaseYieldsLapsed. Unit-tested, not
 field-qualified.
-Unreleased warmAhead is disabled by default: bounded future main-fragment
+The warmAhead option is disabled by default: bounded future main-fragment
 loads share the existing held cache and coalesce with genuine player demand.
 Current signed authority and content hashes gate cache reuse; local reuse,
 raw verified peer reception and consumed peer payload remain distinct.
@@ -102,7 +102,7 @@ and existing fit/useful-unknown/refresh/cooldown-blocked/known-slow model
 evaluations. Latest numeric snapshots and no-model candidate counts are copied,
 without peer IDs or payloads. These diagnostics change no usefulness, cooldown,
 admission or deadline policy and establish no playback performance improvement.
-An unreleased correction retains current-transfer fresh verified-piece
+A correction retains current-transfer fresh verified-piece
 usefulness only across an explicitly owned successful positive binary HTTP winner,
 before releasing its guarded lease and anchored to actual credit time. It can
 permit existing unknown-flow admission, without Hls credit or a fitted rate.
@@ -116,7 +116,7 @@ Other positive progress still cancels immediately, including after a binary clai
 Owned positive success may validate before queued retirement, including an already
 queued success. Progress alone never proves usefulness, peer handoff
 remains blocked, and no deadline or peer wait budget is extended.
-Unreleased startupBufferTarget is null by default. A host-provided fresh raw
+The startupBufferTarget option is null by default. A host-provided fresh raw
 HLS target enables one-shot verified startup buffering within the existing
 startup-only four-object and twelve-second/parent limits. startupBufferMaxBytes
 defaults to 24 MiB, with an explicit host choice up to 32 MiB including the held
@@ -169,14 +169,14 @@ actual recording wrap plus over 61 seconds afterwards. Steady warm-ahead stayed
 off. Long-run accepted peer shares were 12.02%/6.65%; this is not net bandwidth
 saving or physical-phone/NAT/public-TURN qualification. Summary:
 https://github.com/forgesworn/forgesworn.dev/blob/main/docs/evidence/prepared-room-4k-20261026.json
-Unreleased uploadPacing also defaults off: canonical pieces may wait in a
+The uploadPacing option also defaults off: canonical pieces may wait in a
 bounded 250 ms refill FIFO without increasing upload rate, burst or quota.
 High-level multi-holder link leases precede asynchronous worker creation;
 queue time and reservation counts never imply accepted peer delivery.
 Its matching WASM upload ABI copies only the requested range instead of the
 whole held object per request. These are bounded-policy and byte-copy changes;
 physical iPhone/iPad and Pixel/Vanadium continuity remains unverified.
-Unreleased latePeerRace defaults off: a still-running genuine whole-fragment
+The latePeerRace option defaults off: a still-running genuine whole-fragment
 HTTP request with no previous peer plan may make one first attempt using a
 newly accepted exact-HAVE peer, with fresh authority and unchanged HTTP.
 Its original genuine-demand window, peer-arm cap and original HTTP deadline
@@ -193,7 +193,7 @@ original-4K candidate passed a bounded 45.5-second window: 6,553,600 verified
 peer bytes, zero reported post-first-frame stalls and zero dropped frames.
 Earlier longer-window interruptions remain recorded; sustained continuity
 and net benefit remain open. Browser-cache bytes are separate from wire traffic.
-Unreleased source adds transferWorkerUrl: an explicitly packaged companion
+v0.5.0 includes transferWorkerUrl: an explicitly packaged companion
 warms asynchronously from the already compiled module and runs the same Rust
 schema-3 transfer facade off the main thread. Worker warm-up, limits and failure
 retain HTTP; cancelled/late results cannot credit peer media. Sync/native APIs
@@ -205,7 +205,7 @@ decline this mode safely; unsupported creation does not retire mixed transfers.
 Experimental lateHaveRace is separately opt-in: actual matching HAVE on
 load-entry connections may start one peer arm within that same original
 window while HTTP runs. It adds no origin range, new peer or deferred HTTP.
-Unreleased bufferedMixedRanges defaults off and requires healthy buffered
+The bufferedMixedRanges option defaults off and requires healthy buffered
 genuine demand, captured framing-2 HAVE and measured source recovery.
 An unknown holder may use the existing initial one-piece probe and cooldown.
 Its verified refill can take only unissued source work, with one initial tail
@@ -278,7 +278,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 - [Documentation index](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/README.md): Routes for installation, integration, security and evidence.
 - [Getting started](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/GETTING-STARTED.md): Exact tarball, pinned Git, bundle, checksums and source-demo instructions.
 - [hls.js integration](https://raw.githubusercontent.com/forgesworn/relayswarm/main/INTEGRATION.md): Options, verified peer delivery callback, accepted peer connection snapshots, consent, admission, metrics, commitments and stop semantics.
-- [Transfer worker](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/TRANSFER-WORKER.md): Explicit companion packaging, shared Rust verification/scheduling, bounded queues and cancellation; unreleased source with separate field gates.
+- [Transfer worker](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/TRANSFER-WORKER.md): Explicit companion packaging, shared Rust verification/scheduling, bounded queues and cancellation and field gates.
 - [API reference](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/API.md): Module exports; browser, publisher, relay/session and native primitives. Experimental opt-in peer supply hints allow origin-sustainable ABR ties only. Optional bounded trace rows join whole HTTP starts, first positive payload callbacks, abort requests and observed terminals by numeric load alias; loader statistics are not wire-byte accounting.
 - [Publisher/player field test](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/FIELD-TEST.md): Supported HLS subset, demo media worker, HTTPS trials, verified peer payload counters, matched room HTTP measurement, offline provider egress and tariff comparison against a room roster plan, and device/network gates.
 - [Spry TURN interoperability](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/interop/spry-turn.md): Forced relay-only HLS tests with the public v0.2.1 binary and separate viewer credentials. UDP passed; TCP/TLS carried verified media but missed the timing gate; TLS also lacked an active selected path at the final sample. Earlier shared-principal quota errors are documented; loopback only.
@@ -294,7 +294,7 @@ fixtures use temporary loopback servers, not a public pilot deployment.
 
 - [Evidence and remaining work](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS.md): Dated releases, paired Sapflow and stock FFmpeg HD/UHD playback, crash recovery, durable reporting, hosted Swift and Chrome transfer, field results and remaining gates.
 - [Earlier evidence](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/STATUS-HISTORY.md): Dated checkpoints, CI/soak measurements, distribution proof and failures up to the v0.2.1 prerelease of 21 October 2026.
-- [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md): v0.4.5 ws security pin, v0.4.4 mixed-admission changes and historical release evidence.
+- [Changelog](https://raw.githubusercontent.com/forgesworn/relayswarm/main/CHANGELOG.md): v0.5.0 Sapflow packaging, cold-switch continuity, the transfer worker and historical release evidence.
 - [Maintaining the docs](https://raw.githubusercontent.com/forgesworn/relayswarm/main/docs/MAINTAINING-DOCS.md): AI-context generation, link/freshness checks and public metadata.
 
 ## Optional

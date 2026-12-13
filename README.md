@@ -6,7 +6,8 @@ concept uses HyperDHT and Noise for installed Node applications.
 
 **Needs:** Node.js 22.13+ or a browser. The internet, Nostr relays and an origin server you run. No money; a Nostr key signs segment commitments. The demo needs ffmpeg with libx264.
 
-The [v0.4.5 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.4.5), the v0.4.4 source with a `ws` security pin, is available from GitHub.
+The [v0.5.0 experimental prerelease](https://github.com/forgesworn/relayswarm/releases/tag/v0.5.0) is available from GitHub.
+It adds native Sapflow live ingest and HLS packaging alongside the FFmpeg broadcaster.
 Cached schema-3 media can combine a bounded peer fraction with origin pieces
 even when a whole-object peer estimate is late. Waiting for unavailable
 known-VOD main media requires a live same-key fetch lease from a contributor;
@@ -37,7 +38,7 @@ and [current source evidence](docs/STATUS.md).
 Install ffmpeg with libx264 for synthetic media, then:
 
 ```sh
-git clone --branch v0.4.5 --depth 1 https://github.com/forgesworn/relayswarm.git
+git clone --branch v0.5.0 --depth 1 https://github.com/forgesworn/relayswarm.git
 cd relayswarm
 npm ci
 npm run demo
@@ -72,13 +73,14 @@ native fallback. See [broadcasting](docs/BROADCASTING.md),
 ## Install the library
 
 The release supplies an installable tarball, a standalone browser ESM bundle,
-the optional WASM module and SHA-256 checksums. Apple and Android core assets
-are described in the [packaging guide](docs/CORE-PACKAGING.md).
+the optional WASM module, the transfer worker and SHA-256 checksums. The
+packaging guide describes the Apple and Android core assets.
+[Packaging guide](docs/CORE-PACKAGING.md).
 
 Install RelaySwarm and hls.js in your browser app.
 
 ```sh
-npm install https://github.com/forgesworn/relayswarm/releases/download/v0.4.5/relayswarm-0.4.5.tgz hls.js
+npm install https://github.com/forgesworn/relayswarm/releases/download/v0.5.0/relayswarm-0.5.0.tgz hls.js
 ```
 
 ```js
