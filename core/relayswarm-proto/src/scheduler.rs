@@ -1086,6 +1086,15 @@ impl Transfer {
             .max(1)
             .min(u64::from(MAX_PEER_REQUEST_PIECES)) as u32;
         let origin_tail_cap = (MAX_PEER_REQUEST_BYTES / self.piece_size).min(u64::from(MAX_PEER_REQUEST_PIECES)) as u32;
+        // On positive-budget adaptive demand a responsive probe may finish
+        // several batches before the first HTTP response. Keep at most four
+        // batches unissued, with at least one piece already going to HTTP.
+        // A slow probe leaves the entire queue to the first HTTP completion.
+        let origin_tail_cap = if self.adaptive_origin {
+            4 * origin_tail_cap
+        } else {
+            origin_tail_cap
+        };
         let hold_tail = self.exclusive_origin
             && source == Source::Origin
             && !self.origin_started
@@ -1324,7 +1333,15 @@ impl Transfer {
             .iter()
             .map(|(_, first_byte, rate)| ((available_ms - first_byte).max(0.0) * rate / self.piece_size as f64).floor() as usize)
             .sum();
-        let take = capacity.min(share);
+        // Reconsider the remaining time after each adaptive refill. A fast
+        // short probe alone cannot reserve the rest of the unissued queue.
+        let take = if self.adaptive_origin {
+            capacity
+                .min(share)
+                .min((MAX_PEER_REQUEST_BYTES / self.piece_size).min(u64::from(MAX_PEER_REQUEST_PIECES)) as usize)
+        } else {
+            capacity.min(share)
+        };
         if take == 0 {
             return;
         }

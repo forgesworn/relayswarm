@@ -112,12 +112,18 @@ when enabled and eligible, or the whole-origin fallback. Both paths keep
 the original deadlines. The default minimum is zero.
 
 For positive waits, `adaptiveRanges` applies the threshold to genuine
-buffered demand and keeps issued ranges disjoint. `directPeerDownloads`
+buffered demand and keeps issued ranges disjoint. During an initial
+probe the scheduler can keep up to four batches of the HTTP queue
+unissued. Each batch is limited to four pieces and 512 KiB. After a
+verified probe, each refill considers at most one batch against the
+remaining time. If HTTP finishes first, the unclaimed queue moves to
+HTTP immediately. `directPeerDownloads`
 filters downloads by the ICE pair sampled on connection. Both default to
 false. See [options](../INTEGRATION.md#options) for the worker exception,
 `bufferedCommitmentLookahead` and the [range counters](../INTEGRATION.md#measuring-adaptive-delivery).
 
-The source range starts before any peer request. With an active initial probe,
+In zero-wait mixed mode the source range starts before any peer request.
+With an active initial probe,
 the Core leaves at most one batch of unissued source work, capped by both
 512 KiB and four signed pieces. A verified probe can refill from that queued
 work; it cannot take pieces already assigned to an in-flight HTTP request.
