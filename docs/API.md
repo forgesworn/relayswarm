@@ -106,6 +106,10 @@ measured source recovery. A holder uses fresh measured timing or its existing
 bounded initial one-piece probe, subject to the existing cooldown. Setup has
 at most 25 ms from load entry to invoke the
 host's original source loader; this is not a wire-dispatch guarantee.
+With `bufferedMixedMinBytes`, the verified schema 3 size must meet the
+configured minimum. Smaller fragments take the cached whole-peer race
+when enabled and eligible, or the whole-origin fallback. Both paths keep
+the original deadlines. The default minimum is zero.
 
 The source range starts before any peer request. With an active initial probe,
 the Core leaves at most one batch of unissued source work, capped by both

@@ -150,7 +150,7 @@ test("pieces that do not fit the size are refused", async () => {
   assert.equal(core.transfer({ size: 200_000, sha256: "a".repeat(64), pieces: ["a".repeat(64)], deadline: 1, maxHolders: 3, originReserveMs: 0 }), null);
 });
 
-async function probeCore({ legacy = false, withoutPeerOnly = false, withoutExclusiveOrigin = false } = {}) {
+async function probeCore({ legacy = false, withoutPeerOnly = false, withoutExclusiveOrigin = false, withoutAdaptive = false } = {}) {
   const instantiate = WebAssembly.instantiate, failures = [];
   let supported = false, allocations = 0;
   WebAssembly.instantiate = async (...args) => {
@@ -161,6 +161,7 @@ async function probeCore({ legacy = false, withoutPeerOnly = false, withoutExclu
     const originalNew = exports.rs_xfer_new;
     exports.rs_xfer_new = (...args) => { allocations++; return originalNew(...args); };
     if (legacy) delete exports.rs_xfer_capabilities;
+    else if (withoutAdaptive) exports.rs_xfer_capabilities = () => instance.exports.rs_xfer_capabilities() & ~8;
     else if (withoutPeerOnly) exports.rs_xfer_capabilities = () => (instance.exports.rs_xfer_capabilities?.() ?? 0) & ~2;
     else if (withoutExclusiveOrigin) exports.rs_xfer_capabilities = () => (instance.exports.rs_xfer_capabilities?.() ?? 0) & ~4;
     return { exports };
@@ -279,4 +280,72 @@ test("an older module safely skips bounded probes while retaining origin and ord
       } finally { transfer.core.free(); }
     }
   } finally { core.retire(); }
+});
+
+test("adaptive scheduling gives a slow holder the short signed tail and keeps HTTP disjoint", async () => {
+  const core = await loadCore(compiled);
+  const bytes = object(10 * 65536 + 8192);
+  for (const rate of [null, 20]) {
+    const { transfer, slice } = setup(core, bytes, { deadline: 1600, originReserveMs: 0, adaptiveOrigin: true });
+    const handle = transfer.core;
+    try {
+      const initial = handle.start(1000, { peers: [[1, 25, rate]], origin: [0, 2000], probePeers: rate === null ? [1] : [] });
+      const peer = initial.commands.find(c => c.t === "request");
+      assert.deepEqual(peer?.p, [10, 11]);
+      const commands = [...initial.commands];
+      let delivered;
+      const owners = new Set();
+      while (commands.length) {
+        const command = commands.shift();
+        if (command.t === "deliver") { delivered = true; continue; }
+        if (!command.p) continue;
+        for (let i = command.p[0]; i < command.p[1]; i++) {
+          assert(!owners.has(i), "an issued piece must have only one owner");
+          owners.add(i);
+        }
+        const result = handle.delivered(1100, command.peer ?? "origin", command.range, slice(command.range));
+        commands.push(...result.commands);
+      }
+      assert.equal(owners.size, 11);
+      assert.ok(delivered);
+    } finally { handle.free(); }
+  }
+});
+
+test("adaptive tail loss repairs only missing pieces and preserves the absolute deadline", async () => {
+  const core = await loadCore(compiled);
+  for (const reason of ["closed", "corrupt", "deadline"]) {
+    const bytes = object(10 * 65536 + 8192);
+    const { transfer, slice } = setup(core, bytes, { deadline: 1600, originReserveMs: 0, adaptiveOrigin: true });
+    const handle = transfer.core;
+    try {
+      const initial = handle.start(1000, { peers: [[1, 25, 20]], origin: [0, 2000] });
+      const prefix = initial.commands.find(c => c.t === "origin");
+      const peer = initial.commands.find(c => c.t === "request");
+      assert.deepEqual(prefix?.p, [0, 10]);
+      assert.deepEqual(peer?.p, [10, 11]);
+      handle.delivered(1100, "origin", prefix.range, slice(prefix.range));
+      const broken = slice(peer.range); broken[0] ^= 1;
+      const result = reason === "deadline" ? handle.tick(1600) : reason === "closed" ? handle.failed(1200, 1)
+        : handle.delivered(1200, 1, peer.range, broken);
+      const repair = result.commands.find(c => c.t === "origin");
+      assert.deepEqual(repair?.p, [10, 11]);
+      assert.equal(result.commands.some(c => c.t === "ban"), reason === "corrupt");
+      const done = handle.delivered(1650, "origin", repair.range, slice(repair.range));
+      assert.ok(done.commands.some(c => c.t === "deliver"));
+      assert.deepEqual(new Uint8Array(done.bytes), bytes);
+    } finally { handle.free(); }
+  }
+});
+
+test("adaptive transfers require an explicit capability before allocation", async () => {
+  const tracked = await probeCore({ withoutAdaptive: true });
+  const c = commitment(object(65536 + 8192));
+  const options = { ...c, deadline: 2000, maxHolders: 2, originReserveMs: 200 };
+  assert.equal(tracked.core.transfer({ ...options, adaptiveOrigin: true }), null);
+  assert.equal(tracked.allocations, 0);
+  const legacy = tracked.core.transfer(options);
+  assert.ok(legacy);
+  legacy.free();
+  tracked.core.retire();
 });

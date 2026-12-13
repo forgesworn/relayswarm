@@ -16,9 +16,14 @@ function withBytes(exports, bytes, run) {
 const resultBytes = (exports, length) => new Uint8Array(exports.memory.buffer, exports.rs_result_ptr(), length);
 
 
-export function createCoreTransfer(exports, { size, sha256, pieces, deadline, maxHolders, originReserveMs, peerOnly = false, exclusiveOrigin = false }, retired, fail) {
+export function createCoreTransfer(exports, { size, sha256, pieces, deadline, maxHolders, originReserveMs, peerOnly = false, exclusiveOrigin = false, adaptiveOrigin = false }, retired, fail) {
   if (retired() || !TRANSFER_EXPORTS.every(name => typeof exports[name] === "function")) return null;
-  if (typeof peerOnly !== "boolean" || typeof exclusiveOrigin !== "boolean" || peerOnly && exclusiveOrigin) return null;
+  if (typeof peerOnly !== "boolean" || typeof exclusiveOrigin !== "boolean" ||
+      typeof adaptiveOrigin !== "boolean" || peerOnly && exclusiveOrigin || adaptiveOrigin && (peerOnly || exclusiveOrigin)) return null;
+  if (adaptiveOrigin) {
+    try { if (typeof exports.rs_xfer_capabilities !== "function" || !(exports.rs_xfer_capabilities() & 8)) return null; }
+    catch { return null; }
+  }
   // An older module must not silently ignore originless mode and invent an
   // HTTP lane. Decline just this object before allocation, retaining mixed.
   if (peerOnly) {
@@ -33,7 +38,7 @@ export function createCoreTransfer(exports, { size, sha256, pieces, deadline, ma
   }
   try {
     const handle = withBytes(exports, encoder.encode(JSON.stringify({ sha256, pieces, ...(peerOnly ? { peerOnly: true } : {}),
-      ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}) })),
+      ...(exclusiveOrigin ? { exclusiveOrigin: true } : {}), ...(adaptiveOrigin ? { adaptiveOrigin: true } : {}) })),
       (pointer, length) => exports.rs_xfer_new(size, deadline, maxHolders, originReserveMs, pointer, length));
     return handle ? new CoreTransfer(exports, handle, retired, fail, peerOnly) : null;
   } catch (error) { fail(error); return null; }

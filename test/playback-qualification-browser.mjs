@@ -54,6 +54,7 @@ const { values } = parseArgs({ options: {
   headed: { type: "boolean", default: false },
   repeats: { type: "string", default: "3" },
   "warm-ahead": { type: "string", default: "on" },
+  "commitment-lookahead": { type: "boolean", default: false },
   "origin-media": { type: "string", default: "unpaced" },
   regime: { type: "string", multiple: true },
   "require-paired-gates": { type: "string" },
@@ -130,6 +131,9 @@ const firstReadDelayMs = integer("first-read-delay-ms", 1, 9000);
 const seederLeadMs = integer("seeder-lead-ms", 1000, observationMs - 500);
 const startupTimeoutMs = integer("startup-timeout-ms", 5000, 90000);
 assert.ok(["on", "off", "both"].includes(values["warm-ahead"]), "Invalid --warm-ahead (expected on, off or both).");
+const commitmentLookahead = values["commitment-lookahead"];
+assert.ok(!commitmentLookahead || values["warm-ahead"] === "off", "--commitment-lookahead requires --warm-ahead off.");
+const lookaheadPlan = commitmentLookahead ? { commitmentLookahead } : {};
 const warmAheadProfiles = values["warm-ahead"] === "both" ? [true, false] : [values["warm-ahead"] === "on"];
 assert.ok(["unpaced", "paced", "both"].includes(values["origin-media"]), "Invalid --origin-media (expected unpaced, paced or both).");
 const originMediaProfiles = values["origin-media"] === "both" ? ["unpaced", "paced"] : [values["origin-media"]];
@@ -142,7 +146,8 @@ if (pairedCandidate !== undefined) {
 }
 assert.ok(!values.headed || regimes.every(regime => regime.roles.length === 1), "Headed Chrome is a single-viewer control. Select cold or delayed-first-read.");
 const plan = { profile: "loopback", repeats, regimes, observationMs, firstReadDelayMs, seederLeadMs, startupTimeoutMs,
-  ...(min4kShare === undefined ? {} : { min4kShare }) };
+  ...(min4kShare === undefined ? {} : { min4kShare }),
+  ...lookaheadPlan };
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const git = args => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 const receiptBase = {
@@ -505,6 +510,7 @@ async function prepareViewer(browser, viewer, mode, base, injectDelay, signal, {
   url.searchParams.set("steadyPeerWindow", String(Number(mode === "peer-first-steady-on")));
   url.searchParams.set("qualificationWarmAhead", String(Number(warmAhead)));
   if (live) url.searchParams.set("qualificationLiveSync", String(live.targetSeconds));
+  if (commitmentLookahead) url.searchParams.set("qualificationCommitmentLookahead", "1");
   await page.goto(url.href);
   const ready = await page.waitForFunction(() => window.playbackQualificationNavigation);
   await ready.dispose();
@@ -564,6 +570,7 @@ async function captureViewer(viewer) {
       } : null,
       warmAheadEnabled: current?.warmAhead === true, warmAhead: metrics?.warmAhead ?? null,
       ...(window.playbackQualificationNovage && { novage: window.playbackQualificationNovage.snapshot() }),
+      ...(current?.bufferedCommitmentLookahead ? { commitmentLookahead: metrics?.commitmentLookahead } : {}),
     };
   }, { live: Boolean(viewer.live), projection: Boolean(viewer.projectionDigest) });
   if (playback?.projectionCore) playback.projectionCore.sha256 = await viewer.projectionDigest();
@@ -582,6 +589,7 @@ function validateViewer(result, mode, warmAhead, live, engine) {
   assert.match(result.engine, /^hls\.js /u);
   assert.equal(result.mode, peer ? "peer-first" : "off", result.role + " delivery mode changed");
   assert.equal(result.warmAheadEnabled, peer && warmAhead, result.role + " warm-ahead mode did not match");
+  assert.equal(Boolean(result.commitmentLookahead), peer && commitmentLookahead, result.role + " commitment lookahead mode did not match");
   assert.equal(result.steadyPeerWindow, mode === "peer-first-steady-on", result.role + " steady mode did not match");
   if (!peer) {
     if (engine !== "novage") assert.ok(result.originBodyBytes > 0, result.role + " origin-only control did not account for media bytes");
@@ -888,7 +896,7 @@ const liveRun = liveEngineRun ? {
       mediaTiming: "Common publication-started wall time with consecutive visible UHD frame callbacks and hls.js live-edge estimates.",
       playback: "same hls.js release and automatic ABR on a synthetic live HLS ladder with 2-second segments",
       ...(liveProjection && { projection: "Same candidate client and default buffers, with legacy or size-scoped WASM served per arm." }) },
-    plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs,
+    plan: { profile: equalPeerEgress ? "equal-peer-egress" : "loopback", repeats, observationMs, ...lookaheadPlan,
       ...(liveProjection ? { projectionPolicies: comparisonEngines } : { engines: comparisonEngines }),
       ...(sustained && { sustained }),
       targetLatencySeconds: { donor: liveBaselineSeconds, audience: liveBaselineSeconds + 3 },
@@ -907,7 +915,7 @@ const liveRun = liveEngineRun ? {
       playback: "Same stock hls.js automatic ABR on a two-rendition synthetic live HLS ladder with 2-second segments",
       acquisition: "Cutoff-bounded FRAG_LOADING playhead distance in the page clock. HAVE counts are first exact-key SDK eligibility decisions, including separately counted projection declines.",
     },
-    plan: { profile: "equal-peer-egress", repeats, observationMs, engine: "relayswarm",
+    plan: { profile: "equal-peer-egress", repeats, observationMs, engine: "relayswarm", ...lookaheadPlan,
       ...(sustained && { sustained }),
       arms: AUDIENCE_HORIZON_ARMS, targetLatencySeconds: { donor: 8, audience: 11 },
       bufferSeconds: { stock: { donor: [20, 30], audience: [20, 30] }, "audience-6s": { donor: [20, 30], audience: [6, 6] } },
@@ -922,7 +930,8 @@ const liveRun = liveEngineRun ? {
       mediaTiming: "Common publication-started wall-time window. Only consecutive visible UHD frame callbacks earn UHD time. Lag samples use hls.js live-edge estimates during rendering.",
       videoVisibility: "Document visibility through the window, viewport intersection at Start and capture.",
       playback: "Automatic rendition selection on a synthetic live HLS ladder with 2-second segments" },
-    plan: { profile: "loopback", repeats, observationMs, targetLatencySeconds: { donor: liveBaselineSeconds, audience: [liveBaselineSeconds, liveBaselineSeconds + 3] },
+    plan: { profile: "loopback", repeats, observationMs, ...lookaheadPlan,
+      targetLatencySeconds: { donor: liveBaselineSeconds, audience: [liveBaselineSeconds, liveBaselineSeconds + 3] },
       warmAhead: false, originMedia: "unpaced", donorUploadBytesPerSecond: 1_250_000 }, trials: [], failures: [] },
 } : null;
 const runs = liveRun ? [liveRun] : warmAheadProfiles.flatMap(warmAhead => originMediaProfiles.map(originMedia => {

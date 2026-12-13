@@ -42,12 +42,19 @@ const fieldOptions = (() => {
   const query = new URLSearchParams(location.search ?? ""), trace = Number(query.get("trace") ?? 0);
   if (typeof RELAYSWARM_PLAYBACK_QUALIFICATION !== "undefined" && RELAYSWARM_PLAYBACK_QUALIFICATION) {
     const liveSync = query.get("qualificationLiveSync");
-    return { multiHolder: true, abrIgnorePeers: true, traceRequests: 0, zeroBudgetPeerRace: true, lateHaveRace: true,
+    const adaptive = query.get("qualificationAdaptive") === "1";
+    return { multiHolder: true, abrIgnorePeers: true, traceRequests: trace === 32768 ? trace : 0,
+      adaptiveRanges: adaptive, bufferedMixedMinBytes: adaptive ? 512 * 1024 : 0, zeroBudgetPeerRace: true, lateHaveRace: true,
       sustainablePeerWait: true, warmAhead: query.get("qualificationWarmAhead") !== "0", bufferedMixedRanges: true, uploadPacing: true,
+      bufferedCommitmentLookahead: query.get("qualificationWarmAhead") === "0" && query.get("qualificationCommitmentLookahead") === "1",
       steadyPeerWindow: query.get("steadyPeerWindow") === "1",
       liveSyncDuration: liveSync === "8" || liveSync === "11" ? Number(liveSync) : undefined };
   }
-  return { multiHolder: query.get("multiHolder") === "1", abrIgnorePeers: query.get("abrIgnorePeers") === "1", traceRequests: Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0 };
+  const adaptive = query.get("adaptive") === "1";
+  return { multiHolder: adaptive || query.get("multiHolder") === "1",
+    ...(adaptive ? { adaptiveRanges: true, bufferedMixedRanges: true, bufferedMixedMinBytes: 512 * 1024,
+      zeroBudgetPeerRace: true, sustainablePeerWait: true, bufferedCommitmentLookahead: true } : {}),
+    ...(query.get("directPeerDownloads") === "1" ? { directPeerDownloads: true } : {}), abrIgnorePeers: query.get("abrIgnorePeers") === "1", traceRequests: Number.isSafeInteger(trace) && trace > 0 && trace <= 32768 ? trace : 0 };
 })();
 const swarmTrace = () => fieldOptions.traceRequests && swarm ? { trace: swarm.trace() } : {};
 let deliveryPolicy = { mode: null, revision: 0, telemetry: false }, policyUnavailable = true;
@@ -176,6 +183,7 @@ function configure(chosenMode = byId("mode").value) {
   const upload = configuredPeerSettings.upload && byId("upload").checked && mode !== "off" && budget.available && remaining > 0 && admissionReady;
   const mayReserveUpload = () => upload && configuredPeerSettings === appliedPeerSettings && byId("upload").checked && peerAuthorityFresh(configuredSession);
   const swarmOptions = { ...fieldOptions };
+  if (mode !== "peer-first") swarmOptions.bufferedCommitmentLookahead = false;
   if (mode !== "peer-first" || !upload) {
     if (swarmOptions.warmAhead) swarmOptions.warmAhead = false;
     if (swarmOptions.steadyPeerWindow) swarmOptions.steadyPeerWindow = false;
